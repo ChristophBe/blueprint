@@ -36,8 +36,11 @@ type StepResult struct {
 	Error      string      `json:"error,omitempty"`
 	Max        int         `json:"max,omitempty"`
 	Iterations []Iteration `json:"iterations,omitempty"`
-	// Started is when the step began running (zero for steps that never ran).
+	// Started and Ended bound the step's execution. Both are zero for steps that
+	// never ran, and for runs stored before these fields existed; readers must
+	// treat a zero value as "unknown" (no duration is shown) and never fail on it.
 	Started time.Time `json:"started,omitzero"`
+	Ended   time.Time `json:"ended,omitzero"`
 	// set on input/approve steps: what is asked, and of which kind ("input" or "approve")
 	Kind     string `json:"kind,omitempty"`
 	Question string `json:"question,omitempty"`
@@ -61,9 +64,13 @@ type Iteration struct {
 }
 
 // Row is a step in display order; Depth is 1 for steps inside a loop.
+// Path identifies the step stably across snapshots: step ids joined by "/",
+// with the iteration number after a loop id ("l/2/c") and "defer" after a
+// defer id ("d/defer/c"). Ids alone are not unique across iterations.
 type Row struct {
 	Step  StepResult
 	Depth int
+	Path  string
 }
 
 // Run is the stored state of one workflow execution.
@@ -117,17 +124,18 @@ func (r Run) Waiting() (StepResult, bool) {
 // its current (last) iteration.
 func (r Run) Rows() []Row {
 	var rows []Row
-	var walk func([]StepResult, int)
-	walk = func(steps []StepResult, depth int) {
+	var walk func([]StepResult, int, string)
+	walk = func(steps []StepResult, depth int, prefix string) {
 		for _, s := range steps {
-			rows = append(rows, Row{Step: s, Depth: depth})
+			path := prefix + s.ID
+			rows = append(rows, Row{Step: s, Depth: depth, Path: path})
 			if n := len(s.Iterations); n > 0 {
-				walk(s.Iterations[n-1].Steps, depth+1)
+				walk(s.Iterations[n-1].Steps, depth+1, fmt.Sprintf("%s/%d/", path, s.Iterations[n-1].Index))
 			}
-			walk(s.Deferred, depth+1)
+			walk(s.Deferred, depth+1, path+"/defer/")
 		}
 	}
-	walk(r.Steps, 0)
+	walk(r.Steps, 0, "")
 	return rows
 }
 

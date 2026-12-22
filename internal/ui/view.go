@@ -69,6 +69,11 @@ func (m Model) sidebar(w, h int) []string {
 	return lines
 }
 
+// reservedBelowSteps is the number of lines the step list leaves for what
+// follows it: the run error (blank line + message), and the selected step's
+// output (blank line, ─ title ─, and at least two lines of output).
+const reservedBelowSteps = 6
+
 func (m Model) mainPane(w, h int) []string {
 	rv := m.selected()
 	if rv == nil {
@@ -83,10 +88,14 @@ func (m Model) mainPane(w, h int) []string {
 	if rv.live && !r.Started.IsZero() {
 		head += dimStyle.Render(" · " + elapsed(r.Started))
 	}
-	lines := []string{head + dimStyle.Render("  "+r.ID), m.nowLine(rv, rows)}
+	lines := []string{head + dimStyle.Render("  "+r.ID)}
+	if nl := m.nowLine(rv, rows); nl != "" {
+		lines = append(lines, nl)
+	}
+	lines = append(lines, "")
 
 	cursor := max(min(rv.cursor, len(rows)-1), 0)
-	rowsMax := max(h-len(lines)-6, 1)
+	rowsMax := max(h-len(lines)-reservedBelowSteps, 1)
 	start := max(cursor-rowsMax+1, 0)
 	for i := start; i < len(rows) && i < start+rowsMax; i++ {
 		s := rows[i].Step
@@ -244,7 +253,7 @@ func (m Model) nowLine(rv *runView, rows []store.Row) string {
 
 // elapsed formats the time since t, e.g. "7s" or "2m05s".
 func elapsed(t time.Time) string {
-	d := max(time.Since(t), 0).Truncate(time.Second)
+	d := max(now().Sub(t), 0).Truncate(time.Second)
 	if d < time.Minute {
 		return d.String()
 	}
