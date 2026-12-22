@@ -3,9 +3,15 @@ build:
 	go build -o bin/dev-flow ./cmd/dev-flow
 vet:
 	gofmt -l . && go vet ./...
-# -race covers the packages with our own concurrency (streamed output, locking,
-# snapshot delivery). ./test drives a real bubbletea program, whose renderer
-# races with tea.SetWindowTitle inside the library, so it runs without -race.
+# -race covers everything except the TUI end-to-end tests. Those drive a real
+# bubbletea program, and bubbletea v1.3.11 itself races when a program issues
+# tea.SetWindowTitle: Program.eventLoop -> standardRenderer.setWindowTitle
+# writes to the renderer's output on the event-loop goroutine while
+# standardRenderer.flush writes to it from the renderer goroutine, without a
+# common lock. A minimal program whose Update returns tea.SetWindowTitle on
+# every key message (no dev-flow code) reproduces it under `go test -race
+# -count=10`. The TUI tests still run in the plain `go test ./...`.
 test: vet
 	go test ./...
 	go test -race ./internal/... ./cmd/...
+	go test -race -skip 'TestTUI' ./test

@@ -66,13 +66,24 @@ the final summary (or the JSON), so piping stdout is unchanged. The progress is
 printed whether or not stderr is a terminal, so CI logs show it too (use
 `--quiet`/`-q` there); `--json` turns it off as well. Step output is shown as
 the command prints it, so do not print secrets; the answers of `input` and
-`approve` steps are never echoed. Questions of `input`/`approve` steps are always
-announced on stderr. Runs stored by older versions have no step times and show
-no durations.
+`approve` steps are never echoed. Control characters in step output (escape
+sequences, carriage returns, ...) are removed before it is shown, except tab and
+newline, so a step cannot drive your terminal; the stored output is unchanged.
+`input`/`approve` steps show only their end line (`✓ ask`), without `▶` or a
+duration, since their time is the wait for you. Their questions are announced on
+stderr when they start waiting (also with `--quiet`). Progress is written by a
+background goroutine, so a slow stderr (e.g. a full pipe to a log collector)
+does not stall the command; if stderr is stuck, `run` waits for it before it
+exits. Runs stored by older versions have no step times and show no durations.
 
 ### The TUI
 
-One session to start workflows and follow several runs, like Claude Code:
+One session to start workflows and follow several runs, like Claude Code. The
+terminal window title shows the selected run (and that a run waits for an
+answer). On a terminal the previous title is saved on start and restored on exit
+(xterm title stack); terminals without one, such as macOS Terminal.app, keep the
+last title dev-flow set after exit. Nothing is written when the output is not a
+terminal.
 
 ```
 runs                  │heal  running
