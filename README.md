@@ -50,7 +50,7 @@ Details: [template reference](docs/TEMPLATES.md) · [architecture](docs/ARCHITEC
 make build
 ./bin/dev-flow                       # interactive TUI session (see below)
 ./bin/dev-flow list [--json]
-./bin/dev-flow run fix-bug -p issue=TestFoo [--json]
+./bin/dev-flow run fix-bug -p issue=TestFoo [--json] [--quiet]
 ./bin/dev-flow runs [--json]
 ./bin/dev-flow result <run-id> [step]   # raw stored output (default: last step)
 ./bin/dev-flow pending [--json]      # steps waiting for a human answer
@@ -59,6 +59,14 @@ make build
 ```
 
 Exit codes: 0 ok, 1 a step or runtime failed, 2 usage error.
+
+`run` reports progress on **stderr** while it works: `▶ step`, the step's output
+line by line (`  step │ …`) and `✓ step (1.2s)` when it ends. stdout carries only
+the final summary (or the JSON), so piping stdout is unchanged. The progress is
+printed whether or not stderr is a terminal, so CI logs show it too; `--quiet`
+(`-q`) and `--json` turn it off. Questions of `input`/`approve` steps are always
+announced on stderr. Runs stored by older versions have no step times and show
+no durations.
 
 ### The TUI
 

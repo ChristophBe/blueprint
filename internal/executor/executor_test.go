@@ -78,3 +78,25 @@ func TestExecStreamDeliversWhileRunning(t *testing.T) {
 		t.Errorf("first chunk was not delivered before the command ended: %v", log.times)
 	}
 }
+
+func TestNoWritesAfterExecStreamReturns(t *testing.T) {
+	old := waitDelay
+	waitDelay = 100 * time.Millisecond
+	defer func() { waitDelay = old }()
+
+	var log chunkLog
+	// the background child keeps the pipes open and writes after sh has exited
+	out, _ := Shell{Dir: t.TempDir()}.ExecStream(context.Background(), "echo a; (sleep 0.6; echo late) &", "", nil, &log)
+	log.mu.Lock()
+	before := strings.Join(log.chunks, "")
+	log.mu.Unlock()
+	time.Sleep(900 * time.Millisecond)
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if got := strings.Join(log.chunks, ""); got != before || strings.Contains(got, "late") {
+		t.Errorf("writer was called after return: before %q after %q", before, got)
+	}
+	if strings.Contains(out, "late") {
+		t.Errorf("out = %q", out)
+	}
+}

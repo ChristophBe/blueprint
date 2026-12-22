@@ -45,9 +45,18 @@ type Answers interface {
 	ClearAnswer(runID, stepID string) error
 }
 
+// maxLiveOutput caps the output of a running step that is published through
+// OnUpdate. Beyond it only the head is kept, so the live output is always a
+// prefix of the final output (which is never truncated).
+const maxLiveOutput = 256 << 10
+
 // Engine wires an Executor and a Saver. OnUpdate (optional) receives a
-// snapshot of the run after every state change. Answers (optional) is needed
-// for input/approve steps; Poll is how often it is asked (default 200ms).
+// snapshot of the run after every state change. Calls are serialized and in
+// order, but may come from a goroutine that copies command output; OnUpdate
+// must not block (a slow consumer stalls the running command), so a consumer
+// that needs to wait should hand the snapshot off without blocking.
+// Answers (optional) is needed for input/approve steps; Poll is how often it
+// is asked (default 200ms).
 type Engine struct {
 	Exec     Executor
 	Store    Saver
@@ -92,10 +101,22 @@ type loopInfo struct{ Index, Max int }
 // runner holds the state of one run.
 type runner struct {
 	Engine
-	// mu guards run against the goroutine that copies streamed command output.
+	// mu guards run against the goroutines that publish streamed command
+	// output: every write to the run's steps and every Clone happens under it.
 	mu  sync.Mutex
 	run *store.Run
 	env []string
+	// notify serializes snapshot delivery. It is taken before mu, and a
+	// snapshot is taken and delivered while holding it, so OnUpdate sees
+	// snapshots in order and never concurrently.
+	notify sync.Mutex
+}
+
+// mutate changes the run state under the lock.
+func (r *runner) mutate(f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f()
 }
 
 // defaultDeferTimeout bounds each deferred block, which runs detached from cancellation.
@@ -149,13 +170,13 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 			// including a step failure that preceded the store error.
 			return run, err
 		}
-		run.Status, run.Error = store.Failed, err.Error()
+		r.mutate(func() { run.Status, run.Error = store.Failed, err.Error() })
 		if serr := r.save(); serr != nil {
 			return run, serr
 		}
 		return run, err
 	}
-	run.Status = store.Success
+	r.mutate(func() { run.Status = store.Success })
 	return run, r.save()
 }
 
@@ -172,6 +193,8 @@ func pending(steps []workflow.Step) []store.StepResult {
 
 // save stores a snapshot of the run and notifies OnUpdate.
 func (r *runner) save() error {
+	r.notify.Lock()
+	defer r.notify.Unlock()
 	r.mu.Lock()
 	snap := r.run.Clone()
 	r.mu.Unlock()
@@ -208,7 +231,7 @@ func (r *runner) steps(ctx context.Context, wf workflow.Workflow, steps []workfl
 func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step, res *store.StepResult, sc *scope) error {
 	if s.Defer != nil { // register; runs when the scope ends
 		sc.defers = append(sc.defers, deferred{step: s, res: res})
-		res.Deferred = pending(s.Defer.Steps)
+		r.mutate(func() { res.Deferred = pending(s.Defer.Steps) })
 		return r.update()
 	}
 	skipped, err := r.execute(ctx, wf, s, res, sc)
@@ -216,7 +239,7 @@ func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	if errors.As(err, &fatal) {
 		return err
 	}
-	setResult(res, err, skipped)
+	r.mutate(func() { setResult(res, err, skipped) })
 	if uerr := r.update(); uerr != nil {
 		return uerr
 	}
@@ -248,8 +271,11 @@ func wrapStep(id string, err error) error {
 	return &stepError{ID: id, Err: err}
 }
 
-// setResult records the outcome of a step on its result.
+// setResult records the outcome of a step on its result. The caller holds r.mu.
 func setResult(res *store.StepResult, err error, skipped bool) {
+	if !res.Started.IsZero() && res.Ended.IsZero() {
+		res.Ended = time.Now().UTC()
+	}
 	switch {
 	case err != nil:
 		res.Status, res.Error = store.Failed, err.Error()
@@ -274,7 +300,7 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 	if s.Input != "" || s.Approve != "" {
 		return false, r.gate(ctx, s, res, sc)
 	}
-	res.Status, res.Started = store.Running, time.Now().UTC()
+	r.mutate(func() { res.Status, res.Started = store.Running, time.Now().UTC() })
 	if err := r.update(); err != nil {
 		return false, err
 	}
@@ -282,9 +308,7 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 		return false, r.loop(ctx, wf, s, res, sc)
 	}
 	out, err := r.exec(ctx, wf, s, sc, res)
-	r.mu.Lock()
-	res.Output = out
-	r.mu.Unlock()
+	r.mutate(func() { res.Output = out })
 	return false, err
 }
 
@@ -305,7 +329,7 @@ func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResul
 	if err := r.Answers.ClearAnswer(r.run.ID, s.ID); err != nil { // an answer from before the question is stale
 		return err
 	}
-	res.Kind, res.Question, res.Default, res.Status = kind, question, s.Default, store.Waiting
+	r.mutate(func() { res.Kind, res.Question, res.Default, res.Status = kind, question, s.Default, store.Waiting })
 	if err := r.update(); err != nil {
 		return err
 	}
@@ -313,11 +337,12 @@ func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResul
 	if err != nil {
 		return err
 	}
-	res.Output = ans.Text
+	out := ans.Text
+	if kind == "input" && out == "" {
+		out = s.Default
+	}
+	r.mutate(func() { res.Output = out })
 	if kind == "input" {
-		if res.Output == "" {
-			res.Output = s.Default
-		}
 		return nil
 	}
 	if !ans.Approved {
@@ -356,13 +381,17 @@ func (r *runner) loop(ctx context.Context, wf workflow.Workflow, s workflow.Step
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		res.Iterations = append(res.Iterations, store.Iteration{Index: n, Steps: pending(l.Steps)})
+		var inner []store.StepResult
+		r.mutate(func() {
+			inner = pending(l.Steps)
+			res.Iterations = append(res.Iterations, store.Iteration{Index: n, Steps: inner})
+		})
 		if err := r.update(); err != nil {
 			return err
 		}
 		sc := &scope{loop: &loopInfo{Index: n, Max: l.Max}, outcome: parent.outcome}
-		err := r.steps(ctx, wf, l.Steps, res.Iterations[n-1].Steps, sc)
-		err = r.unwind(ctx, wf, sc, l.Steps, res.Iterations[n-1].Steps, err)
+		err := r.steps(ctx, wf, l.Steps, inner, sc)
+		err = r.unwind(ctx, wf, sc, l.Steps, inner, err)
 		if err != nil {
 			return err
 		}
@@ -401,7 +430,7 @@ func skipPending(steps []workflow.Step, results []store.StepResult, onlyDefers b
 // Defers that never ran end up skipped.
 func (r *runner) unwind(ctx context.Context, wf workflow.Workflow, sc *scope, steps []workflow.Step, results []store.StepResult, runErr error) error {
 	err := r.runDefers(ctx, wf, sc, runErr)
-	skipPending(steps, results, true)
+	r.mutate(func() { skipPending(steps, results, true) })
 	return err
 }
 
@@ -423,17 +452,17 @@ func (r *runner) runDefers(ctx context.Context, wf workflow.Workflow, sc *scope,
 	err := runErr
 	for i := len(sc.defers) - 1; i >= 0; i-- {
 		d := sc.defers[i]
-		d.res.Status = store.Running
+		r.mutate(func() { d.res.Status = store.Running })
 		if uerr := r.update(); uerr != nil {
-			abandon(d, uerr)
+			r.mutate(func() { abandon(d, uerr) })
 			return errors.Join(err, uerr)
 		}
 		derr := r.deferBody(ctx, wf, d, body)
 		if errors.As(derr, &fatal) {
-			abandon(d, derr)
+			r.mutate(func() { abandon(d, derr) })
 			return errors.Join(err, derr)
 		}
-		setResult(d.res, derr, false)
+		r.mutate(func() { setResult(d.res, derr, false) })
 		if derr != nil && !d.step.AllowFailure {
 			err = errors.Join(err, &stepError{ID: d.step.ID, Err: derr})
 		}
@@ -458,7 +487,7 @@ func truncate(s string, max int) string {
 }
 
 // abandon marks a defer whose body was cut short by a store error as failed,
-// so it does not stay "running" in the run state.
+// so it does not stay "running" in the run state. The caller holds r.mu.
 func abandon(d deferred, err error) {
 	d.res.Status, d.res.Error = store.Failed, err.Error()
 	skipPending(d.step.Defer.Steps, d.res.Deferred, false)
@@ -498,7 +527,7 @@ func (r *runner) deferBody(ctx context.Context, wf workflow.Workflow, d deferred
 	dctx, cancel := context.WithTimeout(base, timeout)
 	defer cancel()
 	err := r.steps(dctx, wf, d.step.Defer.Steps, d.res.Deferred, body)
-	skipPending(d.step.Defer.Steps, d.res.Deferred, false)
+	r.mutate(func() { skipPending(d.step.Defer.Steps, d.res.Deferred, false) })
 	return err
 }
 
@@ -533,34 +562,80 @@ func (r *runner) exec(ctx context.Context, wf workflow.Workflow, s workflow.Step
 		env = append(env[:len(env):len(env)], "DEV_FLOW_RUN_STATUS="+o.status, "DEV_FLOW_RUN_ERROR="+o.err)
 	}
 	if se, ok := r.Exec.(StreamExecutor); ok {
-		return se.ExecStream(ctx, command, stdin, env, &liveOutput{r: r, res: res})
+		lo := &liveOutput{r: r, res: res}
+		defer lo.close() // before the caller sets the final output
+		return se.ExecStream(ctx, command, stdin, env, lo)
 	}
 	return r.Exec.Exec(ctx, command, stdin, env)
 }
 
-// liveOutput publishes the output of a running step as it arrives: it appends
-// to the step's result and sends a throttled snapshot to OnUpdate. Nothing is
-// stored; the final output is set when the step ends.
+// liveOutput publishes the output of a running step as it arrives. Output is
+// collected in buf (at most maxLiveOutput bytes, the head) and copied into the
+// step's result only when a snapshot is sent, at most once per streamInterval;
+// a write that falls inside the interval schedules a trailing flush, so the
+// last chunk is not held back until the step ends. Nothing is stored; the final
+// output is set by the engine when the step ends, after close.
 type liveOutput struct {
-	r    *runner
-	res  *store.StepResult
-	last time.Time
+	r   *runner
+	res *store.StepResult
+
+	// guarded by r.mu
+	buf    []byte
+	last   time.Time
+	dirty  bool // buf has bytes that are not in res.Output yet
+	timer  *time.Timer
+	closed bool
 }
 
 func (l *liveOutput) Write(p []byte) (int, error) {
+	if l.r.OnUpdate == nil {
+		return len(p), nil
+	}
 	l.r.mu.Lock()
-	l.res.Output += string(p)
-	var snap store.Run
-	emit := l.r.OnUpdate != nil && time.Since(l.last) >= streamInterval
-	if emit {
-		l.last = time.Now()
-		snap = l.r.run.Clone()
+	if l.closed { // a late write from an orphaned process
+		l.r.mu.Unlock()
+		return len(p), nil
+	}
+	if room := maxLiveOutput - len(l.buf); room > 0 {
+		l.buf = append(l.buf, p[:min(len(p), room)]...)
+		l.dirty = true
+	}
+	wait := streamInterval - time.Since(l.last)
+	if wait > 0 && l.dirty && l.timer == nil {
+		l.timer = time.AfterFunc(wait, l.flush)
 	}
 	l.r.mu.Unlock()
-	if emit {
-		l.r.OnUpdate(snap)
+	if wait <= 0 {
+		l.flush()
 	}
 	return len(p), nil
+}
+
+// flush publishes the output collected so far as one snapshot.
+func (l *liveOutput) flush() {
+	r := l.r
+	r.notify.Lock() // before mu, see runner.notify
+	defer r.notify.Unlock()
+	r.mu.Lock()
+	if l.closed || !l.dirty {
+		r.mu.Unlock()
+		return
+	}
+	l.res.Output = string(l.buf)
+	l.dirty, l.timer, l.last = false, nil, time.Now()
+	snap := r.run.Clone()
+	r.mu.Unlock()
+	r.OnUpdate(snap)
+}
+
+// close ends publishing: later writes and pending flushes do nothing.
+func (l *liveOutput) close() {
+	l.r.mu.Lock()
+	defer l.r.mu.Unlock()
+	l.closed = true
+	if l.timer != nil {
+		l.timer.Stop()
+	}
 }
 
 // shellQuote quotes s as one word for sh.
@@ -584,7 +659,10 @@ func (r *runner) evalBool(text string, sc *scope) (bool, error) {
 // render expands {{.params.x}}, {{.steps.id.output}}, {{.run.id}}, {{.run.dir}} and, in loops, {{.loop.index}}.
 func (r *runner) render(text string, sc *scope) (string, error) {
 	steps := map[string]map[string]any{}
-	for id, s := range r.run.Latest() {
+	r.mu.Lock()
+	latest := r.run.Latest()
+	r.mu.Unlock()
+	for id, s := range latest {
 		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations)}
 	}
 	runInfo := map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID), "status": store.Running, "error": ""}

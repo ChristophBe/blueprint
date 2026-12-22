@@ -27,7 +27,9 @@ const usage = `usage: dev-flow [command]
 commands:
   (none)                       open the TUI
   list [--json]                list workflows
-  run <workflow> [-p k=v]...   run a workflow [--json]
+  run <workflow> [-p k=v]...   run a workflow [--json] [--quiet]
+                               step progress goes to stderr (not stdout), also
+                               when piped; --json and --quiet turn it off
   runs [--json]                list stored runs
   result <run-id> [step]       print a step's stored output (default: last step)
   pending [--json]             list steps waiting for an answer
@@ -138,6 +140,7 @@ func runTUI(a app.App, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	defer ui.ResetTitle(stdout) // on every way out: quit, error return, panic
 	_, err = tea.NewProgram(m, tea.WithOutput(stdout), tea.WithAltScreen()).Run()
 	return err
 }
@@ -210,6 +213,8 @@ func (p paramFlags) Set(s string) error {
 func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print JSON")
+	quiet := fs.Bool("quiet", false, "no step progress on stderr")
+	fs.BoolVar(quiet, "q", false, "same as --quiet")
 	params := paramFlags{}
 	fs.Var(params, "p", "param key=value (repeatable)")
 	pos, code, done := parseInterspersed(fs, args, stderr)
@@ -217,18 +222,12 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 		return code
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(stderr, "usage: dev-flow run <workflow> [-p k=v]... [--json]")
+		fmt.Fprintln(stderr, "usage: dev-flow run <workflow> [-p k=v]... [--json] [--quiet]")
 		return 2
 	}
 	name := pos[0]
 
-	announce := announceWaiting(stderr)
-	onUpdate := announce
-	if !*asJSON {
-		progress := progressPrinter(stderr)
-		onUpdate = func(r store.Run) { progress(r); announce(r) }
-	}
-	r, err := a.Run(ctx, name, params, onUpdate)
+	r, err := a.Run(ctx, name, params, runUpdates(stderr, *asJSON || *quiet))
 	if r.ID == "" { // never started: unknown workflow, bad params, load error
 		fmt.Fprintln(stderr, "error:", err)
 		return 2
@@ -294,46 +293,95 @@ func cmdResult(a app.App, args []string, stdout, stderr io.Writer) int {
 
 // progressPrinter reports step starts, live output and step ends on w. It
 // works on the run snapshots, so it needs no other hook in the engine.
+//
+// Steps are tracked by their row path, not by position: loop iterations add
+// rows, so an index or a bare step id would mix up the iterations. Output is
+// shown line by line; a trailing partial line is held back until it is
+// completed or the step ends. A step's output is a growing prefix of its final
+// output (see engine.liveOutput), so only the offset has to be remembered.
 func progressPrinter(w io.Writer) func(store.Run) {
 	type seen struct {
-		id      string
 		started bool
 		printed int // bytes of output already shown
 		done    bool
 	}
-	state := map[int]*seen{}
+	state := map[string]*seen{}
 	return func(r store.Run) {
-		for i, row := range r.Rows() {
-			s, st := row.Step, state[i]
-			if st == nil || st.id != s.ID {
-				st = &seen{id: s.ID}
-				state[i] = st
+		for _, row := range r.Rows() {
+			s := row.Step
+			st := state[row.Path]
+			if st == nil {
+				st = &seen{}
+				state[row.Path] = st
 			}
-			if s.Status == store.Pending || s.Status == store.Waiting {
+			if st.done || s.Status == store.Pending || s.Status == store.Waiting {
 				continue
 			}
 			if !st.started {
 				st.started = true
 				fmt.Fprintf(w, "▶ %s\n", s.ID)
 			}
-			if out := s.Output; len(out) > st.printed {
-				for _, l := range strings.SplitAfter(out[st.printed:], "\n") {
-					if l != "" {
-						fmt.Fprintf(w, "  %s │ %s", s.ID, strings.TrimSuffix(l, "\n")+"\n")
-					}
-				}
+			out := s.Output
+			if len(out) < st.printed { // cannot happen with a prefix; do not slice out of range
 				st.printed = len(out)
 			}
-			if !st.done && s.Status != store.Running {
-				st.done = true
-				icon := map[string]string{store.Success: "✓", store.Failed: "✗", store.Skipped: "–"}[s.Status]
-				dur := ""
-				if !s.Started.IsZero() {
-					dur = fmt.Sprintf(" (%s)", time.Since(s.Started).Round(100*time.Millisecond))
+			end := len(out)
+			finished := s.Status != store.Running
+			if !finished { // show complete lines only
+				end = st.printed + strings.LastIndexByte(out[st.printed:], '\n') + 1
+				if end < st.printed {
+					end = st.printed // no newline: LastIndexByte is -1
 				}
-				fmt.Fprintf(w, "%s %s%s\n", icon, s.ID, dur)
+			}
+			if end > st.printed {
+				for _, l := range strings.Split(strings.TrimSuffix(out[st.printed:end], "\n"), "\n") {
+					fmt.Fprintf(w, "  %s │ %s\n", s.ID, l)
+				}
+				st.printed = end
+			}
+			if finished {
+				st.done = true
+				fmt.Fprintf(w, "%s %s%s\n", stepIcon(s.Status), s.ID, stepDuration(s))
 			}
 		}
+	}
+}
+
+// stepIcon marks how a finished step ended; unknown statuses get a neutral mark.
+func stepIcon(status string) string {
+	switch status {
+	case store.Success:
+		return "✓"
+	case store.Failed:
+		return "✗"
+	case store.Skipped:
+		return "–"
+	}
+	return "•"
+}
+
+// stepDuration is the step's run time as " (1.2s)", or "" when unknown (it
+// never ran, or the run was stored before Started/Ended were recorded).
+func stepDuration(s store.StepResult) string {
+	if s.Started.IsZero() || s.Ended.IsZero() || s.Ended.Before(s.Started) {
+		return ""
+	}
+	return fmt.Sprintf(" (%s)", s.Ended.Sub(s.Started).Round(100*time.Millisecond))
+}
+
+// runUpdates returns the OnUpdate callback of `run`. For every snapshot the
+// progress is printed first and the "waiting" announcement after it, so the
+// question always comes after the output that led to it. With quiet or json
+// there is no progress; the announcement stays, since a human has to answer.
+func runUpdates(stderr io.Writer, quiet bool) func(store.Run) {
+	announce := announceWaiting(stderr)
+	if quiet {
+		return announce
+	}
+	progress := progressPrinter(stderr)
+	return func(r store.Run) {
+		progress(r)
+		announce(r)
 	}
 }
 

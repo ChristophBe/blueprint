@@ -4,10 +4,13 @@ package ui
 
 import (
 	"context"
+	"io"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ChristophBe/dev-flow/internal/store"
 	"github.com/ChristophBe/dev-flow/internal/workflow"
@@ -35,6 +38,9 @@ const (
 	tickInterval = 100 * time.Millisecond
 	baseTitle    = "dev-flow"
 )
+
+// now is the clock of elapsed times; tests replace it.
+var now = time.Now
 
 func tick() tea.Cmd {
 	return tea.Tick(tickInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
@@ -98,6 +104,30 @@ func (m Model) anyLive() bool {
 	return false
 }
 
+// ResetTitle writes the sequence that sets the terminal title back to the
+// default. Leaving the alt screen does not do that, so whoever runs the program
+// calls it after Run returns, whatever the reason (quit, error, signal).
+func ResetTitle(w io.Writer) { _, _ = io.WriteString(w, ansi.SetWindowTitle(baseTitle)) }
+
+// maxTitlePart caps the workflow name and step id used in the title.
+const maxTitlePart = 40
+
+// titlePart makes text from a workflow file safe for the title: control
+// characters (including ESC and BEL, which would end or inject escape
+// sequences) are dropped and the length is capped.
+func titlePart(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, s)
+	if rs := []rune(s); len(rs) > maxTitlePart {
+		s = string(rs[:maxTitlePart-1]) + "…"
+	}
+	return s
+}
+
 // windowTitle describes the selected run for the terminal's title bar.
 func (m Model) windowTitle() string {
 	rv := m.selected()
@@ -105,14 +135,14 @@ func (m Model) windowTitle() string {
 		return baseTitle
 	}
 	r := rv.run
-	head := baseTitle + " · " + r.Workflow
+	head := baseTitle + " · " + titlePart(r.Workflow)
 	switch {
 	case rv.live:
 		if step, ok := rv.waiting(); ok {
-			return "? " + head + " · waiting for answer (" + step.ID + ")"
+			return "? " + head + " · waiting for answer (" + titlePart(step.ID) + ")"
 		}
 		if i := activeRow(r.Rows()); i >= 0 {
-			return "● " + head + " · " + r.Rows()[i].Step.ID
+			return "● " + head + " · " + titlePart(r.Rows()[i].Step.ID)
 		}
 		return "● " + head
 	case r.Status == store.Success:
@@ -219,8 +249,9 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		for _, rv := range m.runs {
 			rv.stop()
 		}
-		// leaving the alt screen does not reset the title
-		return m, tea.Sequence(tea.SetWindowTitle(baseTitle), tea.Quit)
+		// the title is reset by ResetTitle, which the caller of the program
+		// runs on every way out, not only this one
+		return m, tea.Quit
 	case "ctrl+x":
 		if rv := m.selected(); rv != nil {
 			rv.stop()
