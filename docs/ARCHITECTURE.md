@@ -33,15 +33,19 @@ result so later steps, the user and AI tools can use it. Three front ends share 
    command) → save the output and status.
 4. A `loop` step runs its inner steps (same code path, recursively) once per pass, records each
    pass in `iterations`, and checks `until` after every pass until `max` is reached.
-   A `defer` step only registers itself in the current scope (the run, or one loop iteration);
-   when the scope ends the engine runs the registered defers in reverse order on a context
-   detached from cancellation, each with its own timeout (`timeout:` on the defer, else `Engine.DeferTimeout`, default 10
-   minutes). `engine.WithAbort` lets a second ctrl+c cut a hung defer short.
-   A failing defer fails the run without hiding the original error (errors are joined). After a
-   store error no defers run; registered-but-unrun defers are marked `skipped`. The scope is
-   passed explicitly (`scope`: registered defers, loop info, and `inDefer` with the outcome for `.run.status`), so there
-   is no hidden runner state to restore. Inside defers the outcome is also exported as
-   `DEV_FLOW_RUN_STATUS` / `DEV_FLOW_RUN_ERROR`.
+   A `defer` step only registers itself in the current scope (the run, or one loop iteration).
+   When the scope ends, the engine runs the registered defers in reverse order:
+   - on a context detached from cancellation;
+   - each with its own timeout: `timeout:` on the defer, else `Engine.DeferTimeout`, else 10 minutes;
+   - until `engine.WithAbort` fires (the second ctrl+c), which cuts the running defer short and
+     drops all remaining ones.
+
+   A failing defer fails the run without hiding the original error (errors are joined, also when
+   a store error follows). After a store error no defers run; registered-but-unrun defers are
+   marked `skipped`. The scope is passed explicitly (`scope`: registered defers, loop info and,
+   inside a defer body, the shared `outcome`), so there is no hidden runner state to restore.
+   Inside defers the outcome is `.run.status` / `.run.error` and the env vars
+   `DEV_FLOW_RUN_STATUS` / `DEV_FLOW_RUN_ERROR` (the error is capped at 32 KiB).
 5. A failing step stops the run (`failed`, later steps stay `pending`) unless it has
    `allow_failure`. The run is always returned and stored.
 

@@ -70,11 +70,14 @@ type Workflow struct {
 }
 
 var (
-	idRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	stepRef   = regexp.MustCompile(`\.steps\.([A-Za-z0-9_]+)`)
-	paramRef  = regexp.MustCompile(`\.params\.([A-Za-z0-9_]+)`)
-	runErrRef = regexp.MustCompile(`\.run\.error\b`)
-	loopRef   = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
+	idRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	stepRef  = regexp.MustCompile(`\.steps\.([A-Za-z0-9_]+)`)
+	paramRef = regexp.MustCompile(`\.params\.([A-Za-z0-9_]+)`)
+	// any use of .run; group 1 is set for the shell-safe .run.id/.dir/.status.
+	// This also catches {{.run | toJson}}, {{index .run "error"}} and {{with .run}}.
+	// The leading class skips .steps.run.x and .params.run.
+	runRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.run\b(\.(?:id|dir|status)\b)?`)
+	loopRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
 )
 
 // Funcs are the template functions available in steps: the Sprig library
@@ -168,8 +171,8 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 			return err
 		}
 	}
-	if v.inDefer && (runErrRef.MatchString(s.Run) || runErrRef.MatchString(s.Dir)) {
-		return fmt.Errorf("step %q: do not use {{.run.error}} in a shell command (it is not quoted and can inject code); use \"$DEV_FLOW_RUN_ERROR\"", s.ID)
+	if v.inDefer && (unsafeRunRef(s.Run) || unsafeRunRef(s.Dir)) {
+		return fmt.Errorf("step %q: do not use {{.run.error}} (or .run as a whole) in a shell command (it is not quoted and can inject code); use \"$DEV_FLOW_RUN_ERROR\"", s.ID)
 	}
 	if s.Defer != nil {
 		return v.deferStep(s, visible, inLoop)
@@ -178,6 +181,16 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 		return nil
 	}
 	return v.loop(s, visible, inLoop)
+}
+
+// unsafeRunRef reports whether text uses .run other than .run.id/.dir/.status.
+func unsafeRunRef(text string) bool {
+	for _, m := range runRef.FindAllStringSubmatch(text, -1) {
+		if m[1] == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *validator) deferStep(s Step, visible map[string]bool, inLoop bool) error {

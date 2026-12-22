@@ -104,7 +104,9 @@ succeeded or failed.
   default, set with `timeout:` on the defer (a Go duration, e.g. `defer: {timeout: 30m, steps: [...]}`).
   One hung block does not stop the others; a timeout fails that block like any other error.
   On the command line, ctrl+c once cancels the run and starts the defers (a note is
-  printed); ctrl+c a second time aborts the running deferred block.
+  printed). ctrl+c a second time aborts **all remaining deferred blocks**: the running one
+  is cut short and the ones that have not started yet do not run. They show as `failed`
+  with `context canceled`.
 - **Exception:** after a store error (the run state cannot be saved) no defers run. They show
   as `skipped` and the run returns the store error. A defer that was running at that moment
   shows as `failed`.
@@ -116,10 +118,13 @@ succeeded or failed.
   has already run and saw `success`. To notify about the failure of the whole run, put the
   defer at the top level of the workflow.
 - `run.error` contains double quotes and can be multi-line, so **do not paste it into a
-  shell command**. Validation rejects `{{.run.error}}` in the `run` and `dir` of a defer
-  step. Use the environment variables `$DEV_FLOW_RUN_STATUS` and `$DEV_FLOW_RUN_ERROR`
+  shell command**. Validation rejects `.run.error`, and any use of `.run` as a whole
+  (`{{.run | toJson}}`, `{{index .run "error"}}`, `{{with .run}}`), in the `run` and `dir` of
+  a defer step. `.run.id`, `.run.dir` and `.run.status` are fine. Use the environment variables `$DEV_FLOW_RUN_STATUS` and `$DEV_FLOW_RUN_ERROR`
   (always quote them: `"$DEV_FLOW_RUN_ERROR"`); they are set only inside defers and also
   reach the agent of `prompt` steps. `{{.run.error}}` is fine in `prompt` and `when`.
+  The error text seen by defers is cut to 32 KiB (marked `[truncated]`) so the environment
+  stays within OS limits; the stored run keeps the full text.
 - A failing deferred step does not stop the remaining defers, but it does stop the rest of its
   own block: later steps of the same `defer` do not run and show as `skipped`. It fails an otherwise successful
   run, unless the defer step has `allow_failure: true`. The original error is kept: when
@@ -144,7 +149,8 @@ Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/
 | `{{.steps.<id>.status}}` | `success`, `failed` (only with `allow_failure`), `skipped`, or `pending` (not run yet, or a defer that registered and has not run yet). `waiting` only shows in the stored run. A `defer` step is `skipped` if it never registered or never got to run (store error). |
 | `{{.steps.<loop-id>.iterations}}` | Number of passes the loop has made. |
 | `{{.run.id}}`, `{{.run.dir}}` | Id and absolute directory (`.dev-flow/runs/<id>`) of the current run. |
-| `{{.run.status}}`, `{{.run.error}}` | Outcome of the scope that is ending; only meaningful inside a `defer`. |
+| `{{.run.status}}` | Outside a `defer`: always `running`. Inside a `defer`: `success` or `failed`, the outcome of the scope that is ending. |
+| `{{.run.error}}` | Inside a `defer`: the error of the scope that is ending (empty on success). Outside: empty. |
 | `{{.loop.index}}`, `{{.loop.max}}` | Current pass (1-based) and the limit; only inside a loop block. |
 
 For a step inside a loop, `.steps.<id>` is its most recent executed result (it stays readable

@@ -82,10 +82,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 // interruptContext is cancelled by the first interrupt (ctrl+c). Deferred
 // cleanup blocks ignore that, but a second interrupt aborts them (engine.WithAbort).
 func interruptContext(stderr io.Writer) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(context.Background())
-	abort, abortCancel := context.WithCancel(context.Background())
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, os.Interrupt)
+	ctx, abort, stop := watchInterrupts(sigs, stderr)
+	return engine.WithAbort(ctx, abort), func() {
+		signal.Stop(sigs)
+		stop()
+	}
+}
+
+// watchInterrupts turns a stream of interrupts into two contexts: the first
+// interrupt cancels ctx, the second also ends abort (deferred cleanup is cut
+// short, see engine.WithAbort); later ones are ignored. stop releases the
+// goroutine and both contexts.
+func watchInterrupts(sigs <-chan os.Signal, stderr io.Writer) (ctx, abort context.Context, stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	abort, abortCancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		for n := 0; ; n++ {
@@ -94,16 +106,18 @@ func interruptContext(stderr io.Writer) (context.Context, func()) {
 			case <-done:
 				return
 			}
-			if n == 0 {
-				fmt.Fprintln(stderr, "interrupted; running deferred steps (press ctrl+c again to abort them)")
+			switch n {
+			case 0:
+				// neutral wording: this also fires for commands without any defers
+				fmt.Fprintln(stderr, "interrupted; press ctrl+c again to abort deferred cleanup")
 				cancel()
-			} else {
+			case 1:
+				fmt.Fprintln(stderr, "aborting deferred cleanup")
 				abortCancel()
 			}
 		}
 	}()
-	return engine.WithAbort(ctx, abort), func() {
-		signal.Stop(sigs)
+	return ctx, abort, func() {
 		close(done)
 		cancel()
 		abortCancel()
