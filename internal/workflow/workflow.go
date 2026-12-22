@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"text/template"
+	"time"
 
 	"github.com/Masterminds/sprig/v3"
 	"gopkg.in/yaml.v3"
@@ -46,8 +47,10 @@ type Step struct {
 // Defer holds steps that run when the enclosing scope (the workflow or one loop
 // iteration) ends, in reverse order, whether or not the scope succeeded. A defer
 // only registers once execution reaches it.
+// Timeout (a Go duration such as "30m") overrides the default of 10 minutes.
 type Defer struct {
-	Steps []Step `yaml:"steps" json:"steps"`
+	Steps   []Step `yaml:"steps" json:"steps"`
+	Timeout string `yaml:"timeout" json:"timeout,omitempty"`
 }
 
 // Loop repeats Steps up to Max times, stopping early when Until renders "true".
@@ -67,10 +70,11 @@ type Workflow struct {
 }
 
 var (
-	idRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	stepRef  = regexp.MustCompile(`\.steps\.([A-Za-z0-9_]+)`)
-	paramRef = regexp.MustCompile(`\.params\.([A-Za-z0-9_]+)`)
-	loopRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
+	idRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	stepRef   = regexp.MustCompile(`\.steps\.([A-Za-z0-9_]+)`)
+	paramRef  = regexp.MustCompile(`\.params\.([A-Za-z0-9_]+)`)
+	runErrRef = regexp.MustCompile(`\.run\.error\b`)
+	loopRef   = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
 )
 
 // Funcs are the template functions available in steps: the Sprig library
@@ -164,6 +168,9 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 			return err
 		}
 	}
+	if v.inDefer && (runErrRef.MatchString(s.Run) || runErrRef.MatchString(s.Dir)) {
+		return fmt.Errorf("step %q: do not use {{.run.error}} in a shell command (it is not quoted and can inject code); use \"$DEV_FLOW_RUN_ERROR\"", s.ID)
+	}
 	if s.Defer != nil {
 		return v.deferStep(s, visible, inLoop)
 	}
@@ -180,9 +187,14 @@ func (v *validator) deferStep(s Step, visible map[string]bool, inLoop bool) erro
 	case s.Dir != "" || s.Agent != "":
 		return fmt.Errorf("step %q: dir and agent do not apply to defers (set them on the inner steps)", s.ID)
 	case s.When != "":
-		return fmt.Errorf("step %q: when does not apply to defers (set it on the inner steps)", s.ID)
+		return fmt.Errorf("step %q: when does not apply to a defer as a whole; put the condition on the inner steps (a registered defer always runs)", s.ID)
 	case len(s.Defer.Steps) == 0:
 		return fmt.Errorf("step %q: defer needs at least one step", s.ID)
+	}
+	if t := s.Defer.Timeout; t != "" {
+		if d, err := time.ParseDuration(t); err != nil || d <= 0 {
+			return fmt.Errorf("step %q: defer timeout %q must be a positive duration like 30m", s.ID, t)
+		}
 	}
 	inner := map[string]bool{}
 	for id := range visible {

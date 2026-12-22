@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ChristophBe/dev-flow/internal/app"
+	"github.com/ChristophBe/dev-flow/internal/engine"
 	"github.com/ChristophBe/dev-flow/internal/mcp"
 	"github.com/ChristophBe/dev-flow/internal/store"
 	"github.com/ChristophBe/dev-flow/internal/ui"
@@ -46,7 +47,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	a := app.App{Dir: dir}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := interruptContext(stderr)
 	defer stop()
 
 	cmd, rest := "", []string(nil)
@@ -76,6 +77,37 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usage)
 	return 2
+}
+
+// interruptContext is cancelled by the first interrupt (ctrl+c). Deferred
+// cleanup blocks ignore that, but a second interrupt aborts them (engine.WithAbort).
+func interruptContext(stderr io.Writer) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	abort, abortCancel := context.WithCancel(context.Background())
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, os.Interrupt)
+	done := make(chan struct{})
+	go func() {
+		for n := 0; ; n++ {
+			select {
+			case <-sigs:
+			case <-done:
+				return
+			}
+			if n == 0 {
+				fmt.Fprintln(stderr, "interrupted; running deferred steps (press ctrl+c again to abort them)")
+				cancel()
+			} else {
+				abortCancel()
+			}
+		}
+	}()
+	return engine.WithAbort(ctx, abort), func() {
+		signal.Stop(sigs)
+		close(done)
+		cancel()
+		abortCancel()
+	}
 }
 
 func report(stderr io.Writer, err error) int {

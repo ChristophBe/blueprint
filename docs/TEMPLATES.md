@@ -100,18 +100,28 @@ succeeded or failed.
 - The scope is the workflow, or one loop iteration when the defer sits inside a loop body.
   Deferred blocks of a scope run in reverse order when it ends.
 - They also run after a failure and after cancellation (ctrl+c); then they use a context
-  detached from the cancellation. Each deferred block has its own 10 minute timeout, so one
-  hung block does not stop the others; a timeout fails that block like any other error.
+  detached from the cancellation. Each deferred block has its own timeout, 10 minutes by
+  default, set with `timeout:` on the defer (a Go duration, e.g. `defer: {timeout: 30m, steps: [...]}`).
+  One hung block does not stop the others; a timeout fails that block like any other error.
+  On the command line, ctrl+c once cancels the run and starts the defers (a note is
+  printed); ctrl+c a second time aborts the running deferred block.
 - **Exception:** after a store error (the run state cannot be saved) no defers run. They show
-  as `skipped` and the run returns the store error.
+  as `skipped` and the run returns the store error. A defer that was running at that moment
+  shows as `failed`.
 - Inside a defer, `{{.run.status}}` is `success` or `failed` and `{{.run.error}}` holds the
-  error message of the scope (empty on success). Use `when` on inner steps to branch.
-  Outside defers, `.run.status` is `running`.
+  error message of the scope that is ending (empty on success). Use `when` on inner steps to
+  branch. Outside defers, `.run.status` is `running`.
+  **The scope matters:** in a defer inside a loop body, the status is that of the loop
+  *iteration* only. If the iteration succeeds and a later step fails the workflow, the defer
+  has already run and saw `success`. To notify about the failure of the whole run, put the
+  defer at the top level of the workflow.
 - `run.error` contains double quotes and can be multi-line, so **do not paste it into a
-  shell command** (`{{.run.error}}` breaks quoting and is injectable). In `run` steps of a
-  defer use the environment variables `$DEV_FLOW_RUN_STATUS` and `$DEV_FLOW_RUN_ERROR`
-  (always quote them: `"$DEV_FLOW_RUN_ERROR"`); they are set only inside defers.
-- A failing deferred step does not stop the remaining defers. It fails an otherwise successful
+  shell command**. Validation rejects `{{.run.error}}` in the `run` and `dir` of a defer
+  step. Use the environment variables `$DEV_FLOW_RUN_STATUS` and `$DEV_FLOW_RUN_ERROR`
+  (always quote them: `"$DEV_FLOW_RUN_ERROR"`); they are set only inside defers and also
+  reach the agent of `prompt` steps. `{{.run.error}}` is fine in `prompt` and `when`.
+- A failing deferred step does not stop the remaining defers, but it does stop the rest of its
+  own block: later steps of the same `defer` do not run and show as `skipped`. It fails an otherwise successful
   run, unless the defer step has `allow_failure: true`. The original error is kept: when
   several things fail, `run.error` is their messages joined by newlines, the original error
   first, then the failed defers in the order they ran (reverse order of registration). A failing
@@ -120,8 +130,9 @@ succeeded or failed.
   an empty output and status `pending`. The step ids inside the body are **not** visible to
   steps after the defer (validation rejects such references), but they are shown in the run
   and readable with `get_result`. The defer itself takes no `when`, `dir` or `agent`
-  (set them on the inner steps), needs at least one step and cannot be nested. A `loop` inside
-  a defer body is allowed.
+  (set them on the inner steps; to guard the whole cleanup put the same `when` on each inner
+  step), needs at least one step and cannot be nested. A `loop` inside a defer body is allowed
+  unless the defer itself sits inside a loop body (loops cannot be nested).
 
 ## Template variables
 Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/sprig/) functions.
