@@ -29,8 +29,9 @@ type StreamExecutor interface {
 	ExecStream(ctx context.Context, command, stdin string, env []string, w io.Writer) (string, error)
 }
 
-// streamInterval throttles the snapshots sent for streamed output.
-const streamInterval = 100 * time.Millisecond
+// streamInterval throttles the snapshots sent for streamed output. It is a
+// variable so tests can turn the throttle off instead of sleeping.
+var streamInterval = 100 * time.Millisecond
 
 // Saver persists run state and tells where a run keeps its files.
 type Saver interface {
@@ -329,7 +330,11 @@ func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResul
 	if err := r.Answers.ClearAnswer(r.run.ID, s.ID); err != nil { // an answer from before the question is stale
 		return err
 	}
-	r.mutate(func() { res.Kind, res.Question, res.Default, res.Status = kind, question, s.Default, store.Waiting })
+	// Started is when the question is asked, so the duration is the wait.
+	r.mutate(func() {
+		res.Kind, res.Question, res.Default, res.Status = kind, question, s.Default, store.Waiting
+		res.Started = time.Now().UTC()
+	})
 	if err := r.update(); err != nil {
 		return err
 	}
@@ -452,7 +457,7 @@ func (r *runner) runDefers(ctx context.Context, wf workflow.Workflow, sc *scope,
 	err := runErr
 	for i := len(sc.defers) - 1; i >= 0; i-- {
 		d := sc.defers[i]
-		r.mutate(func() { d.res.Status = store.Running })
+		r.mutate(func() { d.res.Status, d.res.Started = store.Running, time.Now().UTC() })
 		if uerr := r.update(); uerr != nil {
 			r.mutate(func() { abandon(d, uerr) })
 			return errors.Join(err, uerr)
@@ -621,11 +626,27 @@ func (l *liveOutput) flush() {
 		r.mu.Unlock()
 		return
 	}
-	l.res.Output = string(l.buf)
+	l.res.Output = string(validUTF8Prefix(l.buf))
 	l.dirty, l.timer, l.last = false, nil, time.Now()
 	snap := r.run.Clone()
 	r.mu.Unlock()
 	r.OnUpdate(snap)
+}
+
+// validUTF8Prefix drops an incomplete rune at the end of b (the cap or a chunk
+// boundary may have cut one), so the live output never ends in a broken
+// character. The result is still a prefix of the final output. Once the cap is
+// hit the live output stops growing; the final output replaces it at step end.
+func validUTF8Prefix(b []byte) []byte {
+	for i := 1; i < utf8.UTFMax && i <= len(b); i++ {
+		if c := b[len(b)-i]; utf8.RuneStart(c) {
+			if c >= utf8.RuneSelf && !utf8.FullRune(b[len(b)-i:]) {
+				return b[:len(b)-i]
+			}
+			break
+		}
+	}
+	return b
 }
 
 // close ends publishing: later writes and pending flushes do nothing.

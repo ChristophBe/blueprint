@@ -63,8 +63,10 @@ Exit codes: 0 ok, 1 a step or runtime failed, 2 usage error.
 `run` reports progress on **stderr** while it works: `▶ step`, the step's output
 line by line (`  step │ …`) and `✓ step (1.2s)` when it ends. stdout carries only
 the final summary (or the JSON), so piping stdout is unchanged. The progress is
-printed whether or not stderr is a terminal, so CI logs show it too; `--quiet`
-(`-q`) and `--json` turn it off. Questions of `input`/`approve` steps are always
+printed whether or not stderr is a terminal, so CI logs show it too (use
+`--quiet`/`-q` there); `--json` turns it off as well. Step output is shown as
+the command prints it, so do not print secrets; the answers of `input` and
+`approve` steps are never echoed. Questions of `input`/`approve` steps are always
 announced on stderr. Runs stored by older versions have no step times and show
 no durations.
 
