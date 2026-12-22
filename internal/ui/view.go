@@ -53,9 +53,9 @@ func (m Model) sidebar(w, h int) []string {
 	start := max(m.sel-visible+1, 0)
 	for i := start; i < len(m.runs) && len(lines) < h; i++ {
 		r := m.runs[i].run
-		icon := statusIcon(r.Status, m.frame)
+		icon := statusIcon(r.Status, frameOf(m.runs[i].live, m.frame))
 		if _, ok := m.runs[i].waiting(); ok {
-			icon = statusIcon(store.Waiting, m.frame)
+			icon = statusIcon(store.Waiting, -1)
 		}
 		label := icon + " " + r.Workflow
 		switch {
@@ -99,7 +99,7 @@ func (m Model) mainPane(w, h int) []string {
 	start := max(cursor-rowsMax+1, 0)
 	for i := start; i < len(rows) && i < start+rowsMax; i++ {
 		s := rows[i].Step
-		line := strings.Repeat("  ", rows[i].Depth) + statusIcon(s.Status, m.frame) + " " + s.ID
+		line := strings.Repeat("  ", rows[i].Depth) + statusIcon(s.Status, frameOf(rv.live, m.frame)) + " " + s.ID
 		if s.Max > 0 {
 			line += dimStyle.Render(fmt.Sprintf("  ↻ %d/%d", len(s.Iterations), s.Max))
 		}
@@ -233,14 +233,16 @@ func (m Model) nowLine(rv *runView, rows []store.Row) string {
 	if !rv.live {
 		return ""
 	}
+	// Only the run's own (top-level) steps are counted: a loop is one step, so
+	// the total is fixed and the count never goes back when an iteration starts.
 	done := 0
-	for _, r := range rows {
-		switch r.Step.Status {
+	for _, s := range rv.run.Steps {
+		switch s.Status {
 		case store.Success, store.Failed, store.Skipped:
 			done++
 		}
 	}
-	line := fmt.Sprintf("%d/%d steps", done, len(rows))
+	line := fmt.Sprintf("%d/%d steps", done, len(rv.run.Steps))
 	if i := activeRow(rows); i >= 0 {
 		verb := "now: "
 		if rows[i].Step.Status == store.Waiting {
@@ -260,6 +262,16 @@ func elapsed(t time.Time) string {
 	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
 }
 
+// frameOf is the spinner frame for a run: only live runs animate, a stored run
+// that is left as "running" (e.g. after a crash) gets the static icon (-1).
+func frameOf(live bool, frame int) int {
+	if live {
+		return frame
+	}
+	return -1
+}
+
+// statusIcon draws a status; a negative frame means no animation.
 func statusIcon(s string, frame int) string {
 	switch s {
 	case store.Success:
@@ -267,6 +279,9 @@ func statusIcon(s string, frame int) string {
 	case store.Failed:
 		return errStyle.Render("✗")
 	case store.Running:
+		if frame < 0 {
+			return "●"
+		}
 		return selStyle.Render(spinnerFrames[frame%len(spinnerFrames)])
 	case store.Waiting:
 		return selStyle.Render("?")

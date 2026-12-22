@@ -37,11 +37,58 @@ func TestProgressUnknownStatusAndDuration(t *testing.T) {
 	old := step("o", store.Success, "") // stored before Started/Ended existed
 	p(mkRun(done, cancelled, old))
 	// a late, repeated snapshot must not change anything
-	time.Sleep(10 * time.Millisecond)
 	p(mkRun(done, cancelled, old))
-	want := "▶ a\n✓ a (1.5s)\n▶ c\n• c\n▶ o\n✓ o\n"
+	// steps without a start time never ran: only their end line is shown
+	want := "▶ a\n✓ a (1.5s)\n• c\n✓ o\n"
 	if b.String() != want {
 		t.Errorf("got:\n%q\nwant:\n%q", b.String(), want)
+	}
+}
+
+func TestRunQuietFlagsTurnProgressOff(t *testing.T) {
+	project(t)
+	_, _, errOut := do("run", "ok", "-p", "who=Ada")
+	if !strings.Contains(errOut, "▶ one") || !strings.Contains(errOut, "✓ two") {
+		t.Errorf("progress missing on stderr: %q", errOut)
+	}
+	for _, flag := range []string{"--quiet", "-q", "--json"} {
+		code, _, errOut := do("run", flag, "ok", "-p", "who=Ada")
+		if code != 0 || strings.Contains(errOut, "▶") {
+			t.Errorf("%s: code %d, stderr %q", flag, code, errOut)
+		}
+	}
+}
+
+func TestProgressSkippedStepPrintsOnlyEndLine(t *testing.T) {
+	var b bytes.Buffer
+	progressPrinter(&b)(mkRun(step("x", store.Skipped, "")))
+	if b.String() != "– x\n" {
+		t.Errorf("got %q", b.String())
+	}
+}
+
+func TestProgressNeverEchoesGateAnswers(t *testing.T) {
+	var b bytes.Buffer
+	p := progressPrinter(&b)
+	g := step("ask", store.Waiting, "")
+	g.Kind, g.Started = "input", time.Now()
+	p(mkRun(g))
+	g.Status, g.Output, g.Ended = store.Success, "s3cret\n", g.Started.Add(time.Second)
+	p(mkRun(g))
+	if strings.Contains(b.String(), "s3cret") || !strings.Contains(b.String(), "✓ ask (1s)") {
+		t.Errorf("got %q", b.String())
+	}
+}
+
+// The live output is capped, the final one is not: the rest appears at the end.
+func TestProgressCappedLiveOutputThenLongerFinal(t *testing.T) {
+	var b bytes.Buffer
+	p := progressPrinter(&b)
+	p(mkRun(step("a", store.Running, "one\ntw"))) // capped mid-line
+	p(mkRun(step("a", store.Success, "one\ntwo\nthree\n")))
+	want := "▶ a\n  a │ one\n  a │ two\n  a │ three\n✓ a\n"
+	if b.String() != want {
+		t.Errorf("got %q want %q", b.String(), want)
 	}
 }
 

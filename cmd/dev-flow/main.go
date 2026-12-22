@@ -140,7 +140,8 @@ func runTUI(a app.App, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer ui.ResetTitle(stdout) // on every way out: quit, error return, panic
+	ui.PushTitle(stdout)
+	defer ui.RestoreTitle(stdout) // on every way out: quit, error return, panic
 	_, err = tea.NewProgram(m, tea.WithOutput(stdout), tea.WithAltScreen()).Run()
 	return err
 }
@@ -298,7 +299,10 @@ func cmdResult(a app.App, args []string, stdout, stderr io.Writer) int {
 // rows, so an index or a bare step id would mix up the iterations. Output is
 // shown line by line; a trailing partial line is held back until it is
 // completed or the step ends. A step's output is a growing prefix of its final
-// output (see engine.liveOutput), so only the offset has to be remembered.
+// output (see engine.liveOutput), so only the offset has to be remembered. The
+// live output is capped, the final one is not: when the cap was hit, the rest
+// is printed when the step ends. If the invariant is ever violated the offset is
+// clamped, never out of range. Output of input/approve steps is not printed.
 func progressPrinter(w io.Writer) func(store.Run) {
 	type seen struct {
 		started bool
@@ -317,11 +321,18 @@ func progressPrinter(w io.Writer) func(store.Run) {
 			if st.done || s.Status == store.Pending || s.Status == store.Waiting {
 				continue
 			}
+			// A step that is already over without a start time never ran
+			// (skipped, or failed before it began): only its end line is shown.
 			if !st.started {
 				st.started = true
-				fmt.Fprintf(w, "▶ %s\n", s.ID)
+				if s.Status == store.Running || !s.Started.IsZero() {
+					fmt.Fprintf(w, "▶ %s\n", s.ID)
+				}
 			}
 			out := s.Output
+			if s.Kind != "" { // input/approve: the output is the user's answer, never echoed
+				out = ""
+			}
 			if len(out) < st.printed { // cannot happen with a prefix; do not slice out of range
 				st.printed = len(out)
 			}

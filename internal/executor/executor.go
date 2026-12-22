@@ -42,9 +42,19 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
+// ignoreErrors hides the errors of a writer: a failing observer must not make
+// the copy of the command's output fail (SIGPIPE, truncated output).
+type ignoreErrors struct{ w io.Writer }
+
+func (i ignoreErrors) Write(p []byte) (int, error) {
+	_, _ = i.w.Write(p)
+	return len(p), nil
+}
+
 // ExecStream is Exec that also passes the combined output to w while the
 // command runs. w is never called concurrently, and never after ExecStream
-// has returned.
+// has returned. Errors from w are ignored: the command runs on and the
+// returned output is complete.
 func (s Shell) ExecStream(ctx context.Context, command, stdin string, env []string, w io.Writer) (string, error) {
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = s.Dir
@@ -54,7 +64,7 @@ func (s Shell) ExecStream(ctx context.Context, command, stdin string, env []stri
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	var out bytes.Buffer
-	lw := &lockedWriter{w: io.MultiWriter(&out, w)}
+	lw := &lockedWriter{w: io.MultiWriter(&out, ignoreErrors{w})}
 	cmd.Stdout, cmd.Stderr = lw, lw
 	err := cmd.Run()
 	// Run can return while copy goroutines still run: after WaitDelay the pipes

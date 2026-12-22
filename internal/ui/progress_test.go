@@ -109,16 +109,52 @@ func TestTitleIsSanitizedAndCapped(t *testing.T) {
 	}
 }
 
-func TestInitSetsTitleAndResetTitleWritesDefault(t *testing.T) {
+func TestBackgroundWaitingRunShowsInTitleAndStoredRunsDoNotSpin(t *testing.T) {
+	m, rv := liveModel(t, store.Run{Workflow: "bg", Status: store.Running, Steps: []store.StepResult{
+		{ID: "ask", Status: store.Waiting, Kind: "input", Question: "q?"}}})
+	other := &runView{key: 99, run: store.Run{Workflow: "old", Status: store.Running}}
+	m.runs = append([]*runView{other}, m.runs...)
+	m.sel = 0 // the stored run is selected, the live one waits in the background
+	if got := m.windowTitle(); !strings.Contains(got, "waiting for answer (ask)") || !strings.HasPrefix(got, "? ") {
+		t.Errorf("title = %q", got)
+	}
+	rv.live = false
+	if got := m.windowTitle(); got != baseTitle {
+		t.Errorf("title = %q", got)
+	}
+	if a, b := statusIcon(store.Running, -1), frameOf(false, 3); a != "●" || b != -1 {
+		t.Errorf("static icon = %q, frame = %d", a, b)
+	}
+}
+
+func TestNowLineCountsTopLevelStepsOnly(t *testing.T) {
+	m, rv := liveModel(t, store.Run{})
+	rv.run = store.Run{Steps: []store.StepResult{
+		{ID: "a", Status: store.Success},
+		{ID: "l", Status: store.Running, Max: 3, Iterations: []store.Iteration{
+			{Index: 1, Steps: []store.StepResult{{ID: "c", Status: store.Success}}},
+			{Index: 2, Steps: []store.StepResult{{ID: "c", Status: store.Running}}},
+		}},
+	}}
+	if got := m.nowLine(rv, rv.run.Rows()); !strings.Contains(got, "1/2 steps") {
+		t.Errorf("now line = %q", got)
+	}
+}
+
+func TestPushAndRestoreTitleWriteTheTitleStackSequences(t *testing.T) {
+	var b bytes.Buffer
+	PushTitle(&b)
+	RestoreTitle(&b)
+	if b.String() != "\x1b[22;0t\x1b[23;0t" {
+		t.Errorf("sequences = %q", b.String())
+	}
+}
+
+func TestInitSetsTitle(t *testing.T) {
 	m, _ := liveModel(t, store.Run{})
 	cmd := m.Init()
 	if cmd == nil {
 		t.Fatal("Init returned no command")
-	}
-	var b bytes.Buffer
-	ResetTitle(&b)
-	if got := b.String(); !strings.HasPrefix(got, "\x1b]") || !strings.Contains(got, baseTitle) {
-		t.Errorf("reset sequence = %q", got)
 	}
 }
 

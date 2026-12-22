@@ -10,7 +10,6 @@ import (
 	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ChristophBe/dev-flow/internal/store"
 	"github.com/ChristophBe/dev-flow/internal/workflow"
@@ -104,10 +103,13 @@ func (m Model) anyLive() bool {
 	return false
 }
 
-// ResetTitle writes the sequence that sets the terminal title back to the
-// default. Leaving the alt screen does not do that, so whoever runs the program
-// calls it after Run returns, whatever the reason (quit, error, signal).
-func ResetTitle(w io.Writer) { _, _ = io.WriteString(w, ansi.SetWindowTitle(baseTitle)) }
+// PushTitle saves the terminal's current title on its title stack (xterm
+// CSI 22;0t), RestoreTitle brings it back (CSI 23;0t). Leaving the alt screen
+// does not restore the title, so whoever runs the program calls PushTitle
+// before it and RestoreTitle after Run returns, whatever the reason. A terminal
+// without a title stack ignores both and keeps the last title we set.
+func PushTitle(w io.Writer)    { _, _ = io.WriteString(w, "\x1b[22;0t") }
+func RestoreTitle(w io.Writer) { _, _ = io.WriteString(w, "\x1b[23;0t") }
 
 // maxTitlePart caps the workflow name and step id used in the title.
 const maxTitlePart = 40
@@ -131,6 +133,18 @@ func titlePart(s string) string {
 // windowTitle describes the selected run for the terminal's title bar.
 func (m Model) windowTitle() string {
 	rv := m.selected()
+	selectedWaits := false
+	if rv != nil {
+		_, selectedWaits = rv.waiting()
+	}
+	if !selectedWaits {
+		// A background run that needs an answer matters most, whatever is selected.
+		for _, o := range m.runs {
+			if step, ok := o.waiting(); ok {
+				return "? " + baseTitle + " · " + titlePart(o.run.Workflow) + " · waiting for answer (" + titlePart(step.ID) + ")"
+			}
+		}
+	}
 	if rv == nil || rv.events == nil { // nothing selected, or a stored run
 		return baseTitle
 	}
@@ -249,7 +263,7 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		for _, rv := range m.runs {
 			rv.stop()
 		}
-		// the title is reset by ResetTitle, which the caller of the program
+		// the title is restored by RestoreTitle, which the caller of the program
 		// runs on every way out, not only this one
 		return m, tea.Quit
 	case "ctrl+x":
@@ -349,10 +363,22 @@ func (m Model) start(req startReq) (tea.Model, tea.Cmd) {
 	ch := make(chan store.Run, 64)
 	go func() {
 		defer close(ch)
+		// send never blocks the engine (and with it the command's output pipe):
+		// snapshots are complete states, so when the UI is behind, the oldest
+		// queued one is dropped to make room for the newest.
 		send := func(r store.Run) {
-			select {
-			case ch <- r:
-			case <-ctx.Done():
+			for {
+				select {
+				case ch <- r:
+					return
+				case <-ctx.Done():
+					return
+				default:
+					select {
+					case <-ch:
+					default:
+					}
+				}
 			}
 		}
 		if run, err := m.backend.Run(ctx, req.workflow, req.params, send); run.ID == "" && err != nil {
