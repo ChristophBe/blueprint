@@ -256,7 +256,7 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 		}
 	}
 	if s.Input != "" || s.Approve != "" {
-		return false, r.gate(ctx, s, res, loop)
+		return false, r.gate(ctx, s, res, sc)
 	}
 	res.Status = store.Running
 	if err := r.update(); err != nil {
@@ -271,12 +271,12 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 
 // gate asks a human (input or approve) and waits for the answer. A rejected
 // approve step fails with the comment as its output.
-func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResult, loop *loopInfo) error {
+func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResult, sc *scope) error {
 	kind, text := "input", s.Input
 	if s.Approve != "" {
 		kind, text = "approve", s.Approve
 	}
-	question, err := r.render(text, loop)
+	question, err := r.render(text, sc)
 	if err != nil {
 		return err
 	}
