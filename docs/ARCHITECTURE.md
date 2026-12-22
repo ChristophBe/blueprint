@@ -23,15 +23,23 @@ result so later steps, the user and AI tools can use it. Three front ends share 
 | `internal/executor` | Runs one command with `sh -c` (stdin, extra env, cancellation). |
 | `internal/store` | Reads/writes runs as JSON. |
 | `internal/mcp` | Exposes `list_workflows`, `run_workflow`, `list_runs`, `get_result`. |
-| `internal/ui` | Bubble Tea screens: workflow list → params → live run. |
+| `internal/ui` | One Bubble Tea session: runs sidebar, live run view, input box (`/` picker → inputs). `input.go` is the pure input state machine, `model.go` the session and background runs, `view.go` the rendering. |
 
 ## Flow of a run
 1. `app.Run` loads and validates the workflow, resolves params (defaults, required, unknown keys).
 2. `engine.Run` creates a run id, saves the run with all steps `pending`.
-3. For each step: mark `running` → render the template with params and earlier results →
-   execute (`run` as the command, `prompt` as stdin of the `agent` command) → save the output
-   and status.
-4. On failure the run is `failed`, later steps stay `pending`. The run is always returned and stored.
+3. For each step: evaluate `when` (false → `skipped`) → mark `running` → render the template with
+   params and earlier results → execute (`run` as the command, `prompt` as stdin of the `agent`
+   command) → save the output and status.
+4. A `loop` step runs its inner steps (same code path, recursively) once per pass, records each
+   pass in `iterations`, and checks `until` after every pass until `max` is reached.
+5. A failing step stops the run (`failed`, later steps stay `pending`) unless it has
+   `allow_failure`. The run is always returned and stored.
+
+## The TUI session
+Each started workflow runs in its own goroutine and streams run snapshots over a channel; every
+snapshot is a message tagged with the run's key, so several runs can be live at once while one is
+shown. Stored runs of earlier sessions are loaded read-only. Quitting cancels all live runs.
 
 ## Design rules
 - `engine` depends only on small interfaces (`Executor`, `Saver`); `ui` only on `Backend`. Tests use fakes.

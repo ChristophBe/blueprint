@@ -19,17 +19,33 @@ const (
 	Running = "running"
 	Success = "success"
 	Failed  = "failed"
+	Skipped = "skipped"
 )
 
 // ErrNotFound is returned when a run does not exist.
 var ErrNotFound = errors.New("run not found")
 
-// StepResult is the stored outcome of one step.
+// StepResult is the stored outcome of one step. A loop step has no output of
+// its own: Max is its iteration limit and Iterations holds one entry per pass.
 type StepResult struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	Output string `json:"output"`
-	Error  string `json:"error,omitempty"`
+	ID         string      `json:"id"`
+	Status     string      `json:"status"`
+	Output     string      `json:"output"`
+	Error      string      `json:"error,omitempty"`
+	Max        int         `json:"max,omitempty"`
+	Iterations []Iteration `json:"iterations,omitempty"`
+}
+
+// Iteration is the results of the inner steps of one loop pass.
+type Iteration struct {
+	Index int          `json:"index"`
+	Steps []StepResult `json:"steps"`
+}
+
+// Row is a step in display order; Depth is 1 for steps inside a loop.
+type Row struct {
+	Step  StepResult
+	Depth int
 }
 
 // Run is the stored state of one workflow execution.
@@ -43,14 +59,70 @@ type Run struct {
 	Steps    []StepResult      `json:"steps"`
 }
 
-// Step returns the result with the given id.
-func (r Run) Step(id string) (StepResult, bool) {
-	for _, s := range r.Steps {
-		if s.ID == id {
-			return s, true
+// Latest returns the most recent executed result of every step by id,
+// including steps inside loops (the last iteration in which they ran).
+func (r Run) Latest() map[string]StepResult {
+	m := map[string]StepResult{}
+	collect(m, r.Steps)
+	return m
+}
+
+func collect(m map[string]StepResult, steps []StepResult) {
+	for _, s := range steps {
+		if _, seen := m[s.ID]; !seen || s.Status != Pending {
+			m[s.ID] = s
+		}
+		for _, it := range s.Iterations {
+			collect(m, it.Steps)
 		}
 	}
-	return StepResult{}, false
+}
+
+// Step returns the latest result with the given id (inner loop steps included).
+func (r Run) Step(id string) (StepResult, bool) {
+	s, ok := r.Latest()[id]
+	return s, ok
+}
+
+// Rows lists the steps in display order: a loop is followed by the steps of
+// its current (last) iteration.
+func (r Run) Rows() []Row {
+	var rows []Row
+	var walk func([]StepResult, int)
+	walk = func(steps []StepResult, depth int) {
+		for _, s := range steps {
+			rows = append(rows, Row{Step: s, Depth: depth})
+			if n := len(s.Iterations); n > 0 {
+				walk(s.Iterations[n-1].Steps, depth+1)
+			}
+		}
+	}
+	walk(r.Steps, 0)
+	return rows
+}
+
+// Clone returns a copy that shares no step state with r.
+func (r Run) Clone() Run {
+	r.Steps = cloneSteps(r.Steps)
+	return r
+}
+
+func cloneSteps(steps []StepResult) []StepResult {
+	if steps == nil {
+		return nil
+	}
+	out := make([]StepResult, len(steps))
+	for i, s := range steps {
+		if s.Iterations != nil {
+			its := make([]Iteration, len(s.Iterations))
+			for j, it := range s.Iterations {
+				its[j] = Iteration{Index: it.Index, Steps: cloneSteps(it.Steps)}
+			}
+			s.Iterations = its
+		}
+		out[i] = s
+	}
+	return out
 }
 
 // Store keeps runs under Root/<run-id>/run.json.
@@ -97,7 +169,7 @@ func (s Store) Get(id string) (Run, error) {
 	return r, nil
 }
 
-// List returns all runs, newest first.
+// List returns all runs, newest (by start time) first.
 func (s Store) List() ([]Run, error) {
 	entries, err := os.ReadDir(s.Root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -117,6 +189,11 @@ func (s Store) List() ([]Run, error) {
 		}
 		runs = append(runs, r)
 	}
-	sort.Slice(runs, func(i, j int) bool { return runs[i].ID > runs[j].ID })
+	sort.Slice(runs, func(i, j int) bool { // ids only have second resolution
+		if !runs[i].Started.Equal(runs[j].Started) {
+			return runs[i].Started.After(runs[j].Started)
+		}
+		return runs[i].ID > runs[j].ID
+	})
 	return runs, nil
 }

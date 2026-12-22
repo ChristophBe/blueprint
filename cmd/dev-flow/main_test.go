@@ -28,6 +28,15 @@ steps:
   - id: two
     prompt: "got {{.steps.one.output}}"
 `), 0o644)
+	os.WriteFile(filepath.Join(wd, "loopy.yaml"), []byte(`
+name: loopy
+steps:
+  - id: l
+    loop:
+      max: 2
+      steps: [{id: tick, run: echo tick}]
+  - {id: skipme, when: 'false', run: echo no}
+`), 0o644)
 	os.WriteFile(filepath.Join(wd, "bad.yaml"), []byte("name: bad\nsteps: [{id: x, run: 'echo nope; exit 3'}, {id: y, run: echo never}]"), 0o644)
 	t.Chdir(dir)
 }
@@ -55,7 +64,7 @@ func TestList(t *testing.T) {
 	}
 	code, out, _ = do("list", "--json")
 	var ws []map[string]any
-	if code != 0 || json.Unmarshal([]byte(out), &ws) != nil || len(ws) != 2 {
+	if code != 0 || json.Unmarshal([]byte(out), &ws) != nil || len(ws) != 3 {
 		t.Errorf("list json: %d %q", code, out)
 	}
 	if code, _, _ := do("list", "-bogus"); code != 2 {
@@ -86,13 +95,17 @@ func TestRunHappyAndResult(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &r) != nil || r.Status != store.Success {
 		t.Fatalf("run json: %d %q", code, out)
 	}
+	// name between flags
+	if code, out, _ = do("run", "--json", "ok", "-p", "who=Eve"); code != 0 || !strings.Contains(out, `"success"`) {
+		t.Errorf("name between flags: %d %q", code, out)
+	}
 	if code, out, _ := do("result", r.ID, "one"); code != 0 || strings.TrimSpace(out) != "hi Bob" {
 		t.Errorf("result step: %d %q", code, out)
 	}
 	if code, out, _ := do("result", r.ID); code != 0 || !strings.Contains(out, "got hi Bob") {
 		t.Errorf("result last: %d %q", code, out)
 	}
-	if code, out, _ := do("runs"); code != 0 || strings.Count(out, "\n") != 2 {
+	if code, out, _ := do("runs"); code != 0 || strings.Count(out, "\n") != 3 {
 		t.Errorf("runs: %d %q", code, out)
 	}
 	if code, out, _ := do("runs", "--json"); code != 0 || !strings.HasPrefix(out, "[") {
@@ -152,5 +165,18 @@ func TestResultErrors(t *testing.T) {
 	json.Unmarshal([]byte(out), &r)
 	if code, _, errOut := do("result", r.ID, "zzz"); code != 1 || !strings.Contains(errOut, "no step") {
 		t.Errorf("unknown step: %d %q", code, errOut)
+	}
+}
+
+func TestRunPrintsLoopAndSkipped(t *testing.T) {
+	project(t)
+	code, out, errOut := do("run", "loopy")
+	if code != 0 {
+		t.Fatalf("run: %d %q", code, errOut)
+	}
+	for _, want := range []string{"l (2/2 iterations)", "    success  tick", "skipped  skipme"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
 	}
 }

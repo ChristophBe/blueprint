@@ -84,7 +84,7 @@ func runTUI(a app.App, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = tea.NewProgram(m, tea.WithOutput(stdout)).Run()
+	_, err = tea.NewProgram(m, tea.WithOutput(stdout), tea.WithAltScreen()).Run()
 	return err
 }
 
@@ -143,20 +143,22 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 	asJSON := fs.Bool("json", false, "print JSON")
 	params := paramFlags{}
 	fs.Var(params, "p", "param key=value (repeatable)")
-	// accept the workflow name before or after the flags
-	var name string
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		name, args = args[0], args[1:]
+	// the workflow name may appear before, between or after the flags
+	var pos []string
+	for len(args) > 0 {
+		if code, done := parseFlags(fs, args, stderr); done {
+			return code
+		}
+		args = fs.Args()
+		if len(args) > 0 {
+			pos, args = append(pos, args[0]), args[1:]
+		}
 	}
-	if code, done := parseFlags(fs, args, stderr); done {
-		return code
-	}
-	if name == "" && fs.NArg() == 1 {
-		name = fs.Arg(0)
-	} else if fs.NArg() > 0 || name == "" {
+	if len(pos) != 1 {
 		fmt.Fprintln(stderr, "usage: dev-flow run <workflow> [-p k=v]... [--json]")
 		return 2
 	}
+	name := pos[0]
 
 	r, err := a.Run(ctx, name, params, nil)
 	if r.ID == "" { // never started: unknown workflow, bad params, load error
@@ -177,8 +179,12 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 
 func printRun(w io.Writer, r store.Run) {
 	fmt.Fprintf(w, "run %s: %s\n", r.ID, r.Status)
-	for _, s := range r.Steps {
-		fmt.Fprintf(w, "  %-8s %s\n", s.Status, s.ID)
+	for _, row := range r.Rows() {
+		note := ""
+		if row.Step.Max > 0 {
+			note = fmt.Sprintf(" (%d/%d iterations)", len(row.Step.Iterations), row.Step.Max)
+		}
+		fmt.Fprintf(w, "  %s%-8s %s%s\n", strings.Repeat("  ", row.Depth), row.Step.Status, row.Step.ID, note)
 	}
 }
 

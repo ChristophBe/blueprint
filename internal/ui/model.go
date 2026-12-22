@@ -1,13 +1,12 @@
-// Package ui is the Bubble Tea front end: pick a workflow, fill params, watch the run.
+// Package ui is the Bubble Tea front end: one interactive session in which
+// workflows are started and several runs (live or past) can be followed.
 package ui
 
 import (
 	"context"
-	"fmt"
-	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/ChristophBe/dev-flow/internal/store"
 	"github.com/ChristophBe/dev-flow/internal/workflow"
@@ -16,60 +15,57 @@ import (
 // Backend is what the UI needs from the application (implemented by app.App).
 type Backend interface {
 	Workflows() ([]workflow.Workflow, error)
+	Runs() ([]store.Run, error)
 	Run(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run)) (store.Run, error)
 }
 
-type screen int
-
-const (
-	screenList screen = iota
-	screenParams
-	screenRun
-)
-
-const maxOutputLines = 12
-
-var (
-	titleStyle = lipgloss.NewStyle().Bold(true)
-	selStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
-	dimStyle   = lipgloss.NewStyle().Faint(true)
-	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	errStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-)
-
 type (
-	runMsg  store.Run
-	doneMsg struct{}
+	runMsg struct {
+		key int
+		run store.Run
+	}
+	doneMsg struct{ key int }
 )
 
-// Model is the TUI state.
+// runView is one entry of the sidebar: a live run of this session or a stored one.
+type runView struct {
+	key       int
+	run       store.Run
+	cursor    int // selected step row
+	events    <-chan store.Run
+	cancel    context.CancelFunc
+	live      bool
+	cancelled bool
+}
+
+// Model is the session state.
 type Model struct {
 	backend   Backend
 	workflows []workflow.Workflow
-	screen    screen
-	cursor    int // selected workflow or step
-	err       string
-
-	// params screen
-	names  []string
-	idx    int
-	values map[string]string
-	input  string
-
-	// run screen
-	run    store.Run
-	events <-chan store.Run
-	cancel context.CancelFunc
-	done   bool
+	runs      []*runView // newest first
+	sel       int        // selected run
+	in        input
+	nextKey   int
+	width     int
+	height    int
 }
 
-// New loads the workflows and returns the initial model.
+// New loads the workflows and the stored runs and returns the initial model.
 func New(b Backend) (Model, error) {
 	ws, err := b.Workflows()
 	if err != nil {
 		return Model{}, err
 	}
-	return Model{backend: b, workflows: ws}, nil
+	past, err := b.Runs()
+	if err != nil {
+		return Model{}, err
+	}
+	m := Model{backend: b, workflows: ws, width: 100, height: 30}
+	for _, r := range past {
+		m.runs = append(m.runs, &runView{key: m.nextKey, run: r})
+		m.nextKey++
+	}
+	return m, nil
 }
 
 // Init implements tea.Model.
@@ -78,88 +74,94 @@ func (m Model) Init() tea.Cmd { return nil }
 // Update implements tea.Model.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
 	case runMsg:
-		m.run = store.Run(msg)
-		return m, waitRun(m.events)
+		if rv := m.find(msg.key); rv != nil {
+			rv.run = msg.run
+			return m, waitRun(rv.key, rv.events)
+		}
 	case doneMsg:
-		m.done = true
-		return m, nil
+		if rv := m.find(msg.key); rv != nil {
+			rv.finish()
+		}
 	case tea.KeyMsg:
-		if msg.String() == "ctrl+c" {
-			return m.quit()
-		}
-		switch m.screen {
-		case screenList:
-			return m.updateList(msg)
-		case screenParams:
-			return m.updateParams(msg)
-		default:
-			return m.updateRun(msg)
-		}
+		return m.handleKey(msg)
 	}
 	return m, nil
 }
 
-func (m Model) quit() (tea.Model, tea.Cmd) {
-	if m.cancel != nil {
-		m.cancel()
+func (m Model) find(key int) *runView {
+	for _, rv := range m.runs {
+		if rv.key == key {
+			return rv
+		}
 	}
-	return m, tea.Quit
+	return nil
 }
 
-func (m Model) updateList(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) selected() *runView {
+	if m.sel < len(m.runs) {
+		return m.runs[m.sel]
+	}
+	return nil
+}
+
+func (m *Model) move(d int) {
+	if n := len(m.runs); n > 0 {
+		m.sel = (m.sel + d + n) % n
+	}
+}
+
+func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
-	case "q":
-		return m.quit()
-	case "up", "k":
-		m.cursor = max(m.cursor-1, 0)
-	case "down", "j":
-		m.cursor = min(m.cursor+1, len(m.workflows)-1)
-	case "enter":
-		if len(m.workflows) == 0 {
+	case "ctrl+c":
+		for _, rv := range m.runs {
+			rv.stop()
+		}
+		return m, tea.Quit
+	case "ctrl+x":
+		if rv := m.selected(); rv != nil {
+			rv.stop()
+		}
+		return m, nil
+	case "ctrl+n":
+		m.move(1)
+		return m, nil
+	case "ctrl+p":
+		m.move(-1)
+		return m, nil
+	}
+	if m.in.mode == modeIdle {
+		switch k.String() {
+		case "tab":
+			m.move(1)
+			return m, nil
+		case "shift+tab":
+			m.move(-1)
+			return m, nil
+		case "up", "k":
+			m.moveCursor(-1)
+			return m, nil
+		case "down", "j":
+			m.moveCursor(1)
 			return m, nil
 		}
-		wf := m.workflows[m.cursor]
-		m.err, m.names, m.idx, m.values = "", wf.ParamNames(), 0, map[string]string{}
-		if len(m.names) == 0 {
-			return m.start()
-		}
-		m.screen, m.input = screenParams, wf.Params[m.names[0]].Default
+	}
+	if req := m.in.key(k, m.workflows); req != nil {
+		return m.start(*req)
 	}
 	return m, nil
 }
 
-func (m Model) updateParams(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	wf := m.workflows[m.cursor]
-	name := m.names[m.idx]
-	switch k.Type {
-	case tea.KeyEsc:
-		m.screen, m.err = screenList, ""
-	case tea.KeyBackspace:
-		if r := []rune(m.input); len(r) > 0 {
-			m.input = string(r[:len(r)-1])
-		}
-	case tea.KeyEnter:
-		if m.input == "" && wf.Params[name].Required {
-			m.err = fmt.Sprintf("%s is required", name)
-			return m, nil
-		}
-		m.err, m.values[name] = "", m.input
-		if m.idx+1 < len(m.names) {
-			m.idx++
-			m.input = wf.Params[m.names[m.idx]].Default
-			return m, nil
-		}
-		return m.start()
-	case tea.KeyRunes, tea.KeySpace:
-		m.input += string(k.Runes)
+func (m Model) moveCursor(d int) {
+	if rv := m.selected(); rv != nil {
+		rv.cursor = max(min(rv.cursor+d, len(rv.run.Rows())-1), 0)
 	}
-	return m, nil
 }
 
-func (m Model) start() (tea.Model, tea.Cmd) {
-	name := m.workflows[m.cursor].Name
-	params := m.values
+// start runs the workflow in the background and selects the new run.
+func (m Model) start(req startReq) (tea.Model, tea.Cmd) {
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := make(chan store.Run, 64)
 	go func() {
@@ -170,140 +172,47 @@ func (m Model) start() (tea.Model, tea.Cmd) {
 			case <-ctx.Done():
 			}
 		}
-		if run, err := m.backend.Run(ctx, name, params, send); run.ID == "" && err != nil {
-			send(store.Run{Workflow: name, Status: store.Failed, Error: err.Error()})
+		if run, err := m.backend.Run(ctx, req.workflow, req.params, send); run.ID == "" && err != nil {
+			send(store.Run{Workflow: req.workflow, Status: store.Failed, Error: err.Error()})
 		}
 	}()
-	m.screen, m.cursor, m.run, m.done = screenRun, 0, store.Run{Workflow: name, Status: store.Pending}, false
-	m.events, m.cancel = ch, cancel
-	return m, waitRun(ch)
+	rv := &runView{
+		key: m.nextKey, events: ch, cancel: cancel, live: true,
+		run: store.Run{Workflow: req.workflow, Params: req.params, Status: store.Pending, Started: time.Now()},
+	}
+	m.nextKey++
+	m.runs = append([]*runView{rv}, m.runs...)
+	m.sel = 0
+	return m, waitRun(rv.key, ch)
 }
 
-func waitRun(ch <-chan store.Run) tea.Cmd {
+func waitRun(key int, ch <-chan store.Run) tea.Cmd {
 	return func() tea.Msg {
 		if r, ok := <-ch; ok {
-			return runMsg(r)
+			return runMsg{key, r}
 		}
-		return doneMsg{}
+		return doneMsg{key}
 	}
 }
 
-func (m Model) updateRun(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch k.String() {
-	case "q":
-		return m.quit()
-	case "up", "k":
-		m.cursor = max(m.cursor-1, 0)
-	case "down", "j":
-		m.cursor = min(m.cursor+1, len(m.run.Steps)-1)
-	case "esc":
-		if m.cancel != nil {
-			m.cancel()
-		}
-		m.screen, m.cursor, m.cancel = screenList, 0, nil
-		for i, w := range m.workflows {
-			if w.Name == m.run.Workflow {
-				m.cursor = i
-			}
-		}
+// stop cancels a live run; stored runs are unaffected.
+func (rv *runView) stop() {
+	if rv.live && rv.cancel != nil {
+		rv.cancelled = true
+		rv.cancel()
 	}
-	return m, nil
 }
 
-// View implements tea.Model.
-func (m Model) View() string {
-	var b strings.Builder
-	b.WriteString(titleStyle.Render("dev-flow") + "\n\n")
-	switch m.screen {
-	case screenList:
-		m.viewList(&b)
-	case screenParams:
-		m.viewParams(&b)
-	default:
-		m.viewRun(&b)
+// finish is called when the run's event stream ends.
+func (rv *runView) finish() {
+	rv.live = false
+	if rv.cancel != nil {
+		rv.cancel()
 	}
-	return b.String()
-}
-
-func (m Model) viewList(b *strings.Builder) {
-	if len(m.workflows) == 0 {
-		b.WriteString("No workflows found in .dev-flow/workflows/\n")
+	switch {
+	case rv.cancelled && rv.run.Status != store.Success:
+		rv.run.Status, rv.run.Error = store.Failed, "cancelled"
+	case rv.run.Status == store.Running || rv.run.Status == store.Pending:
+		rv.run.Status, rv.run.Error = store.Failed, "interrupted"
 	}
-	for i, w := range m.workflows {
-		line := w.Name
-		if w.Description != "" {
-			line += dimStyle.Render("  " + w.Description)
-		}
-		b.WriteString(cursorLine(i == m.cursor, line))
-	}
-	b.WriteString(dimStyle.Render("\n↑/↓ select · enter run · q quit") + "\n")
-}
-
-func (m Model) viewParams(b *strings.Builder) {
-	fmt.Fprintf(b, "%s\n\n", m.workflows[m.cursor].Name)
-	for i, n := range m.names {
-		switch {
-		case i < m.idx:
-			fmt.Fprintf(b, "  %s: %s\n", n, m.values[n])
-		case i == m.idx:
-			fmt.Fprintf(b, "> %s: %s█\n", n, m.input)
-		}
-	}
-	if m.err != "" {
-		b.WriteString(errStyle.Render("\n"+m.err) + "\n")
-	}
-	b.WriteString(dimStyle.Render("\nenter confirm · esc back · ctrl+c quit") + "\n")
-}
-
-func (m Model) viewRun(b *strings.Builder) {
-	fmt.Fprintf(b, "%s  %s\n\n", m.run.Workflow, statusText(m.run.Status))
-	for i, s := range m.run.Steps {
-		b.WriteString(cursorLine(i == m.cursor, statusIcon(s.Status)+" "+s.ID))
-	}
-	if m.run.Error != "" {
-		b.WriteString(errStyle.Render("\n"+m.run.Error) + "\n")
-	}
-	if m.cursor < len(m.run.Steps) {
-		if out := tail(m.run.Steps[m.cursor].Output, maxOutputLines); out != "" {
-			b.WriteString("\n" + dimStyle.Render(out) + "\n")
-		}
-	}
-	b.WriteString(dimStyle.Render("\n↑/↓ step output · esc back · q quit") + "\n")
-}
-
-func cursorLine(selected bool, text string) string {
-	if selected {
-		return selStyle.Render("> "+text) + "\n"
-	}
-	return "  " + text + "\n"
-}
-
-func statusIcon(s string) string {
-	switch s {
-	case store.Success:
-		return okStyle.Render("✓")
-	case store.Failed:
-		return errStyle.Render("✗")
-	case store.Running:
-		return "●"
-	}
-	return "○"
-}
-
-func statusText(s string) string {
-	switch s {
-	case store.Success:
-		return okStyle.Render(s)
-	case store.Failed:
-		return errStyle.Render(s)
-	}
-	return dimStyle.Render(s)
-}
-
-func tail(s string, n int) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	if len(lines) > n {
-		lines = append([]string{"…"}, lines[len(lines)-n:]...)
-	}
-	return strings.Join(lines, "\n")
 }

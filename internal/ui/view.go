@@ -1,0 +1,217 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/ChristophBe/dev-flow/internal/store"
+)
+
+var (
+	titleStyle = lipgloss.NewStyle().Bold(true)
+	selStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
+	dimStyle   = lipgloss.NewStyle().Faint(true)
+	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	errStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+)
+
+const (
+	sidebarMax = 28
+	minBody    = 3
+	maxPicker  = 5
+)
+
+// View implements tea.Model. The result has exactly m.height lines of at most m.width cells.
+func (m Model) View() string {
+	w, h := max(m.width, 20), max(m.height, 8)
+	foot := m.footer(w, h)
+	bodyH := max(h-len(foot)-1, minBody)
+	sw := min(sidebarMax, w/3)
+	mw := w - sw - 1
+
+	left, right := m.sidebar(sw, bodyH), m.mainPane(mw, bodyH)
+	sep := dimStyle.Render("│")
+	lines := make([]string, 0, h)
+	for i := 0; i < bodyH; i++ {
+		lines = append(lines, fit(at(left, i), sw)+sep+fit(at(right, i), mw))
+	}
+	lines = append(lines, foot...)
+	lines = append(lines, fit(dimStyle.Render(m.help()), w))
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) sidebar(w, h int) []string {
+	lines := []string{titleStyle.Render("runs")}
+	if len(m.runs) == 0 {
+		return append(lines, dimStyle.Render("none yet"))
+	}
+	visible := max(h-1, 1)
+	start := max(m.sel-visible+1, 0)
+	for i := start; i < len(m.runs) && len(lines) < h; i++ {
+		r := m.runs[i].run
+		label := statusIcon(r.Status) + " " + r.Workflow
+		if !r.Started.IsZero() {
+			label += dimStyle.Render("  " + r.Started.Local().Format("15:04"))
+		}
+		lines = append(lines, cursorLine(i == m.sel, label))
+	}
+	return lines
+}
+
+func (m Model) mainPane(w, h int) []string {
+	rv := m.selected()
+	if rv == nil {
+		if len(m.workflows) == 0 {
+			return []string{dimStyle.Render("No workflows found in .dev-flow/workflows/")}
+		}
+		return []string{titleStyle.Render("dev-flow"), "", dimStyle.Render("No runs yet. Type / to start a workflow.")}
+	}
+	r := rv.run
+	lines := []string{titleStyle.Render(r.Workflow) + "  " + statusText(r.Status) + dimStyle.Render("  "+r.ID), ""}
+
+	rows := r.Rows()
+	cursor := max(min(rv.cursor, len(rows)-1), 0)
+	rowsMax := max(h-len(lines)-6, 1)
+	start := max(cursor-rowsMax+1, 0)
+	for i := start; i < len(rows) && i < start+rowsMax; i++ {
+		s := rows[i].Step
+		line := strings.Repeat("  ", rows[i].Depth) + statusIcon(s.Status) + " " + s.ID
+		if s.Max > 0 {
+			line += dimStyle.Render(fmt.Sprintf("  ↻ %d/%d", len(s.Iterations), s.Max))
+		}
+		lines = append(lines, cursorLine(i == cursor, line))
+	}
+	if r.Error != "" {
+		lines = append(lines, "", errStyle.Render(r.Error))
+	}
+	if cursor < len(rows) {
+		out := rows[cursor].Step.Output
+		if out == "" {
+			out = rows[cursor].Step.Error
+		}
+		if avail := h - len(lines) - 2; avail > 0 && out != "" {
+			lines = append(lines, "", dimStyle.Render("─ "+rows[cursor].Step.ID+" ─"))
+			for _, l := range strings.Split(tail(clean(out), avail-1), "\n") {
+				lines = append(lines, dimStyle.Render(l))
+			}
+		}
+	}
+	return lines
+}
+
+// footer is the picker, an error line and the input line. It leaves room for
+// the help line and a minimal body.
+func (m Model) footer(w, h int) []string {
+	in := m.in
+	room := max(h-1-1-minBody, 0) // minus help line, prompt line, minimal body
+	var lines []string
+	if in.err != "" && room > 0 {
+		room--
+	}
+	if in.mode == modePicker {
+		n := min(min(len(in.matches), maxPicker), room)
+		start := max(in.sel-n+1, 0)
+		for i := start; i < start+n; i++ {
+			wf := in.matches[i]
+			line := "/" + wf.Name
+			if wf.Description != "" {
+				line += dimStyle.Render("  " + wf.Description)
+			}
+			lines = append(lines, fit(cursorLine(i == in.sel, line), w))
+		}
+	}
+	if in.err != "" && h-1-1-minBody > 0 {
+		lines = append(lines, errStyle.Render("  "+in.err))
+	}
+	return append(lines, fit(m.prompt(), w))
+}
+
+func (m Model) prompt() string {
+	in := m.in
+	switch in.mode {
+	case modePicker:
+		return "> " + in.text + "█"
+	case modeParams:
+		name, p := in.param()
+		s := dimStyle.Render(fmt.Sprintf("%s %d/%d  ", in.wf.Name, in.idx+1, len(in.names))) + name + " ▸ " + in.text + "█"
+		if in.text == "" && p.Default != "" {
+			s += dimStyle.Render(" " + p.Default)
+		}
+		return s
+	}
+	return "> " + dimStyle.Render("type / to start a workflow")
+}
+
+func (m Model) help() string {
+	switch m.in.mode {
+	case modePicker:
+		return "↑/↓ choose · tab complete · enter select · esc cancel"
+	case modeParams:
+		return "enter confirm (empty = default) · esc cancel · ctrl+n/p runs"
+	}
+	return "/ workflow · tab runs · ↑/↓ steps · ctrl+x cancel run · ctrl+c quit"
+}
+
+func cursorLine(selected bool, text string) string {
+	if selected {
+		return selStyle.Render("> ") + text
+	}
+	return "  " + text
+}
+
+func statusIcon(s string) string {
+	switch s {
+	case store.Success:
+		return okStyle.Render("✓")
+	case store.Failed:
+		return errStyle.Render("✗")
+	case store.Running:
+		return "●"
+	case store.Skipped:
+		return dimStyle.Render("–")
+	}
+	return "○"
+}
+
+func statusText(s string) string {
+	switch s {
+	case store.Success:
+		return okStyle.Render(s)
+	case store.Failed:
+		return errStyle.Render(s)
+	}
+	return dimStyle.Render(s)
+}
+
+// tail keeps the last n lines of s.
+func tail(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if n < 1 {
+		n = 1
+	}
+	if len(lines) > n {
+		lines = append([]string{"…"}, lines[len(lines)-n+1:]...)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// clean makes command output safe to draw: no escape codes, tabs or carriage returns.
+func clean(s string) string {
+	return ansi.Strip(strings.NewReplacer("\r", "", "\t", "    ").Replace(s))
+}
+
+// fit clips s to n cells and pads it with spaces to exactly n cells.
+func fit(s string, n int) string {
+	s = ansi.Truncate(s, n, "…")
+	return s + strings.Repeat(" ", max(n-ansi.StringWidth(s), 0))
+}
+
+func at(lines []string, i int) string {
+	if i < len(lines) {
+		return lines[i]
+	}
+	return ""
+}

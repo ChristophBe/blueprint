@@ -23,11 +23,25 @@ type Param struct {
 	Default  string `yaml:"default" json:"default"`
 }
 
-// Step is either a shell command (Run) or a prompt for the agent (Prompt).
+// Step is a shell command (Run), a prompt for the agent (Prompt) or a Loop.
+// When is an optional condition; AllowFailure lets the run continue after a failure.
+// Dir runs the step in another directory, Agent overrides the workflow's agent.
 type Step struct {
-	ID     string `yaml:"id" json:"id"`
-	Run    string `yaml:"run" json:"run,omitempty"`
-	Prompt string `yaml:"prompt" json:"prompt,omitempty"`
+	ID           string `yaml:"id" json:"id"`
+	Run          string `yaml:"run" json:"run,omitempty"`
+	Prompt       string `yaml:"prompt" json:"prompt,omitempty"`
+	When         string `yaml:"when" json:"when,omitempty"`
+	Dir          string `yaml:"dir" json:"dir,omitempty"`     // working directory (templated)
+	Agent        string `yaml:"agent" json:"agent,omitempty"` // overrides the workflow agent (prompt steps)
+	AllowFailure bool   `yaml:"allow_failure" json:"allow_failure,omitempty"`
+	Loop         *Loop  `yaml:"loop" json:"loop,omitempty"`
+}
+
+// Loop repeats Steps up to Max times, stopping early when Until renders "true".
+type Loop struct {
+	Max   int    `yaml:"max" json:"max"`
+	Until string `yaml:"until" json:"until,omitempty"`
+	Steps []Step `yaml:"steps" json:"steps"`
 }
 
 // Workflow is a project-defined template.
@@ -43,6 +57,7 @@ var (
 	idRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	stepRef  = regexp.MustCompile(`\.steps\.([A-Za-z0-9_]+)`)
 	paramRef = regexp.MustCompile(`\.params\.([A-Za-z0-9_]+)`)
+	loopRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
 )
 
 // Funcs are the template functions available in steps: the Sprig library
@@ -80,32 +95,111 @@ func (w Workflow) validate() error {
 	if len(w.Steps) == 0 {
 		return errors.New("at least one step is required")
 	}
-	seen := map[string]bool{}
-	for i, s := range w.Steps {
+	v := validator{params: w.Params, declared: map[string]bool{}}
+	return v.steps(w.Steps, map[string]bool{}, false)
+}
+
+// validator checks steps recursively. visible holds the step ids a template
+// may reference at the current position; declared holds every id seen so far.
+type validator struct {
+	params   map[string]Param
+	declared map[string]bool
+}
+
+func (v *validator) steps(steps []Step, visible map[string]bool, inLoop bool) error {
+	for i, s := range steps {
 		if !idRe.MatchString(s.ID) {
 			return fmt.Errorf("step %d: invalid id %q (use letters, digits, underscore)", i+1, s.ID)
 		}
-		if seen[s.ID] {
+		if v.declared[s.ID] {
 			return fmt.Errorf("duplicate step id %q", s.ID)
 		}
-		if (s.Run == "") == (s.Prompt == "") {
-			return fmt.Errorf("step %q: set exactly one of run or prompt", s.ID)
+		v.declared[s.ID] = true
+		if err := v.step(s, visible, inLoop); err != nil {
+			return err
 		}
-		text := s.Run + s.Prompt
-		if _, err := template.New(s.ID).Funcs(Funcs()).Parse(text); err != nil {
-			return fmt.Errorf("step %q: invalid template: %w", s.ID, err)
+		visible[s.ID] = true
+	}
+	return nil
+}
+
+func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
+	kinds := 0
+	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil} {
+		if set {
+			kinds++
 		}
-		for _, m := range stepRef.FindAllStringSubmatch(text, -1) {
-			if !seen[m[1]] {
-				return fmt.Errorf("step %q: references %q which is not an earlier step", s.ID, m[1])
-			}
+	}
+	if kinds != 1 {
+		return fmt.Errorf("step %q: set exactly one of run, prompt or loop", s.ID)
+	}
+	if s.Agent != "" && s.Prompt == "" {
+		return fmt.Errorf("step %q: agent only applies to prompt steps", s.ID)
+	}
+	if s.Dir != "" && s.Loop != nil {
+		return fmt.Errorf("step %q: dir does not apply to loops (set it on the inner steps)", s.ID)
+	}
+	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt} {
+		if err := v.text(s.ID, text, visible, inLoop); err != nil {
+			return err
 		}
-		for _, m := range paramRef.FindAllStringSubmatch(text, -1) {
-			if _, ok := w.Params[m[1]]; !ok {
-				return fmt.Errorf("step %q: references undeclared param %q", s.ID, m[1])
-			}
+	}
+	if s.Loop == nil {
+		return nil
+	}
+	return v.loop(s, visible, inLoop)
+}
+
+func (v *validator) loop(s Step, visible map[string]bool, inLoop bool) error {
+	l := s.Loop
+	if inLoop {
+		return fmt.Errorf("step %q: loops cannot be nested", s.ID)
+	}
+	if l.Max < 1 {
+		return fmt.Errorf("step %q: loop max must be at least 1", s.ID)
+	}
+	if len(l.Steps) == 0 {
+		return fmt.Errorf("step %q: loop needs at least one step", s.ID)
+	}
+	// inside the block every inner step is referencable (previous iteration's result)
+	inner := map[string]bool{}
+	for id := range visible {
+		inner[id] = true
+	}
+	for _, in := range l.Steps {
+		inner[in.ID] = true
+	}
+	if err := v.steps(l.Steps, inner, true); err != nil {
+		return err
+	}
+	if err := v.text(s.ID, l.Until, inner, true); err != nil {
+		return err
+	}
+	for _, in := range l.Steps { // inner results stay readable after the loop
+		visible[in.ID] = true
+	}
+	return nil
+}
+
+func (v *validator) text(stepID, text string, visible map[string]bool, inLoop bool) error {
+	if text == "" {
+		return nil
+	}
+	if _, err := template.New(stepID).Funcs(Funcs()).Parse(text); err != nil {
+		return fmt.Errorf("step %q: invalid template: %w", stepID, err)
+	}
+	for _, m := range stepRef.FindAllStringSubmatch(text, -1) {
+		if !visible[m[1]] {
+			return fmt.Errorf("step %q: references %q which is not an earlier step", stepID, m[1])
 		}
-		seen[s.ID] = true
+	}
+	for _, m := range paramRef.FindAllStringSubmatch(text, -1) {
+		if _, ok := v.params[m[1]]; !ok {
+			return fmt.Errorf("step %q: references undeclared param %q", stepID, m[1])
+		}
+	}
+	if !inLoop && loopRef.MatchString(text) {
+		return fmt.Errorf("step %q: .loop is only available inside a loop", stepID)
 	}
 	return nil
 }

@@ -3,238 +3,348 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ChristophBe/dev-flow/internal/store"
 	"github.com/ChristophBe/dev-flow/internal/workflow"
 )
 
+// fakeBackend runs workflows that finish when released (gate) or cancelled.
 type fakeBackend struct {
 	wfs     []workflow.Workflow
+	past    []store.Run
 	loadErr error
-	runErr  error // returned with an empty run (e.g. bad params)
-	failRun bool
-	got     map[string]string
+	runsErr error
+	runErr  error // Run fails before starting (e.g. bad params)
+
+	mu    sync.Mutex
+	gates map[string]chan struct{}
+	n     int
+	ctxs  []context.Context
 }
 
-func (f *fakeBackend) Workflows() ([]workflow.Workflow, error) { return f.wfs, f.loadErr }
-
-func (f *fakeBackend) Run(_ context.Context, name string, params map[string]string, on func(store.Run)) (store.Run, error) {
-	f.got = params
-	if f.runErr != nil {
-		return store.Run{}, f.runErr
+func newBackend(wfs []workflow.Workflow) *fakeBackend {
+	b := &fakeBackend{wfs: wfs, gates: map[string]chan struct{}{}}
+	for _, w := range wfs {
+		b.gates[w.Name] = make(chan struct{})
 	}
-	run := store.Run{ID: "r1", Workflow: name, Status: store.Running,
-		Steps: []store.StepResult{{ID: "a", Status: store.Running}}}
+	return b
+}
+
+func (b *fakeBackend) Workflows() ([]workflow.Workflow, error) { return b.wfs, b.loadErr }
+func (b *fakeBackend) Runs() ([]store.Run, error)              { return b.past, b.runsErr }
+func (b *fakeBackend) release(name string)                     { close(b.gates[name]) }
+
+func (b *fakeBackend) Run(ctx context.Context, name string, params map[string]string, on func(store.Run)) (store.Run, error) {
+	if b.runErr != nil {
+		return store.Run{}, b.runErr
+	}
+	b.mu.Lock()
+	b.n++
+	id := fmt.Sprintf("%s-%d", name, b.n)
+	b.ctxs = append(b.ctxs, ctx)
+	gate := b.gates[name]
+	b.mu.Unlock()
+
+	run := store.Run{ID: id, Workflow: name, Params: params, Status: store.Running, Started: time.Now(),
+		Steps: []store.StepResult{{ID: "step", Status: store.Running}}}
 	on(run)
-	run.Steps[0] = store.StepResult{ID: "a", Status: store.Success, Output: "line1\nline2\n"}
-	run.Status = store.Success
-	if f.failRun {
-		run.Steps[0].Status, run.Status, run.Error = store.Failed, store.Failed, `step "a" failed: boom`
+	select {
+	case <-gate:
+		run.Status = store.Success
+		run.Steps = []store.StepResult{{ID: "step", Status: store.Success, Output: "output of " + id}}
+	case <-ctx.Done():
+		run.Status, run.Error = store.Failed, "context canceled"
+		run.Steps = []store.StepResult{{ID: "step", Status: store.Failed}} // never mutate an emitted slice
 	}
 	on(run)
 	return run, nil
 }
 
-func wfs(t *testing.T, ys ...string) []workflow.Workflow {
-	t.Helper()
-	var out []workflow.Workflow
-	for _, y := range ys {
-		w, err := workflow.Parse([]byte(y))
-		if err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, w)
-	}
-	return out
+// driver is a tiny Bubble Tea runtime: it runs commands concurrently and feeds their messages back.
+type driver struct {
+	t    *testing.T
+	m    tea.Model
+	msgs chan tea.Msg
 }
 
-const (
-	plain  = "name: plain\ndescription: no params\nsteps: [{id: a, run: x}]"
-	params = "name: withp\nparams: {issue: {required: true}, mode: {default: fast}}\nsteps: [{id: a, run: 'x {{.params.issue}} {{.params.mode}}'}]"
-)
-
-func press(m tea.Model, keys ...tea.KeyMsg) tea.Model {
-	for _, k := range keys {
-		m, _ = m.Update(k)
-	}
-	return m
-}
-
-func typeText(m tea.Model, s string) tea.Model {
-	return press(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)})
-}
-
-var (
-	enter = tea.KeyMsg{Type: tea.KeyEnter}
-	down  = tea.KeyMsg{Type: tea.KeyDown}
-	esc   = tea.KeyMsg{Type: tea.KeyEsc}
-	bksp  = tea.KeyMsg{Type: tea.KeyBackspace}
-)
-
-// settle feeds the commands returned by Update back until the run is finished.
-func settle(t *testing.T, m tea.Model, cmd tea.Cmd) tea.Model {
-	t.Helper()
-	for cmd != nil {
-		m, cmd = m.Update(cmd())
-	}
-	return m
-}
-
-func newModel(t *testing.T, b *fakeBackend) tea.Model {
+func newDriver(t *testing.T, b Backend) *driver {
 	t.Helper()
 	m, err := New(b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return m
+	return &driver{t: t, m: m, msgs: make(chan tea.Msg, 100)}
 }
 
-func TestNewLoadError(t *testing.T) {
-	if _, err := New(&fakeBackend{loadErr: errors.New("bad yaml")}); err == nil {
-		t.Error("expected load error")
+func (d *driver) send(msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	d.m, cmd = d.m.Update(msg)
+	if cmd != nil {
+		go func() { d.msgs <- cmd() }()
+	}
+	return cmd
+}
+
+func (d *driver) keys(ks ...tea.KeyMsg) {
+	for _, k := range ks {
+		d.send(k)
 	}
 }
 
-func TestListView(t *testing.T) {
-	m := newModel(t, &fakeBackend{wfs: wfs(t, plain, params)})
-	v := m.View()
-	if !strings.Contains(v, "plain") || !strings.Contains(v, "no params") || !strings.Contains(v, "withp") {
+func (d *driver) typ(s string) { d.send(runes(s)) }
+
+func (d *driver) model() Model { return d.m.(Model) }
+
+// until processes async messages until cond holds on the view.
+func (d *driver) until(cond func(view string) bool) string {
+	d.t.Helper()
+	deadline := time.After(3 * time.Second)
+	for !cond(d.m.View()) {
+		select {
+		case msg := <-d.msgs:
+			d.send(msg)
+		case <-deadline:
+			d.t.Fatalf("condition not met, view:\n%s", d.m.View())
+		}
+	}
+	return d.m.View()
+}
+
+func contains(s string) func(string) bool {
+	return func(v string) bool { return strings.Contains(v, s) }
+}
+
+func TestNewErrors(t *testing.T) {
+	if _, err := New(&fakeBackend{loadErr: errors.New("bad yaml")}); err == nil {
+		t.Error("expected workflow load error")
+	}
+	if _, err := New(&fakeBackend{runsErr: errors.New("corrupt run")}); err == nil {
+		t.Error("expected run load error")
+	}
+}
+
+func TestEmptyStates(t *testing.T) {
+	d := newDriver(t, newBackend(nil))
+	if v := d.m.View(); !strings.Contains(v, "No workflows found") {
 		t.Errorf("view:\n%s", v)
 	}
-	if v := newModel(t, &fakeBackend{}).View(); !strings.Contains(v, "No workflows") {
-		t.Errorf("empty view:\n%s", v)
+	d = newDriver(t, newBackend(parse(t, wfPlain)))
+	if v := d.m.View(); !strings.Contains(v, "No runs yet") || !strings.Contains(v, "type / to start") {
+		t.Errorf("view:\n%s", v)
 	}
-	// enter on empty list is a no-op
-	m = press(newModel(t, &fakeBackend{}), enter)
-	if m.(Model).screen != screenList {
-		t.Error("should stay on list")
+	// keys with nothing selected must not panic
+	d.keys(kTab, kUp, kDown, tea.KeyMsg{Type: tea.KeyCtrlX}, tea.KeyMsg{Type: tea.KeyCtrlN}, tea.KeyMsg{Type: tea.KeyCtrlP})
+}
+
+func TestStartRunFlow(t *testing.T) {
+	b := newBackend(parse(t, wfFlow))
+	d := newDriver(t, b)
+	d.typ("/")
+	if v := d.m.View(); !strings.Contains(v, "/flow") {
+		t.Errorf("picker not shown:\n%s", v)
+	}
+	d.typ("flow")
+	d.keys(kEnter)
+	if v := d.m.View(); !strings.Contains(v, "issue ▸") || !strings.Contains(v, "1/2") {
+		t.Errorf("params prompt missing:\n%s", v)
+	}
+	d.typ("TestFoo")
+	d.keys(kEnter)
+	if v := d.m.View(); !strings.Contains(v, "mode ▸") || !strings.Contains(v, "fast") {
+		t.Errorf("default placeholder missing:\n%s", v)
+	}
+	d.keys(kEnter) // use default, starts the run
+	d.until(contains("step"))
+	b.release("flow")
+	v := d.until(contains("output of flow-1"))
+	if !strings.Contains(v, "success") {
+		t.Errorf("view:\n%s", v)
+	}
+	if got := d.model().runs[0].run.Params; got["issue"] != "TestFoo" || got["mode"] != "fast" {
+		t.Errorf("params = %v", got)
 	}
 }
 
-func TestRunWithoutParams(t *testing.T) {
-	m := newModel(t, &fakeBackend{wfs: wfs(t, plain)})
-	m, cmd := m.Update(enter)
-	m = settle(t, m, cmd)
-	v := m.View()
-	if !strings.Contains(v, "success") || !strings.Contains(v, "line2") {
-		t.Errorf("run view:\n%s", v)
+func TestConcurrentRunsAndSwitching(t *testing.T) {
+	b := newBackend(parse(t, wfPlain, wfFlaky))
+	d := newDriver(t, b)
+	start := func(name string) { d.typ("/" + name); d.keys(kEnter) }
+
+	start("plain")
+	d.until(contains("plain-1"))
+	start("flaky-flow")
+	d.until(contains("flaky-flow-2"))
+	if m := d.model(); len(m.runs) != 2 || m.runs[0].run.Workflow != "flaky-flow" || m.sel != 0 {
+		t.Fatalf("new run must be first and selected: %+v", m.runs)
 	}
-	if !m.(Model).done {
-		t.Error("run should be done")
+
+	d.keys(kTab) // to the older run
+	if d.model().selected().run.Workflow != "plain" {
+		t.Fatal("tab must select the older run")
+	}
+	b.release("plain") // finishes while the other is still running
+	v := d.until(contains("output of plain-1"))
+	if strings.Contains(v, "output of flaky-flow-2") {
+		t.Error("runs must not mix")
+	}
+	if d.model().runs[0].run.Status != store.Running {
+		t.Errorf("other run state = %s", d.model().runs[0].run.Status)
+	}
+	d.keys(tea.KeyMsg{Type: tea.KeyShiftTab}) // back
+	d.until(contains("flaky-flow-2"))
+	b.release("flaky-flow")
+	d.until(contains("output of flaky-flow-2"))
+	d.keys(tea.KeyMsg{Type: tea.KeyCtrlN}, tea.KeyMsg{Type: tea.KeyCtrlP})
+	if d.model().sel != 0 {
+		t.Errorf("sel = %d", d.model().sel)
 	}
 }
 
-func TestParamsHappyPath(t *testing.T) {
-	b := &fakeBackend{wfs: wfs(t, params)}
-	m := newModel(t, b)
-	m = press(m, enter)
-	if !strings.Contains(m.View(), "issue") {
-		t.Fatalf("params view:\n%s", m.View())
+func TestCancelSelectedRun(t *testing.T) {
+	b := newBackend(parse(t, wfPlain))
+	d := newDriver(t, b)
+	d.typ("/plain")
+	d.keys(kEnter)
+	d.until(contains("plain-1"))
+	d.keys(tea.KeyMsg{Type: tea.KeyCtrlX})
+	v := d.until(contains("cancelled"))
+	if !d.model().runs[0].cancelled || d.model().runs[0].live {
+		t.Errorf("run = %+v", d.model().runs[0])
 	}
-	m = typeText(m, "42")
-	m = press(m, enter) // -> mode, prefilled with default
-	if !strings.Contains(m.View(), "fast") {
-		t.Errorf("default missing:\n%s", m.View())
-	}
-	m = press(m, bksp, bksp, bksp, bksp, bksp) // clear more than present: must not panic
-	m = typeText(m, "slow")
-	m, cmd := m.Update(enter)
-	settle(t, m, cmd)
-	if b.got["issue"] != "42" || b.got["mode"] != "slow" {
-		t.Errorf("params passed = %v", b.got)
+	if !strings.Contains(v, "failed") {
+		t.Errorf("view:\n%s", v)
 	}
 }
 
-func TestParamsRequiredAndBack(t *testing.T) {
-	m := newModel(t, &fakeBackend{wfs: wfs(t, params)})
-	m = press(m, enter, enter) // empty required param
-	if v := m.View(); !strings.Contains(v, "issue is required") {
-		t.Errorf("want required error:\n%s", v)
+func TestQuitCancelsAllRuns(t *testing.T) {
+	b := newBackend(parse(t, wfPlain, wfFlaky))
+	d := newDriver(t, b)
+	for _, n := range []string{"plain", "flaky-flow"} {
+		d.typ("/" + n)
+		d.keys(kEnter)
+		d.until(contains(n + "-"))
 	}
-	m = press(m, esc)
-	if m.(Model).screen != screenList || strings.Contains(m.View(), "required") {
-		t.Errorf("esc should return to list and clear error:\n%s", m.View())
+	cmd := d.send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd == nil {
+		t.Fatal("expected quit cmd")
 	}
-}
-
-func TestRunFailureShown(t *testing.T) {
-	m := newModel(t, &fakeBackend{wfs: wfs(t, plain), failRun: true})
-	m, cmd := m.Update(enter)
-	m = settle(t, m, cmd)
-	if v := m.View(); !strings.Contains(v, "failed") || !strings.Contains(v, "boom") {
-		t.Errorf("failure not shown:\n%s", v)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.ctxs) != 2 {
+		t.Fatalf("started %d runs", len(b.ctxs))
 	}
-}
-
-func TestRunStartError(t *testing.T) {
-	m := newModel(t, &fakeBackend{wfs: wfs(t, plain), runErr: errors.New("cannot start")})
-	m, cmd := m.Update(enter)
-	m = settle(t, m, cmd)
-	if v := m.View(); !strings.Contains(v, "cannot start") {
-		t.Errorf("start error not shown:\n%s", v)
-	}
-}
-
-func TestRunNavigationAndBack(t *testing.T) {
-	m := newModel(t, &fakeBackend{wfs: wfs(t, plain)})
-	m, cmd := m.Update(enter)
-	m = settle(t, m, cmd)
-	m = press(m, down, tea.KeyMsg{Type: tea.KeyUp}) // clamped, no panic
-	m = press(m, esc)
-	if m.(Model).screen != screenList {
-		t.Error("esc should go back to list")
-	}
-}
-
-func typeKey(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
-
-func TestQuit(t *testing.T) {
-	for name, keys := range map[string][]tea.KeyMsg{
-		"list q":        {typeKey("q")},
-		"list ctrl+c":   {{Type: tea.KeyCtrlC}},
-		"params ctrl+c": {enter, {Type: tea.KeyCtrlC}},
-	} {
-		m := newModel(t, &fakeBackend{wfs: wfs(t, params)})
-		var cmd tea.Cmd
-		for _, k := range keys {
-			m, cmd = m.Update(k)
+	for i, ctx := range b.ctxs {
+		if ctx.Err() == nil {
+			t.Errorf("run %d not cancelled", i)
 		}
-		if cmd == nil {
-			t.Errorf("%s: no cmd", name)
-			continue
-		}
-		if _, ok := cmd().(tea.QuitMsg); !ok {
-			t.Errorf("%s: not a quit", name)
-		}
-	}
-	// q on run screen
-	m := newModel(t, &fakeBackend{wfs: wfs(t, plain)})
-	m, cmd := m.Update(enter)
-	m = settle(t, m, cmd)
-	if _, cmd = m.Update(typeKey("q")); cmd == nil {
-		t.Error("q on run screen should quit")
-	}
-	// typing q in params is text, not quit
-	m = newModel(t, &fakeBackend{wfs: wfs(t, params)})
-	m = press(m, enter)
-	if _, cmd = m.Update(typeKey("q")); cmd != nil {
-		t.Error("q in params must be input")
 	}
 }
 
-func TestIgnoresOtherMessages(t *testing.T) {
-	m := newModel(t, &fakeBackend{wfs: wfs(t, plain)})
-	if got, cmd := m.Update(tea.WindowSizeMsg{}); cmd != nil || got.View() != m.View() {
-		t.Error("expected no-op")
+func TestStartFailureShownAsFailedRun(t *testing.T) {
+	b := newBackend(parse(t, wfPlain))
+	b.runErr = errors.New("missing required param")
+	d := newDriver(t, b)
+	d.typ("/plain")
+	d.keys(kEnter)
+	d.until(contains("missing required param"))
+	if d.model().runs[0].run.Status != store.Failed {
+		t.Error("run must be failed")
+	}
+}
+
+func TestPastRunsAreReadOnly(t *testing.T) {
+	loop := store.Run{ID: "old-1", Workflow: "heal", Status: store.Success, Started: time.Now().Add(-time.Hour),
+		Steps: []store.StepResult{
+			{ID: "retry", Status: store.Success, Max: 3, Iterations: []store.Iteration{
+				{Index: 1, Steps: []store.StepResult{{ID: "check", Status: store.Failed, Output: "nope"}}},
+				{Index: 2, Steps: []store.StepResult{{ID: "check", Status: store.Success, Output: "all green"}}},
+			}},
+			{ID: "extra", Status: store.Skipped},
+		}}
+	b := newBackend(parse(t, wfPlain))
+	b.past = []store.Run{loop, {ID: "old-0", Workflow: "flow", Status: store.Failed, Error: "step \"a\" failed: boom"}}
+	d := newDriver(t, b)
+
+	v := d.m.View()
+	for _, want := range []string{"heal", "flow", "↻ 2/3", "check", "extra", "–"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view missing %q:\n%s", want, v)
+		}
+	}
+	d.keys(tea.KeyMsg{Type: tea.KeyCtrlX}) // nothing live: no-op
+	d.keys(kDown, kDown, kDown, kDown)     // rows: retry, check, extra -> clamped
+	if got := d.model().selected().cursor; got != 2 {
+		t.Errorf("cursor = %d, want 2", got)
+	}
+	d.keys(kUp)
+	if v := d.m.View(); !strings.Contains(v, "all green") {
+		t.Errorf("inner step output not shown:\n%s", v)
+	}
+	d.keys(kTab)
+	if v := d.m.View(); !strings.Contains(v, "boom") {
+		t.Errorf("failed run error not shown:\n%s", v)
+	}
+	// each run keeps its own step cursor
+	d.keys(kTab)
+	if got := d.model().selected().cursor; got != 1 {
+		t.Errorf("cursor not kept per run: %d", got)
+	}
+}
+
+func TestLayoutFitsTerminal(t *testing.T) {
+	b := newBackend(parse(t, wfPlain, wfFlow, wfFlaky))
+	long := strings.Repeat("0123456789", 30) + "\n\x1b[31mred\x1b[0m\ttab\r\n"
+	b.past = []store.Run{{ID: "old", Workflow: "plain", Status: store.Success, Started: time.Now(),
+		Steps: []store.StepResult{{ID: "a", Status: store.Success, Output: strings.Repeat("line\n", 100) + long}}}}
+	d := newDriver(t, b)
+	d.typ("/")
+
+	for _, size := range [][2]int{{100, 30}, {60, 20}, {40, 12}, {20, 8}} {
+		d.send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		lines := strings.Split(d.m.View(), "\n")
+		if len(lines) != size[1] {
+			t.Errorf("%v: %d lines, want %d", size, len(lines), size[1])
+		}
+		for i, l := range lines {
+			if w := ansi.StringWidth(l); w > size[0] {
+				t.Errorf("%v: line %d is %d cells wide: %q", size, i, w, l)
+			}
+		}
+	}
+	if v := d.m.View(); strings.Contains(v, "\x1b[31m") || strings.Contains(v, "\r") || strings.Contains(v, "\t") {
+		t.Error("command output must be sanitised")
+	}
+}
+
+func TestParamsErrorShownInLayout(t *testing.T) {
+	d := newDriver(t, newBackend(parse(t, wfFlow)))
+	d.typ("/flow")
+	d.keys(kEnter, kEnter)
+	if v := d.m.View(); !strings.Contains(v, "issue is required") {
+		t.Errorf("view:\n%s", v)
+	}
+	d.keys(kEsc)
+	if v := d.m.View(); strings.Contains(v, "required") || !strings.Contains(v, "type / to start") {
+		t.Errorf("esc must return to idle:\n%s", v)
 	}
 }
 
 func TestTail(t *testing.T) {
-	if got := tail("a\nb\nc\nd\n", 2); got != "…\nc\nd" {
+	if got := tail("a\nb\nc\nd\n", 3); got != "…\nc\nd" {
+		t.Errorf("tail = %q", got)
+	}
+	if got := tail("a\nb", 5); got != "a\nb" {
+		t.Errorf("tail = %q", got)
+	}
+	if got := tail("a\nb", 0); got != "…" {
 		t.Errorf("tail = %q", got)
 	}
 }

@@ -2,6 +2,7 @@
 package test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -40,20 +41,78 @@ steps:
     run: echo should-not-run
 `
 
-// project writes workflows into a temp project dir and returns it.
-func project(t *testing.T) string {
+const loops = `
+name: loops
+params: {passes_at: {default: "2"}, max: {default: "4"}}
+steps:
+  - id: retry
+    loop:
+      max: 4
+      until: '{{ eq .steps.check.status "success" }}'
+      steps:
+        - id: attempt
+          run: echo "attempt {{.loop.index}}" >> "$DEV_FLOW_RUN_DIR/log.txt"
+        - id: check
+          run: test "$(wc -l < "$DEV_FLOW_RUN_DIR/log.txt")" -ge {{.params.passes_at}}
+          allow_failure: true
+  - id: skipped_when_ok
+    when: '{{ ne .steps.check.status "success" }}'
+    run: echo unreachable
+  - id: report
+    run: cat "$DEV_FLOW_RUN_DIR/log.txt"
+`
+
+const neverPasses = `
+name: never
+steps:
+  - id: retry
+    allow_failure: {{ALLOW}}
+    loop:
+      max: 2
+      until: '{{ eq .steps.check.status "success" }}'
+      steps:
+        - id: check
+          run: echo nope; exit 1
+          allow_failure: true
+  - id: after
+    run: echo after
+`
+
+const counted = `
+name: counted
+steps:
+  - id: retry
+    loop:
+      max: 9
+      until: '{{ ge .loop.index 3 }}'
+      steps:
+        - id: tick
+          run: echo tick
+`
+
+var badLoops = map[string]string{
+	"nested.yaml":  "name: nested\nsteps:\n  - id: a\n    loop:\n      max: 1\n      steps:\n        - id: b\n          loop: {max: 1, steps: [{id: c, run: x}]}\n",
+	"outside.yaml": "name: outside\nsteps: [{id: a, run: 'echo {{.loop.index}}'}]\n",
+}
+
+// project writes the given workflows (file name -> YAML) into a temp project dir.
+func projectWith(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	wd := filepath.Join(dir, ".dev-flow", "workflows")
 	if err := os.MkdirAll(wd, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, y := range map[string]string{"flow.yaml": flow, "failing.yaml": failing} {
+	for name, y := range files {
 		if err := os.WriteFile(filepath.Join(wd, name), []byte(y), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return dir
+}
+
+func project(t *testing.T) string {
+	return projectWith(t, map[string]string{"flow.yaml": flow, "failing.yaml": failing})
 }
 
 func build(t *testing.T) string {
@@ -128,6 +187,93 @@ func TestCLI(t *testing.T) {
 	}
 }
 
+func runJSON(t *testing.T, bin, dir string, args ...string) (int, store.Run) {
+	t.Helper()
+	code, out, errOut := exec1(t, bin, dir, append([]string{"run", "--json"}, args...)...)
+	var r store.Run
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("no run JSON (code %d): %v\nstdout: %s\nstderr: %s", code, err, out, errOut)
+	}
+	return code, r
+}
+
+// TestLoopsAndConditions covers loops, stop conditions, allow_failure and when with the real binary.
+func TestLoopsAndConditions(t *testing.T) {
+	bin := build(t)
+	dir := projectWith(t, map[string]string{
+		"loops.yaml":    loops,
+		"never.yaml":    strings.Replace(neverPasses, "{{ALLOW}}", "false", 1),
+		"tolerant.yaml": strings.Replace(strings.Replace(neverPasses, "{{ALLOW}}", "true", 1), "name: never", "name: tolerant", 1),
+		"counted.yaml":  counted,
+	})
+
+	t.Run("stops when the check passes", func(t *testing.T) {
+		code, r := runJSON(t, bin, dir, "loops", "-p", "passes_at=2")
+		retry, _ := r.Step("retry")
+		if code != 0 || r.Status != store.Success || len(retry.Iterations) != 2 {
+			t.Fatalf("code %d, run %+v", code, r)
+		}
+		if skip, _ := r.Step("skipped_when_ok"); skip.Status != store.Skipped {
+			t.Errorf("when=false step: %+v", skip)
+		}
+		// results of inner steps are stored and readable after the loop
+		if _, got, _ := exec1(t, bin, dir, "result", r.ID, "report"); strings.Count(got, "attempt") != 2 {
+			t.Errorf("report = %q", got)
+		}
+		if check, _ := r.Step("check"); check.Status != store.Success {
+			t.Errorf("check = %+v", check)
+		}
+	})
+
+	t.Run("max reached fails the run", func(t *testing.T) {
+		code, r := runJSON(t, bin, dir, "never")
+		retry, _ := r.Step("retry")
+		if code != 1 || r.Status != store.Failed || len(retry.Iterations) != 2 || !strings.Contains(r.Error, "max iterations") {
+			t.Fatalf("code %d, run %+v", code, r)
+		}
+		if after, _ := r.Step("after"); after.Status != store.Pending {
+			t.Errorf("after must not run: %+v", after)
+		}
+	})
+
+	t.Run("allow_failure on the loop continues", func(t *testing.T) {
+		code, r := runJSON(t, bin, dir, "tolerant")
+		after, _ := r.Step("after")
+		if code != 0 || r.Status != store.Success || after.Status != store.Success {
+			t.Fatalf("code %d, run %+v", code, r)
+		}
+		if retry, _ := r.Step("retry"); retry.Status != store.Failed {
+			t.Errorf("retry = %+v", retry)
+		}
+	})
+
+	t.Run("counter stop condition", func(t *testing.T) {
+		code, r := runJSON(t, bin, dir, "counted")
+		if retry, _ := r.Step("retry"); code != 0 || len(retry.Iterations) != 3 {
+			t.Fatalf("code %d, retry %+v", code, retry)
+		}
+	})
+
+	t.Run("text output shows the loop", func(t *testing.T) {
+		_, out, _ := exec1(t, bin, dir, "run", "counted")
+		if !strings.Contains(out, "retry (3/9 iterations)") || !strings.Contains(out, "    success  tick") {
+			t.Errorf("output:\n%s", out)
+		}
+	})
+}
+
+// TestInvalidLoopTemplates: errors are found when the workflows load, naming the file.
+func TestInvalidLoopTemplates(t *testing.T) {
+	bin := build(t)
+	for file, y := range badLoops {
+		dir := projectWith(t, map[string]string{file: y})
+		code, _, errOut := exec1(t, bin, dir, "list")
+		if code != 1 || !strings.Contains(errOut, file) {
+			t.Errorf("%s: code %d stderr %q", file, code, errOut)
+		}
+	}
+}
+
 // TestMCPStdio performs a real MCP handshake with the binary over stdio.
 func TestMCPStdio(t *testing.T) {
 	bin, dir := build(t), project(t)
@@ -164,45 +310,148 @@ func TestMCPStdio(t *testing.T) {
 	t.Error("no list_workflows response")
 }
 
-// TestTUIFlow drives the real TUI against a real project: happy path and errors.
-// The workflow list is sorted by name: "failing" (first), "flow" (second).
-func TestTUIFlow(t *testing.T) {
-	key := func(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
-	enter, down := tea.KeyMsg{Type: tea.KeyEnter}, tea.KeyMsg{Type: tea.KeyDown}
-	tests := []struct {
-		name string
-		keys []tea.KeyMsg
-		want []string
-	}{
-		{"happy: params then run", []tea.KeyMsg{down, enter, key("go"), enter},
-			[]string{"success", "first", "second"}},
-		{"error: required param", []tea.KeyMsg{down, enter, enter},
-			[]string{"topic is required"}},
-		{"error: failing step", []tea.KeyMsg{enter},
-			[]string{"failed", `step "boom" failed`}},
+const tuiSize = 100
+
+// session is a teatest model plus everything printed so far (WaitFor consumes the stream).
+type session struct {
+	t    *testing.T
+	tm   *teatest.TestModel
+	seen strings.Builder
+}
+
+func newSession(t *testing.T, dir string) *session {
+	t.Helper()
+	m, err := ui.New(app.App{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			m, err := ui.New(app.App{Dir: project(t)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			tm := teatest.NewTestModel(t, m, teatest.WithInitialTermSize(80, 24))
-			for _, k := range tt.keys {
-				tm.Send(k)
-			}
-			var seen strings.Builder // WaitFor consumes the stream, so accumulate
-			teatest.WaitFor(t, tm.Output(), func(b []byte) bool {
-				seen.Write(b)
-				for _, w := range tt.want {
-					if !strings.Contains(seen.String(), w) {
-						return false
-					}
-				}
-				return true
-			}, teatest.WithDuration(5*time.Second))
-			tm.Send(tea.KeyMsg{Type: tea.KeyCtrlC})
-			tm.WaitFinished(t, teatest.WithFinalTimeout(3*time.Second))
-		})
+	return &session{t: t, tm: teatest.NewTestModel(t, m, teatest.WithInitialTermSize(tuiSize, 30))}
+}
+
+func (s *session) keys(ks ...tea.KeyMsg) {
+	for _, k := range ks {
+		s.tm.Send(k)
 	}
+}
+
+func (s *session) typ(text string) {
+	s.tm.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
+}
+
+// start types "/name", then confirms each input (empty = default).
+func (s *session) start(name string, inputs ...string) {
+	s.typ("/" + name)
+	s.keys(tea.KeyMsg{Type: tea.KeyEnter})
+	for _, in := range inputs {
+		if in != "" {
+			s.typ(in)
+		}
+		s.keys(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+}
+
+func (s *session) waitFor(want ...string) {
+	s.t.Helper()
+	teatest.WaitFor(s.t, s.tm.Output(), func(b []byte) bool {
+		s.seen.Write(b)
+		for _, w := range want {
+			if !strings.Contains(s.seen.String(), w) {
+				return false
+			}
+		}
+		return true
+	}, teatest.WithDuration(5*time.Second))
+}
+
+// quit leaves with ctrl+c and returns the final screen.
+func (s *session) quit() string {
+	s.t.Helper()
+	s.keys(tea.KeyMsg{Type: tea.KeyCtrlC})
+	s.tm.WaitFinished(s.t, teatest.WithFinalTimeout(3*time.Second))
+	return s.tm.FinalModel(s.t).View()
+}
+
+var (
+	tabKey   = tea.KeyMsg{Type: tea.KeyTab}
+	enterKey = tea.KeyMsg{Type: tea.KeyEnter}
+)
+
+// TestTUISession: start several workflows in one session and switch between the runs.
+func TestTUISession(t *testing.T) {
+	s := newSession(t, project(t))
+
+	s.start("flow", "go") // input "topic"
+	s.waitFor("success", "about go")
+	s.start("failing") // second run, started while the first one is still shown
+	s.waitFor("failed", `step "boom" failed`, "bad news")
+
+	s.keys(tabKey) // to the first run
+	s.keys(tabKey) // and around again
+	final := s.quit()
+	// two runs in the sidebar; after two tabs on two runs "failing" is selected again
+	for _, want := range []string{"flow", "failing", "bad news"} {
+		if !strings.Contains(final, want) {
+			t.Errorf("final screen missing %q:\n%s", want, final)
+		}
+	}
+	if strings.Contains(final, "about go") {
+		t.Errorf("selected run must be 'failing', screen:\n%s", final)
+	}
+}
+
+// TestTUISwitchShowsEachRun: switching with tab shows the other run's own steps and output.
+func TestTUISwitchShowsEachRun(t *testing.T) {
+	s := newSession(t, project(t))
+	s.start("flow", "go")
+	s.waitFor("success")
+	s.start("failing")
+	s.waitFor("failed")
+	s.keys(tabKey)
+	final := s.quit()
+	if !strings.Contains(final, "about go") || strings.Contains(final, "bad news") {
+		t.Errorf("tab must show the flow run:\n%s", final)
+	}
+}
+
+// TestTUIInputErrors: required inputs are enforced and esc aborts.
+func TestTUIInputErrors(t *testing.T) {
+	s := newSession(t, project(t))
+	s.typ("/flow")
+	s.keys(enterKey, enterKey) // required "topic" left empty
+	s.waitFor("topic is required")
+	s.keys(tea.KeyMsg{Type: tea.KeyEsc})
+	s.typ("/nope")
+	s.keys(enterKey)
+	s.waitFor("no workflow matches /nope")
+	final := s.quit()
+	if strings.Contains(final, "success") {
+		t.Errorf("nothing should have run:\n%s", final)
+	}
+}
+
+// TestTUIHistory: runs of earlier sessions show up in the sidebar and can be inspected.
+func TestTUIHistory(t *testing.T) {
+	dir := project(t)
+	a := app.App{Dir: dir}
+	if _, err := a.Run(context.Background(), "flow", map[string]string{"topic": "history"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Run(context.Background(), "failing", nil, nil); err == nil {
+		t.Fatal("failing workflow should fail")
+	}
+	s := newSession(t, dir)
+	s.waitFor("runs", "flow", "failing", "bad news")
+	s.keys(tabKey)
+	final := s.quit()
+	if !strings.Contains(final, "about history") {
+		t.Errorf("past run output not shown:\n%s", final)
+	}
+}
+
+// TestTUILoop: loop iterations and skipped steps are visible in the TUI.
+func TestTUILoop(t *testing.T) {
+	s := newSession(t, projectWith(t, map[string]string{"loops.yaml": loops}))
+	s.start("loops", "", "") // both inputs use their defaults
+	s.waitFor("↻ 2/4", "skipped_when_ok", "success")
+	s.quit()
 }

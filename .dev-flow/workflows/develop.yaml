@@ -1,0 +1,152 @@
+name: develop
+description: Plan, implement, test, review and open a PR for a task, in a separate git worktree
+# Needs: git, gh (logged in) and claude. The base branch is main and the test command is `make test`.
+params:
+  prompt: {required: true}   # what to build or fix
+
+# Agent for steps that change code in the worktree; read-only agent for everything else.
+agent: 'claude -p --permission-mode acceptEdits --allowedTools "Bash(git:*) Bash(go:*) Bash(make:*)"'
+x-read-only-agent: &ro 'claude -p --permission-mode plan'
+
+steps:
+  - id: plan
+    agent: *ro
+    prompt: |
+      You are planning a change to the repository in the current directory.
+      Task: {{ .params.prompt }}
+      Explore the code as needed, then output a concise numbered implementation plan
+      (files to change, tests to add). Do not change any files.
+
+  - id: naming
+    agent: *ro
+    prompt: |
+      Task: {{ .params.prompt }}
+      Reply with exactly two lines and nothing else.
+      Line 1: a short kebab-case branch name (at most 5 words, no prefix).
+      Line 2: a commit title in the imperative mood (at most 60 characters).
+
+  - id: branch   # sanitised, so it is safe inside shell commands
+    run: |
+      {{- $first := .steps.naming.output | trim | splitList "\n" | first | lower -}}
+      printf 'feature/%s' '{{ regexReplaceAll "[^a-z0-9-]+" $first "-" | trimAll "-" | default "change" | trunc 40 | trimAll "-" }}'
+
+  - id: worktree
+    run: git worktree add -b '{{ .steps.branch.output | trim }}' '{{ .run.dir }}/worktree' main
+
+  - id: implement
+    dir: '{{ .run.dir }}/worktree'
+    prompt: |
+      Implement this task in the current directory (a git worktree on a feature branch).
+      Task: {{ .params.prompt }}
+      Plan:
+      {{ .steps.plan.output }}
+      Add or update tests. Run `make test` and make it pass. Do not commit and do not push.
+
+  - id: commit_impl
+    dir: '{{ .run.dir }}/worktree'
+    run: |
+      git add -A
+      git commit -F - <<'DEVFLOW_EOF'
+      {{ .steps.naming.output | trim | splitList "\n" | last }}
+      DEVFLOW_EOF
+
+  - id: test_loop   # run the tests, let the agent fix failures, at most 3 rounds
+    allow_failure: true   # a still failing suite is reported by final_test with a hint
+    loop:
+      max: 3
+      until: '{{ eq .steps.test.status "success" }}'
+      steps:
+        - id: test
+          dir: '{{ .run.dir }}/worktree'
+          allow_failure: true
+          run: make test 2>&1
+        - id: fix_tests
+          when: '{{ eq .steps.test.status "failed" }}'
+          dir: '{{ .run.dir }}/worktree'
+          prompt: |
+            `make test` fails in the current directory. Fix the code (or the tests, if they are wrong)
+            so that it passes. Do not commit and do not push.
+            Task: {{ .params.prompt }}
+            Output of make test (tail):
+            {{ .steps.test.output | trunc -6000 }}
+        - id: commit_fix
+          when: '{{ eq .steps.test.status "failed" }}'
+          dir: '{{ .run.dir }}/worktree'
+          run: git add -A && { git diff --cached --quiet || git commit -m "Fix failing tests"; }
+
+  - id: review_loop   # review, fix the findings, at most 3 rounds; an unapproved result does not block the PR
+    allow_failure: true
+    loop:
+      max: 3
+      until: '{{ hasPrefix "APPROVED" (.steps.review.output | trim) }}'
+      steps:
+        - id: diff
+          dir: '{{ .run.dir }}/worktree'
+          run: git diff main...HEAD
+        - id: review
+          agent: *ro
+          dir: '{{ .run.dir }}/worktree'
+          prompt: |
+            Review this change as a strict senior engineer. Look for bugs, missing error handling,
+            missing tests and unclear code. Task: {{ .params.prompt }}
+            Reply with exactly APPROVED on the first line if it is good to merge.
+            Otherwise reply with CHANGES_REQUESTED on the first line, followed by a numbered list of
+            concrete issues.
+            Diff against main:
+            {{ .steps.diff.output | trunc 60000 }}
+        - id: fix_review
+          when: '{{ not (hasPrefix "APPROVED" (.steps.review.output | trim)) }}'
+          dir: '{{ .run.dir }}/worktree'
+          prompt: |
+            A code review found issues. Fix them in the current directory, then run `make test` and make
+            sure it passes. Do not commit and do not push.
+            Review:
+            {{ .steps.review.output }}
+        - id: commit_review
+          when: '{{ not (hasPrefix "APPROVED" (.steps.review.output | trim)) }}'
+          dir: '{{ .run.dir }}/worktree'
+          run: git add -A && { git diff --cached --quiet || git commit -m "Address review feedback"; }
+
+  - id: final_test   # hard gate: nothing is pushed unless the tests pass
+    dir: '{{ .run.dir }}/worktree'
+    run: |
+      make test 2>&1 || { echo; echo "Tests fail. The worktree is kept: git worktree remove --force '{{ .run.dir }}/worktree'"; exit 1; }
+
+  - id: push
+    dir: '{{ .run.dir }}/worktree'
+    run: |
+      git push -u origin '{{ .steps.branch.output | trim }}' 2>&1 || { echo; echo "Push failed. The worktree is kept: git worktree remove --force '{{ .run.dir }}/worktree'"; exit 1; }
+
+  - id: pr_body
+    agent: *ro
+    dir: '{{ .run.dir }}/worktree'
+    prompt: |
+      Write a pull request description in Markdown with the sections Summary, Changes, Testing and
+      Review. Task: {{ .params.prompt }}
+      Plan:
+      {{ .steps.plan.output }}
+      Final review verdict (mention it in the Review section, also if changes were still requested):
+      {{ .steps.review.output | trim | default "no review" }}
+      Diff against main:
+      {{ .steps.diff.output | trunc 40000 }}
+
+  - id: pr
+    dir: '{{ .run.dir }}/worktree'
+    run: |
+      cat > "$DEV_FLOW_RUN_DIR/pr-body.md" <<'DEVFLOW_EOF'
+      {{ .steps.pr_body.output | trim }}
+      DEVFLOW_EOF
+      TITLE=$(cat <<'DEVFLOW_EOF'
+      {{ .steps.naming.output | trim | splitList "\n" | last }}
+      DEVFLOW_EOF
+      )
+      gh pr create --base main --head '{{ .steps.branch.output | trim }}' --title "$TITLE" --body-file "$DEV_FLOW_RUN_DIR/pr-body.md" 2>&1 || { echo; echo "gh failed. The worktree is kept: git worktree remove --force '{{ .run.dir }}/worktree'"; exit 1; }
+
+  - id: cleanup   # the branch stays: it is pushed and the PR points at it
+    run: git worktree remove --force '{{ .run.dir }}/worktree' && git worktree prune
+
+  - id: result   # `dev-flow result <run-id>` prints the PR URL
+    run: |
+      cat <<'DEVFLOW_EOF'
+      {{ .steps.pr.output | trim | splitList "\n" | last }}
+      DEVFLOW_EOF
