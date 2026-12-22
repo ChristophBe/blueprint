@@ -92,23 +92,36 @@ succeeded or failed.
   defer:
     steps:
       - id: notify
-        run: 'notify "run {{.run.status}}: {{.run.error}}"'
+        run: 'notify "run $DEV_FLOW_RUN_STATUS: $DEV_FLOW_RUN_ERROR"'
 ```
 
 - A defer registers when execution **reaches** it. If an earlier step fails first, the defer
   never registered: it does not run and shows as `skipped`.
 - The scope is the workflow, or one loop iteration when the defer sits inside a loop body.
-  Deferred blocks of a scope run in reverse (LIFO) order when it ends.
+  Deferred blocks of a scope run in reverse order when it ends.
 - They also run after a failure and after cancellation (ctrl+c); then they use a context
-  detached from the cancellation, bounded by a 10 minute timeout.
+  detached from the cancellation. Each deferred block has its own 10 minute timeout, so one
+  hung block does not stop the others; a timeout fails that block like any other error.
+- **Exception:** after a store error (the run state cannot be saved) no defers run. They show
+  as `skipped` and the run returns the store error.
 - Inside a defer, `{{.run.status}}` is `success` or `failed` and `{{.run.error}}` holds the
   error message of the scope (empty on success). Use `when` on inner steps to branch.
   Outside defers, `.run.status` is `running`.
+- `run.error` contains double quotes and can be multi-line, so **do not paste it into a
+  shell command** (`{{.run.error}}` breaks quoting and is injectable). In `run` steps of a
+  defer use the environment variables `$DEV_FLOW_RUN_STATUS` and `$DEV_FLOW_RUN_ERROR`
+  (always quote them: `"$DEV_FLOW_RUN_ERROR"`); they are set only inside defers.
 - A failing deferred step does not stop the remaining defers. It fails an otherwise successful
-  run, unless the defer step has `allow_failure: true`; the original error is kept.
+  run, unless the defer step has `allow_failure: true`. The original error is kept: when
+  several things fail, `run.error` is their messages joined by newlines, the original error
+  first, then the failed defers in the order they ran (reverse order of registration). A failing
+  defer with `allow_failure` leaves the original error unchanged.
 - A defer body may reference any step declared before the defer. Steps that did not run have
-  an empty output and status `pending`. The defer itself takes no `when`, `dir` or `agent`
-  (set them on the inner steps), needs at least one step and cannot be nested.
+  an empty output and status `pending`. The step ids inside the body are **not** visible to
+  steps after the defer (validation rejects such references), but they are shown in the run
+  and readable with `get_result`. The defer itself takes no `when`, `dir` or `agent`
+  (set them on the inner steps), needs at least one step and cannot be nested. A `loop` inside
+  a defer body is allowed.
 
 ## Template variables
 Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/sprig/) functions.
@@ -117,7 +130,7 @@ Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/
 |----------|-------|
 | `{{.params.<name>}}` | Param value (after defaults). |
 | `{{.steps.<id>.output}}` | Combined stdout+stderr of an earlier step. |
-| `{{.steps.<id>.status}}` | `success`, `failed` (only with `allow_failure`), `skipped`, or `pending` (not run yet, loops only). `waiting` only shows in the stored run. |
+| `{{.steps.<id>.status}}` | `success`, `failed` (only with `allow_failure`), `skipped`, or `pending` (not run yet, or a defer that registered and has not run yet). `waiting` only shows in the stored run. A `defer` step is `skipped` if it never registered or never got to run (store error). |
 | `{{.steps.<loop-id>.iterations}}` | Number of passes the loop has made. |
 | `{{.run.id}}`, `{{.run.dir}}` | Id and absolute directory (`.dev-flow/runs/<id>`) of the current run. |
 | `{{.run.status}}`, `{{.run.error}}` | Outcome of the scope that is ending; only meaningful inside a `defer`. |

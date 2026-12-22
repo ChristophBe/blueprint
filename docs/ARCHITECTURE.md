@@ -35,7 +35,12 @@ result so later steps, the user and AI tools can use it. Three front ends share 
    pass in `iterations`, and checks `until` after every pass until `max` is reached.
    A `defer` step only registers itself in the current scope (the run, or one loop iteration);
    when the scope ends the engine runs the registered defers in reverse order on a context
-   detached from cancellation. A failing defer fails the run without hiding the original error.
+   detached from cancellation, each with its own timeout (`Engine.DeferTimeout`, default 10 minutes).
+   A failing defer fails the run without hiding the original error (errors are joined). After a
+   store error no defers run; registered-but-unrun defers are marked `skipped`. The scope is
+   passed explicitly (`scope`: registered defers, loop info, outcome for `.run.status`), so there
+   is no hidden runner state to restore. Inside defers the outcome is also exported as
+   `DEV_FLOW_RUN_STATUS` / `DEV_FLOW_RUN_ERROR`.
 5. A failing step stops the run (`failed`, later steps stay `pending`) unless it has
    `allow_failure`. The run is always returned and stored.
 

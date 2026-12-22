@@ -22,7 +22,8 @@ type fakeBackend struct {
 	past    []store.Run
 	loadErr error
 	runsErr error
-	runErr  error // Run fails before starting (e.g. bad params)
+	runErr  error              // Run fails before starting (e.g. bad params)
+	done    []store.StepResult // steps of a successful run (default: one step)
 
 	answerErr error
 	answers   chan answerCall // every answer, for the test to inspect
@@ -67,6 +68,9 @@ func (b *fakeBackend) Run(ctx context.Context, name string, params map[string]st
 	case <-gate:
 		run.Status = store.Success
 		run.Steps = []store.StepResult{{ID: "step", Status: store.Success, Output: "output of " + id}}
+		if b.done != nil {
+			run.Steps = b.done
+		}
 	case <-ctx.Done():
 		run.Status, run.Error = store.Failed, "context canceled"
 		run.Steps = []store.StepResult{{ID: "step", Status: store.Failed}} // never mutate an emitted slice
@@ -214,6 +218,37 @@ func TestStartRunFlow(t *testing.T) {
 	}
 	if got := d.model().runs[0].run.Params; got["issue"] != "TestFoo" || got["mode"] != "fast" {
 		t.Errorf("params = %v", got)
+	}
+}
+
+func TestDeferBodyRenderedNested(t *testing.T) {
+	b := newBackend(parse(t, wfFlow))
+	b.done = []store.StepResult{
+		{ID: "cleanup", Status: store.Success, Deferred: []store.StepResult{{ID: "inner", Status: store.Success, Output: "x"}}},
+		{ID: "never", Status: store.Skipped},
+	}
+	d := newDriver(t, b)
+	d.typ("/flow")
+	d.keys(kEnter)
+	d.typ("T")
+	d.keys(kEnter, kEnter)
+	d.until(contains("step"))
+	b.release("flow")
+	v := d.until(contains("inner"))
+	if i, j := strings.Index(v, "cleanup"), strings.Index(v, "inner"); i < 0 || j < i {
+		t.Errorf("deferred step not shown after its defer:\n%s", v)
+	}
+	var cleanupCol, innerCol int
+	for _, l := range strings.Split(ansi.Strip(v), "\n") {
+		if i := strings.Index(l, "cleanup"); i >= 0 {
+			cleanupCol = len([]rune(l[:i]))
+		}
+		if i := strings.Index(l, "inner"); i >= 0 {
+			innerCol = len([]rune(l[:i]))
+		}
+	}
+	if innerCol <= cleanupCol {
+		t.Errorf("inner (col %d) not indented under cleanup (col %d):\n%s", innerCol, cleanupCol, v)
 	}
 }
 

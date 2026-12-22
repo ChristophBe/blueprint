@@ -24,6 +24,7 @@ func TestParseDeferErrors(t *testing.T) {
 		{"dup id", "name: n\nsteps: [{id: a, run: x}, {id: d, defer: {steps: [{id: a, run: y}]}}]", "duplicate"},
 		{"undeclared ref", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: '{{.steps.nope.output}}'}]}}]", "not an earlier step"},
 		{"later ref", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: '{{.steps.a.output}}'}]}}, {id: a, run: x}]", "not an earlier step"},
+		{"body id not visible after defer", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: y}]}}, {id: e, run: '{{.steps.c.output}}'}]", "not an earlier step"},
 		{"nested", "name: n\nsteps: [{id: d, defer: {steps: [{id: e, defer: {steps: [{id: c, run: y}]}}]}}]", "nested"},
 	}
 	for _, tt := range tests {

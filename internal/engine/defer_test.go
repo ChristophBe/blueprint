@@ -82,7 +82,7 @@ func TestDeferRunsAfterCancel(t *testing.T) {
 	ex := &execFunc{fn: func(ctx context.Context, c string) (string, error) {
 		if c == "work" {
 			cancel()
-		} else {
+		} else { // the deferred "cleanup": it must not see the cancellation
 			deferCtxErr = ctx.Err()
 		}
 		return "", nil
@@ -114,7 +114,7 @@ func TestFailingDeferFailsRunButOthersContinue(t *testing.T) {
 func TestFailingDeferKeepsOriginalError(t *testing.T) {
 	ex := &scriptExec{fn: func(call, int) (string, error) { return "", errors.New("boom") }}
 	run, err := runWith(t, ex, deferFlow, nil)
-	if err == nil || !strings.Contains(run.Error, `step "a" failed`) || !strings.Contains(run.Error, `step "d1" failed`) {
+	if err == nil || !strings.HasPrefix(run.Error, `step "a" failed: boom`+"\n") || !strings.Contains(run.Error, `step "d1" failed`) || err.Error() != run.Error {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
 }
