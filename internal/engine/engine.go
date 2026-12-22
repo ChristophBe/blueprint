@@ -41,12 +41,22 @@ type Engine struct {
 	Answers  Answers
 	Poll     time.Duration
 	OnUpdate func(store.Run)
-	// DeferTimeout bounds each deferred block (default 10 minutes).
+	// DeferTimeout bounds each deferred block that sets no timeout of its own
+	// (default 10 minutes).
 	DeferTimeout time.Duration
 }
 
 // errRejected is the error of an approve step the human rejected.
 var errRejected = errors.New("rejected")
+
+type abortKey struct{}
+
+// WithAbort returns a ctx whose deferred blocks are cut short when abort is
+// done. Without it, defers ignore cancellation of ctx entirely; the CLI uses
+// this for "press ctrl+c again to abort the cleanup".
+func WithAbort(ctx, abort context.Context) context.Context {
+	return context.WithValue(ctx, abortKey{}, abort)
+}
 
 // stepError reports which step failed; the run's error message is built from it.
 type stepError struct {
@@ -77,11 +87,13 @@ type runner struct {
 const defaultDeferTimeout = 10 * time.Minute
 
 // scope is the workflow, one loop iteration or one running defer body. It
-// collects the defers registered while it runs; status and err are set only
-// for defer bodies (they feed .run.status and .run.error).
+// collects the defers registered while it runs. For defer bodies inDefer is set
+// and status/err carry the outcome of the scope that ended (.run.status,
+// .run.error and the DEV_FLOW_RUN_* env vars).
 type scope struct {
 	defers      []deferred
 	loop        *loopInfo
+	inDefer     bool
 	status, err string
 }
 
@@ -184,11 +196,26 @@ func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	if err == nil || s.AllowFailure {
 		return nil
 	}
+	return wrapStep(s.ID, err)
+}
+
+// wrapStep attributes err to step id unless it already names a failing step.
+// A joined error (a scope's failure plus failed defers) is wrapped per line, so
+// the message stays a flat list in which every line names its step.
+func wrapStep(id string, err error) error {
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		errs := multi.Unwrap()
+		wrapped := make([]error, len(errs))
+		for i, e := range errs {
+			wrapped[i] = wrapStep(id, e)
+		}
+		return errors.Join(wrapped...)
+	}
 	var se *stepError
 	if errors.As(err, &se) { // keep the innermost failing step
 		return err
 	}
-	return &stepError{ID: s.ID, Err: err}
+	return &stepError{ID: id, Err: err}
 }
 
 // setResult records the outcome of a step on its result.
@@ -300,7 +327,7 @@ func (r *runner) loop(ctx context.Context, wf workflow.Workflow, s workflow.Step
 		if err := r.update(); err != nil {
 			return err
 		}
-		sc := &scope{loop: &loopInfo{Index: n, Max: l.Max}, status: parent.status, err: parent.err}
+		sc := &scope{loop: &loopInfo{Index: n, Max: l.Max}, inDefer: parent.inDefer, status: parent.status, err: parent.err}
 		err := r.steps(ctx, wf, l.Steps, res.Iterations[n-1].Steps, sc)
 		err = r.unwind(ctx, wf, sc, l.Steps, res.Iterations[n-1].Steps, err)
 		if err != nil {
@@ -323,13 +350,14 @@ func (r *runner) loop(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	return nil
 }
 
-// skipUnrun marks defers that never ran (never reached, or abandoned after a
-// store error) as skipped.
-func skipUnrun(steps []workflow.Step, results []store.StepResult) {
-	for i, s := range steps {
-		if s.Defer != nil && results[i].Status == store.Pending {
-			results[i].Status = store.Skipped
+// skipPending marks steps that never ran (never reached, or abandoned after a
+// failure or store error) as skipped. With onlyDefers, other steps are left alone.
+func skipPending(steps []workflow.Step, results []store.StepResult, onlyDefers bool) {
+	for i := range results {
+		if results[i].Status != store.Pending || (onlyDefers && steps[i].Defer == nil) {
+			continue
 		}
+		results[i].Status = store.Skipped
 	}
 }
 
@@ -337,14 +365,20 @@ func skipUnrun(steps []workflow.Step, results []store.StepResult) {
 // ctx's cancellation, each with its own timeout. A failing defer does not stop
 // the others; its error is joined with runErr unless the defer allows failure.
 // After a store failure (in runErr or while unwinding) no further defers run.
+// Defers that never ran end up skipped.
 func (r *runner) unwind(ctx context.Context, wf workflow.Workflow, sc *scope, steps []workflow.Step, results []store.StepResult, runErr error) error {
-	defer skipUnrun(steps, results)
+	err := r.runDefers(ctx, wf, sc, runErr)
+	skipPending(steps, results, true)
+	return err
+}
+
+func (r *runner) runDefers(ctx context.Context, wf workflow.Workflow, sc *scope, runErr error) error {
 	var fatal fatalError
 	if errors.As(runErr, &fatal) || len(sc.defers) == 0 {
 		return runErr
 	}
 	// the defer bodies run in their own scope, which carries the outcome
-	body := &scope{loop: sc.loop, status: store.Success}
+	body := &scope{loop: sc.loop, inDefer: true, status: store.Success}
 	if runErr != nil {
 		body.status, body.err = store.Failed, runErr.Error()
 	}
@@ -353,10 +387,12 @@ func (r *runner) unwind(ctx context.Context, wf workflow.Workflow, sc *scope, st
 		d := sc.defers[i]
 		d.res.Status = store.Running
 		if uerr := r.update(); uerr != nil {
+			abandon(d, uerr)
 			return errors.Join(err, uerr)
 		}
 		derr := r.deferBody(ctx, wf, d, body)
 		if errors.As(derr, &fatal) {
+			abandon(d, derr)
 			return errors.Join(err, derr)
 		}
 		setResult(d.res, derr, false)
@@ -370,15 +406,42 @@ func (r *runner) unwind(ctx context.Context, wf workflow.Workflow, sc *scope, st
 	return err
 }
 
-// deferBody runs one defer's steps with its own timeout, detached from ctx's cancellation.
+// abandon marks a defer whose body was cut short by a store error as failed,
+// so it does not stay "running" in the run state.
+func abandon(d deferred, err error) {
+	d.res.Status, d.res.Error = store.Failed, err.Error()
+	skipPending(d.step.Defer.Steps, d.res.Deferred, false)
+}
+
+// deferBody runs one defer's steps with its own timeout, detached from ctx's
+// cancellation (but not from an abort set with WithAbort). Inner steps after a
+// failed one do not run and are marked skipped.
 func (r *runner) deferBody(ctx context.Context, wf workflow.Workflow, d deferred, body *scope) error {
 	timeout := r.DeferTimeout
 	if timeout <= 0 {
 		timeout = defaultDeferTimeout
 	}
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	if d.step.Defer.Timeout != "" { // validated on load
+		if t, err := time.ParseDuration(d.step.Defer.Timeout); err == nil {
+			timeout = t
+		}
+	}
+	base, stop := context.WithCancel(context.WithoutCancel(ctx))
+	defer stop()
+	if abort, ok := ctx.Value(abortKey{}).(context.Context); ok {
+		go func() {
+			select {
+			case <-abort.Done():
+				stop()
+			case <-base.Done():
+			}
+		}()
+	}
+	dctx, cancel := context.WithTimeout(base, timeout)
 	defer cancel()
-	return r.steps(dctx, wf, d.step.Defer.Steps, d.res.Deferred, body)
+	err := r.steps(dctx, wf, d.step.Defer.Steps, d.res.Deferred, body)
+	skipPending(d.step.Defer.Steps, d.res.Deferred, false)
+	return err
 }
 
 func (r *runner) exec(ctx context.Context, wf workflow.Workflow, s workflow.Step, sc *scope) (string, error) {
@@ -408,7 +471,7 @@ func (r *runner) exec(ctx context.Context, wf workflow.Workflow, s workflow.Step
 		command = "cd " + shellQuote(dir) + " && " + command
 	}
 	env := r.env
-	if sc.status != "" { // inside a defer: the outcome as env vars, which are safe to use in a shell
+	if sc.inDefer { // the outcome as env vars, which are safe to use in a shell
 		env = append(env[:len(env):len(env)], "DEV_FLOW_RUN_STATUS="+sc.status, "DEV_FLOW_RUN_ERROR="+sc.err)
 	}
 	return r.Exec.Exec(ctx, command, stdin, env)
@@ -439,7 +502,7 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations)}
 	}
 	runInfo := map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID), "status": store.Running, "error": ""}
-	if sc.status != "" {
+	if sc.inDefer {
 		runInfo["status"], runInfo["error"] = sc.status, sc.err
 	}
 	data := map[string]any{

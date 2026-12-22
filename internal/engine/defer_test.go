@@ -136,7 +136,7 @@ steps:
     defer:
       steps:
         - {id: ok, run: "ok {{.run.status}}", when: '{{eq .run.status "success"}}'}
-        - {id: bad, run: "bad {{.run.status}} {{.run.error}}", when: '{{eq .run.status "failed"}}'}
+        - {id: bad, prompt: "bad {{.run.status}} {{.run.error}}", when: '{{eq .run.status "failed"}}'}
   - {id: a, run: work}
 `
 	ex := failing("never")
@@ -145,9 +145,9 @@ steps:
 	}
 	ex = failing("work")
 	_, err := runWith(t, ex, y, nil)
-	got := cmds(ex)
-	if err == nil || len(got) != 2 || !strings.HasPrefix(got[1], "bad failed step") || !strings.Contains(got[1], "boom") {
-		t.Fatalf("failure: err = %v cmds = %v", err, got)
+	got := ex.calls
+	if err == nil || len(got) != 2 || !strings.HasPrefix(got[1].stdin, "bad failed step") || !strings.Contains(got[1].stdin, "boom") {
+		t.Fatalf("failure: err = %v calls = %v", err, got)
 	}
 }
 

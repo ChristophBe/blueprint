@@ -25,6 +25,11 @@ func TestParseDeferErrors(t *testing.T) {
 		{"undeclared ref", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: '{{.steps.nope.output}}'}]}}]", "not an earlier step"},
 		{"later ref", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: '{{.steps.a.output}}'}]}}, {id: a, run: x}]", "not an earlier step"},
 		{"body id not visible after defer", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: y}]}}, {id: e, run: '{{.steps.c.output}}'}]", "not an earlier step"},
+		{"loop in defer in loop", "name: n\nsteps: [{id: l, loop: {max: 2, steps: [{id: d, defer: {steps: [{id: l2, loop: {max: 1, steps: [{id: c, run: x}]}}]}}]}}]", "loops cannot be nested"},
+		{"run.error in run", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: 'notify {{.run.error}}'}]}}]", "DEV_FLOW_RUN_ERROR"},
+		{"run.error in dir", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: x, dir: '{{.run.error}}'}]}}]", "DEV_FLOW_RUN_ERROR"},
+		{"bad timeout", "name: n\nsteps: [{id: d, defer: {timeout: soon, steps: [{id: c, run: y}]}}]", "timeout"},
+		{"zero timeout", "name: n\nsteps: [{id: d, defer: {timeout: 0s, steps: [{id: c, run: y}]}}]", "timeout"},
 		{"nested", "name: n\nsteps: [{id: d, defer: {steps: [{id: e, defer: {steps: [{id: c, run: y}]}}]}}]", "nested"},
 	}
 	for _, tt := range tests {
@@ -34,5 +39,18 @@ func TestParseDeferErrors(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseDeferOK(t *testing.T) {
+	for name, y := range map[string]string{
+		"timeout":           "name: n\nsteps: [{id: d, defer: {timeout: 30m, steps: [{id: c, run: y}]}}]",
+		"run.error prompt":  "name: n\nsteps: [{id: d, defer: {steps: [{id: c, prompt: 'failed: {{.run.error}}'}]}}]",
+		"run.error in when": "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: y, when: '{{ne .run.error \"\"}}'}]}}]",
+		"loop in defer":     "name: n\nsteps: [{id: d, defer: {steps: [{id: l, loop: {max: 2, steps: [{id: c, run: y}]}}]}}]",
+	} {
+		if _, err := Parse([]byte(y)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
