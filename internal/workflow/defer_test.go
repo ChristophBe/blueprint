@@ -1,0 +1,37 @@
+package workflow
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestParseDefer(t *testing.T) {
+	w, err := Parse([]byte("name: n\nsteps:\n  - {id: a, run: x}\n  - {id: d, defer: {steps: [{id: c, run: 'echo {{.steps.a.output}} {{.run.status}}'}]}}"))
+	if err != nil || w.Steps[1].Defer == nil || len(w.Steps[1].Defer.Steps) != 1 {
+		t.Fatalf("w = %+v err = %v", w, err)
+	}
+}
+
+func TestParseDeferErrors(t *testing.T) {
+	tests := []struct{ name, yaml, want string }{
+		{"empty", "name: n\nsteps: [{id: d, defer: {steps: []}}]", "at least one step"},
+		{"with run", "name: n\nsteps: [{id: d, run: x, defer: {steps: [{id: c, run: y}]}}]", "exactly one"},
+		{"with prompt", "name: n\nsteps: [{id: d, prompt: x, defer: {steps: [{id: c, run: y}]}}]", "exactly one"},
+		{"with loop", "name: n\nsteps: [{id: d, loop: {max: 1, steps: [{id: e, run: z}]}, defer: {steps: [{id: c, run: y}]}}]", "exactly one"},
+		{"with dir", "name: n\nsteps: [{id: d, dir: x, defer: {steps: [{id: c, run: y}]}}]", "dir and agent"},
+		{"with agent", "name: n\nsteps: [{id: d, agent: x, defer: {steps: [{id: c, run: y}]}}]", "agent"},
+		{"with when", "name: n\nsteps: [{id: d, when: 'true', defer: {steps: [{id: c, run: y}]}}]", "when does not apply"},
+		{"dup id", "name: n\nsteps: [{id: a, run: x}, {id: d, defer: {steps: [{id: a, run: y}]}}]", "duplicate"},
+		{"undeclared ref", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: '{{.steps.nope.output}}'}]}}]", "not an earlier step"},
+		{"later ref", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: '{{.steps.a.output}}'}]}}, {id: a, run: x}]", "not an earlier step"},
+		{"nested", "name: n\nsteps: [{id: d, defer: {steps: [{id: e, defer: {steps: [{id: c, run: y}]}}]}}]", "nested"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse([]byte(tt.yaml))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}

@@ -33,6 +33,9 @@ result so later steps, the user and AI tools can use it. Three front ends share 
    command) → save the output and status.
 4. A `loop` step runs its inner steps (same code path, recursively) once per pass, records each
    pass in `iterations`, and checks `until` after every pass until `max` is reached.
+   A `defer` step only registers itself in the current scope (the run, or one loop iteration);
+   when the scope ends the engine runs the registered defers in reverse order on a context
+   detached from cancellation. A failing defer fails the run without hiding the original error.
 5. A failing step stops the run (`failed`, later steps stay `pending`) unless it has
    `allow_failure`. The run is always returned and stored.
 

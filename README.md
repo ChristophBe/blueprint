@@ -30,6 +30,8 @@ steps:
 - `when:` skips a step, `allow_failure: true` lets the run continue after a failure, and
   `loop: {max, until}` repeats steps until a result or counter condition is met
   (see [template reference](docs/TEMPLATES.md#loops)).
+- `defer: {steps}` registers cleanup steps that run LIFO when the workflow (or loop iteration)
+  ends, even after a failure (see [template reference](docs/TEMPLATES.md#defer)).
 - Templates are Go templates with the [Sprig](https://masterminds.github.io/sprig/) function library, as in Helm:
   `{{.params.x}}`, `{{.steps.<id>.output | trim}}`, `{{.params.mode | default "fast" | quote}}`,
   `{{required "issue is needed" .params.issue}}`, `{{- ... -}}` whitespace trimming. Template syntax is checked when the workflow loads.

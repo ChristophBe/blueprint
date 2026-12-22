@@ -20,7 +20,7 @@ steps:                        # required, run in order
 
 ## Rules
 - Each step has exactly one of `run` (shell command, executed with `sh -c`), `prompt`
-  (text sent on stdin to `agent`), `loop` (see below), `input` or `approve` (see [Human gates](#human-gates)).
+  (text sent on stdin to `agent`), `loop`, `defer` (see below), `input` or `approve` (see [Human gates](#human-gates)).
 - Any step may have `when` (condition) and `allow_failure: true`.
 - `dir: '{{.run.dir}}/worktree'` runs a `run`/`prompt` step inside that directory (templated; a relative
   path is relative to the project).
@@ -83,6 +83,33 @@ steps:                        # required, run in order
 - Answer in the TUI, with `dev-flow answer <run> <step> [text] [--reject]` (list with `dev-flow pending`)
   or the MCP tool `answer_step`. No timeouts; cancelling the run ends the wait. `dir` and `agent` do not apply.
 
+## Defer
+Like Go's `defer`: cleanup or notification steps that run when a scope ends, whether it
+succeeded or failed.
+
+```yaml
+- id: cleanup
+  defer:
+    steps:
+      - id: notify
+        run: 'notify "run {{.run.status}}: {{.run.error}}"'
+```
+
+- A defer registers when execution **reaches** it. If an earlier step fails first, the defer
+  never registered: it does not run and shows as `skipped`.
+- The scope is the workflow, or one loop iteration when the defer sits inside a loop body.
+  Deferred blocks of a scope run in reverse (LIFO) order when it ends.
+- They also run after a failure and after cancellation (ctrl+c); then they use a context
+  detached from the cancellation, bounded by a 10 minute timeout.
+- Inside a defer, `{{.run.status}}` is `success` or `failed` and `{{.run.error}}` holds the
+  error message of the scope (empty on success). Use `when` on inner steps to branch.
+  Outside defers, `.run.status` is `running`.
+- A failing deferred step does not stop the remaining defers. It fails an otherwise successful
+  run, unless the defer step has `allow_failure: true`; the original error is kept.
+- A defer body may reference any step declared before the defer. Steps that did not run have
+  an empty output and status `pending`. The defer itself takes no `when`, `dir` or `agent`
+  (set them on the inner steps), needs at least one step and cannot be nested.
+
 ## Template variables
 Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/sprig/) functions.
 
@@ -93,6 +120,7 @@ Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/
 | `{{.steps.<id>.status}}` | `success`, `failed` (only with `allow_failure`), `skipped`, or `pending` (not run yet, loops only). `waiting` only shows in the stored run. |
 | `{{.steps.<loop-id>.iterations}}` | Number of passes the loop has made. |
 | `{{.run.id}}`, `{{.run.dir}}` | Id and absolute directory (`.dev-flow/runs/<id>`) of the current run. |
+| `{{.run.status}}`, `{{.run.error}}` | Outcome of the scope that is ending; only meaningful inside a `defer`. |
 | `{{.loop.index}}`, `{{.loop.max}}` | Current pass (1-based) and the limit; only inside a loop block. |
 
 For a step inside a loop, `.steps.<id>` is its most recent executed result (it stays readable
