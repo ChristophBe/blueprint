@@ -2,31 +2,155 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/christoph/dev-flow/internal/store"
 )
 
+// project creates a temp project with two workflows and makes it the cwd.
+func project(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	wd := filepath.Join(dir, ".dev-flow", "workflows")
+	os.MkdirAll(wd, 0o755)
+	os.WriteFile(filepath.Join(wd, "ok.yaml"), []byte(`
+name: ok
+description: works
+params: {who: {required: true}}
+agent: cat
+steps:
+  - id: one
+    run: echo hi {{.params.who}}
+  - id: two
+    prompt: "got {{.steps.one.output}}"
+`), 0o644)
+	os.WriteFile(filepath.Join(wd, "bad.yaml"), []byte("name: bad\nsteps: [{id: x, run: 'echo nope; exit 3'}, {id: y, run: echo never}]"), 0o644)
+	t.Chdir(dir)
+}
+
+func do(args ...string) (code int, out, errOut string) {
+	var o, e bytes.Buffer
+	code = run(args, &o, &e)
+	return code, o.String(), e.String()
+}
+
+func TestHelpAndUnknown(t *testing.T) {
+	if code, out, _ := do("-h"); code != 0 || !strings.Contains(out, "usage") {
+		t.Errorf("help: %d %q", code, out)
+	}
+	if code, _, errOut := do("bogus"); code != 2 || !strings.Contains(errOut, "unknown command") {
+		t.Errorf("unknown: %d %q", code, errOut)
+	}
+}
+
+func TestList(t *testing.T) {
+	project(t)
+	code, out, _ := do("list")
+	if code != 0 || !strings.Contains(out, "ok\tworks") {
+		t.Errorf("list: %d %q", code, out)
+	}
+	code, out, _ = do("list", "--json")
+	var ws []map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &ws) != nil || len(ws) != 2 {
+		t.Errorf("list json: %d %q", code, out)
+	}
+	if code, _, _ := do("list", "-bogus"); code != 2 {
+		t.Errorf("bad flag code = %d", code)
+	}
+	if code, _, _ := do("list", "-h"); code != 0 {
+		t.Errorf("-h code = %d", code)
+	}
+}
+
+func TestListBrokenWorkflow(t *testing.T) {
+	project(t)
+	os.WriteFile(filepath.Join(".dev-flow", "workflows", "broken.yaml"), []byte("name: x"), 0o644)
+	if code, _, errOut := do("list"); code != 1 || !strings.Contains(errOut, "broken.yaml") {
+		t.Errorf("broken: %d %q", code, errOut)
+	}
+}
+
+func TestRunHappyAndResult(t *testing.T) {
+	project(t)
+	code, out, errOut := do("run", "ok", "-p", "who=Ada")
+	if code != 0 || !strings.Contains(out, "success") {
+		t.Fatalf("run: %d %q %q", code, out, errOut)
+	}
+	// flags before the name work too, and --json is parseable
+	code, out, _ = do("run", "-p", "who=Bob", "--json", "ok")
+	var r store.Run
+	if code != 0 || json.Unmarshal([]byte(out), &r) != nil || r.Status != store.Success {
+		t.Fatalf("run json: %d %q", code, out)
+	}
+	if code, out, _ := do("result", r.ID, "one"); code != 0 || strings.TrimSpace(out) != "hi Bob" {
+		t.Errorf("result step: %d %q", code, out)
+	}
+	if code, out, _ := do("result", r.ID); code != 0 || !strings.Contains(out, "got hi Bob") {
+		t.Errorf("result last: %d %q", code, out)
+	}
+	if code, out, _ := do("runs"); code != 0 || strings.Count(out, "\n") != 2 {
+		t.Errorf("runs: %d %q", code, out)
+	}
+	if code, out, _ := do("runs", "--json"); code != 0 || !strings.HasPrefix(out, "[") {
+		t.Errorf("runs json: %d %q", code, out)
+	}
+}
+
 func TestRunErrors(t *testing.T) {
+	project(t)
 	tests := []struct {
 		name     string
 		args     []string
 		wantCode int
 		wantErr  string
 	}{
-		{"help", []string{"-h"}, 0, "-name"},
-		{"unknown flag", []string{"-bogus"}, 2, "bogus"},
-		{"empty name", []string{"-name", ""}, 2, "must not be empty"},
-		{"blank name", []string{"-name", "  "}, 2, "must not be empty"},
+		{"no workflow", []string{"run"}, 2, "usage"},
+		{"extra arg", []string{"run", "ok", "extra"}, 2, "usage"},
+		{"unknown workflow", []string{"run", "nope"}, 2, "unknown workflow"},
+		{"missing param", []string{"run", "ok"}, 2, "required"},
+		{"unknown param", []string{"run", "ok", "-p", "who=a", "-p", "zz=1"}, 2, "unknown param"},
+		{"bad -p", []string{"run", "ok", "-p", "novalue"}, 2, "key=value"},
+		{"failing step", []string{"run", "bad"}, 1, `step "x"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var out, errOut bytes.Buffer
-			if code := run(tt.args, &out, &errOut); code != tt.wantCode {
-				t.Errorf("code = %d, want %d", code, tt.wantCode)
-			}
-			if !strings.Contains(errOut.String(), tt.wantErr) {
-				t.Errorf("stderr = %q, want substring %q", errOut.String(), tt.wantErr)
+			code, _, errOut := do(tt.args...)
+			if code != tt.wantCode || !strings.Contains(errOut, tt.wantErr) {
+				t.Errorf("code = %d stderr = %q", code, errOut)
 			}
 		})
+	}
+}
+
+func TestFailedRunIsStoredAndReadable(t *testing.T) {
+	project(t)
+	code, out, _ := do("run", "bad")
+	if code != 1 || !strings.Contains(out, "failed") || !strings.Contains(out, "pending") {
+		t.Fatalf("run bad: %d %q", code, out)
+	}
+	_, runs, _ := do("runs")
+	id := strings.Fields(runs)[0]
+	if _, out, _ := do("result", id, "x"); !strings.Contains(out, "nope") {
+		t.Errorf("failed step output = %q", out)
+	}
+}
+
+func TestResultErrors(t *testing.T) {
+	project(t)
+	if code, _, _ := do("result"); code != 2 {
+		t.Errorf("no args code = %d", code)
+	}
+	if code, _, errOut := do("result", "nope"); code != 1 || !strings.Contains(errOut, "not found") {
+		t.Errorf("unknown run: %d %q", code, errOut)
+	}
+	_, out, _ := do("run", "ok", "-p", "who=a", "--json")
+	var r store.Run
+	json.Unmarshal([]byte(out), &r)
+	if code, _, errOut := do("result", r.ID, "zzz"); code != 1 || !strings.Contains(errOut, "no step") {
+		t.Errorf("unknown step: %d %q", code, errOut)
 	}
 }

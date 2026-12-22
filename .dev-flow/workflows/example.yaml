@@ -1,0 +1,12 @@
+name: example
+description: Echo a greeting, then let the agent react to it
+params:
+  who: {default: World}
+agent: claude -p
+steps:
+  - id: greet
+    run: echo "Hello, {{.params.who}}!"
+  - id: react
+    prompt: |
+      Reply with one short sentence reacting to this message:
+      {{.steps.greet.output}}

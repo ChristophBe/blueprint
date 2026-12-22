@@ -6,6 +6,8 @@ Follows [golang-standards/project-layout](https://github.com/golang-standards/pr
 - `cmd/<app>/` – thin `main`: parse flags, wire, run. No logic.
 - `internal/` – all application code (private by default). No `pkg/` unless external code needs it.
 - `test/` – end-to-end tests. Unit tests sit next to the code (`*_test.go`).
+- Dependencies point inward: `cmd` → `app`/`ui`/`mcp` → `engine` → `workflow`/`store`. `engine` knows nothing of UI or MCP.
+- Define small interfaces where they are used (e.g. `engine.Executor`, `ui.Backend`) so tests use fakes.
 - `docs/` – documentation. Add a new top-level folder only when a file needs it.
 
 ## Rules
