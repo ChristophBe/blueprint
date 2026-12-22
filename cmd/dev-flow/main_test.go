@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/christoph/dev-flow/internal/store"
+	"github.com/ChristophBe/dev-flow/internal/store"
 )
 
 // project creates a temp project with two workflows and makes it the cwd.

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/christoph/dev-flow/internal/store"
-	"github.com/christoph/dev-flow/internal/workflow"
+	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/dev-flow/internal/workflow"
 )
 
 type call struct{ command, stdin string }

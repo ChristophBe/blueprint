@@ -10,7 +10,7 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/christoph/dev-flow/internal/app"
+	"github.com/ChristophBe/dev-flow/internal/app"
 )
 
 func connect(t *testing.T) *sdk.ClientSession {

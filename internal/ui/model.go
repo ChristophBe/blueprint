@@ -9,8 +9,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/christoph/dev-flow/internal/store"
-	"github.com/christoph/dev-flow/internal/workflow"
+	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/dev-flow/internal/workflow"
 )
 
 // Backend is what the UI needs from the application (implemented by app.App).

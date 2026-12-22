@@ -8,8 +8,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/christoph/dev-flow/internal/store"
-	"github.com/christoph/dev-flow/internal/workflow"
+	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/dev-flow/internal/workflow"
 )
 
 type fakeBackend struct {

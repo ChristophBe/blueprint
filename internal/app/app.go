@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/christoph/dev-flow/internal/engine"
-	"github.com/christoph/dev-flow/internal/executor"
-	"github.com/christoph/dev-flow/internal/store"
-	"github.com/christoph/dev-flow/internal/workflow"
+	"github.com/ChristophBe/dev-flow/internal/engine"
+	"github.com/ChristophBe/dev-flow/internal/executor"
+	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/dev-flow/internal/workflow"
 )
 
 // App operates on one project directory.

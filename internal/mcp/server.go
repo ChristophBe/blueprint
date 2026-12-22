@@ -6,9 +6,9 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/christoph/dev-flow/internal/app"
-	"github.com/christoph/dev-flow/internal/store"
-	"github.com/christoph/dev-flow/internal/workflow"
+	"github.com/ChristophBe/dev-flow/internal/app"
+	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/dev-flow/internal/workflow"
 )
 
 type (

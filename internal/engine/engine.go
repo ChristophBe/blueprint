@@ -8,8 +8,8 @@ import (
 	"text/template"
 	"time"
 
-	"github.com/christoph/dev-flow/internal/store"
-	"github.com/christoph/dev-flow/internal/workflow"
+	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/dev-flow/internal/workflow"
 )
 
 // Executor runs one shell command.

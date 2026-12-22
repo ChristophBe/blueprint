@@ -1,4 +1,4 @@
-module github.com/christoph/dev-flow
+module github.com/ChristophBe/dev-flow
 
 go 1.26.5
 

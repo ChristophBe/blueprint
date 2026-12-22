@@ -14,10 +14,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/christoph/dev-flow/internal/app"
-	"github.com/christoph/dev-flow/internal/mcp"
-	"github.com/christoph/dev-flow/internal/store"
-	"github.com/christoph/dev-flow/internal/ui"
+	"github.com/ChristophBe/dev-flow/internal/app"
+	"github.com/ChristophBe/dev-flow/internal/mcp"
+	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/dev-flow/internal/ui"
 )
 
 const usage = `usage: dev-flow [command]
