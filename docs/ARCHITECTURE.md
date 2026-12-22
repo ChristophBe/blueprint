@@ -1,0 +1,40 @@
+# Architecture
+
+dev-flow runs project-defined workflows (shell and AI-agent steps) and stores each step's
+result so later steps, the user and AI tools can use it. Three front ends share one core.
+
+```
+  TUI (internal/ui)   CLI (cmd/dev-flow)   MCP server (internal/mcp)
+          \                  |                  /
+                   internal/app   <- single API: Workflows, Run, Runs, Result
+                         |
+                   internal/engine  -- renders templates, runs steps in order
+                   /      |       \
+     internal/workflow  internal/executor  internal/store
+     (YAML, validation) (sh -c, stdin/env) (.dev-flow/runs/<id>/run.json)
+```
+
+| Package | Responsibility |
+|---------|----------------|
+| `cmd/dev-flow` | Subcommand dispatch and exit codes (0 ok, 1 failure, 2 usage). No logic. |
+| `internal/app` | Wires the pieces for one project dir; the only thing front ends call. |
+| `internal/workflow` | Template types, YAML loading, validation, template functions. |
+| `internal/engine` | Runs steps sequentially, renders templates, saves after every change, stops at the first failure. |
+| `internal/executor` | Runs one command with `sh -c` (stdin, extra env, cancellation). |
+| `internal/store` | Reads/writes runs as JSON. |
+| `internal/mcp` | Exposes `list_workflows`, `run_workflow`, `list_runs`, `get_result`. |
+| `internal/ui` | Bubble Tea screens: workflow list → params → live run. |
+
+## Flow of a run
+1. `app.Run` loads and validates the workflow, resolves params (defaults, required, unknown keys).
+2. `engine.Run` creates a run id, saves the run with all steps `pending`.
+3. For each step: mark `running` → render the template with params and earlier results →
+   execute (`run` as the command, `prompt` as stdin of the `agent` command) → save the output
+   and status.
+4. On failure the run is `failed`, later steps stay `pending`. The run is always returned and stored.
+
+## Design rules
+- `engine` depends only on small interfaces (`Executor`, `Saver`); `ui` only on `Backend`. Tests use fakes.
+- AI tools talk to dev-flow via MCP or the CLI, and dev-flow talks to AI tools by running their CLI.
+  Agents need no special integration: an AI step is just a command.
+- No parallelism, branching, loops or plugins. Add them only when a real workflow needs them.

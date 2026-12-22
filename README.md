@@ -36,6 +36,8 @@ steps:
 
 Results are stored in `.dev-flow/runs/<run-id>/run.json` (add `.dev-flow/runs/` to your `.gitignore`).
 
+Details: [template reference](docs/TEMPLATES.md) · [architecture](docs/ARCHITECTURE.md).
+
 ## Usage
 
 ```
