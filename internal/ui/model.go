@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -17,6 +18,7 @@ type Backend interface {
 	Workflows() ([]workflow.Workflow, error)
 	Runs() ([]store.Run, error)
 	Run(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run)) (store.Run, error)
+	Answer(runID, stepID string, a store.Answer) error
 }
 
 type (
@@ -36,6 +38,16 @@ type runView struct {
 	cancel    context.CancelFunc
 	live      bool
 	cancelled bool
+	answer    string // text typed for the waiting step
+	sent      bool   // the current question is answered, the engine has not moved on yet
+}
+
+// waiting returns the step of a live run that asks for an answer.
+func (rv *runView) waiting() (store.StepResult, bool) {
+	if !rv.live {
+		return store.StepResult{}, false
+	}
+	return rv.run.Waiting()
 }
 
 // Model is the session state.
@@ -79,6 +91,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case runMsg:
 		if rv := m.find(msg.key); rv != nil {
 			rv.run = msg.run
+			if _, ok := rv.run.Waiting(); !ok {
+				rv.sent = false
+			}
 			return m, waitRun(rv.key, rv.events)
 		}
 	case doneMsg:
@@ -132,6 +147,11 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.move(-1)
 		return m, nil
 	}
+	if rv := m.selected(); rv != nil && m.in.mode == modeIdle {
+		if step, ok := rv.waiting(); ok {
+			return m.answerKey(rv, step, k)
+		}
+	}
 	if m.in.mode == modeIdle {
 		switch k.String() {
 		case "tab":
@@ -150,6 +170,49 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if req := m.in.key(k, m.workflows); req != nil {
 		return m.start(*req)
+	}
+	return m, nil
+}
+
+// answerKey edits the answer to the waiting step of the selected run; enter sends it.
+// Approve steps: empty, "y" or "yes" approves, any other text rejects with that text as comment.
+func (m Model) answerKey(rv *runView, step store.StepResult, k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	m.in.err = ""
+	switch k.Type {
+	case tea.KeyTab:
+		m.move(1)
+	case tea.KeyShiftTab:
+		m.move(-1)
+	case tea.KeyUp:
+		m.moveCursor(-1)
+	case tea.KeyDown:
+		m.moveCursor(1)
+	case tea.KeyEsc:
+		rv.answer = ""
+	case tea.KeyBackspace:
+		rv.answer = dropLast(rv.answer)
+	case tea.KeyRunes:
+		rv.answer += string(k.Runes)
+	case tea.KeySpace:
+		rv.answer += " "
+	case tea.KeyEnter:
+		if rv.sent {
+			return m, nil
+		}
+		ans := store.Answer{Text: rv.answer, Approved: true}
+		if step.Kind == "approve" {
+			switch strings.ToLower(strings.TrimSpace(rv.answer)) {
+			case "", "y", "yes":
+				ans.Text = ""
+			default:
+				ans.Approved = false
+			}
+		}
+		if err := m.backend.Answer(rv.run.ID, step.ID, ans); err != nil {
+			m.in.err = err.Error()
+			return m, nil
+		}
+		rv.answer, rv.sent = "", true
 	}
 	return m, nil
 }

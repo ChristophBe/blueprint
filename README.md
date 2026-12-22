@@ -25,7 +25,8 @@ steps:
     run: go test ./...
 ```
 
-- A step has exactly one of `run` (shell), `prompt` (agent) or `loop` (repeat inner steps).
+- A step has exactly one of `run` (shell), `prompt` (agent), `loop` (repeat inner steps),
+  `input` (ask a human for text) or `approve` (ask a human to approve or reject, see [human gates](docs/TEMPLATES.md#human-gates)).
 - `when:` skips a step, `allow_failure: true` lets the run continue after a failure, and
   `loop: {max, until}` repeats steps until a result or counter condition is met
   (see [template reference](docs/TEMPLATES.md#loops)).
@@ -50,6 +51,8 @@ make build
 ./bin/dev-flow run fix-bug -p issue=TestFoo [--json]
 ./bin/dev-flow runs [--json]
 ./bin/dev-flow result <run-id> [step]   # raw stored output (default: last step)
+./bin/dev-flow pending [--json]      # steps waiting for a human answer
+./bin/dev-flow answer <run-id> <step> [text...] [--reject]   # answer an input/approve step
 ./bin/dev-flow mcp                   # MCP server on stdio
 ```
 
@@ -76,13 +79,22 @@ runs                  │heal  running
 - `tab` / `shift+tab` (or `ctrl+n` / `ctrl+p`) switch runs, `↑`/`↓` select a step to see its output,
   `ctrl+x` cancels the selected run, `ctrl+c` cancels all live runs and quits.
 
+- When a run waits for an `input`/`approve` step it shows `?`, the main pane shows the question and the
+  input box becomes the answer line: `enter` sends the answer, `esc` clears it. For `approve`, empty
+  / `y` approves and any other text rejects with that text as feedback.
+- `dev-flow run` prints the question and the `dev-flow answer ...` command to stderr; answer from
+  another terminal (or let a script do it). There are no timeouts: cancel with `ctrl+x` / `ctrl+c`.
+
 ### Let Claude Code use it
 
 ```
 claude mcp add dev-flow -- /path/to/dev-flow mcp
 ```
-Tools: `list_workflows`, `run_workflow`, `list_runs`, `get_result`. A failed run is returned
-as data (`status: failed`, `error`) so the AI can read what went wrong.
+Tools: `list_workflows`, `run_workflow`, `get_run`, `list_runs`, `get_result`, `list_pending`, `answer_step`.
+`run_workflow` returns when the run has finished **or a step waits for a human answer**; the run
+continues in the background (poll with `get_run`). A failed run is returned as data (`status: failed`,
+`error`) so the AI can read what went wrong. Note that `answer_step` lets the AI approve gates:
+instruct it to relay the question to you instead.
 
 ## Bundled workflows
 

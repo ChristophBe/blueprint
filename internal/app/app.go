@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"github.com/ChristophBe/dev-flow/internal/engine"
 	"github.com/ChristophBe/dev-flow/internal/executor"
@@ -16,6 +17,17 @@ import (
 type App struct {
 	Dir  string          // project root
 	Exec engine.Executor // nil = real shell in Dir
+	Poll time.Duration   // how often waiting steps look for an answer (0 = default)
+}
+
+// Pending is a step waiting for a human answer.
+type Pending struct {
+	RunID    string `json:"run_id"`
+	Workflow string `json:"workflow"`
+	Step     string `json:"step"`
+	Kind     string `json:"kind"` // "input" or "approve"
+	Question string `json:"question"`
+	Default  string `json:"default,omitempty"`
 }
 
 func (a App) workflowsDir() string { return filepath.Join(a.Dir, ".dev-flow", "workflows") }
@@ -43,10 +55,14 @@ func (a App) Run(ctx context.Context, name string, params map[string]string, onU
 		if a.Exec != nil {
 			ex = a.Exec
 		}
-		return engine.Engine{Exec: ex, Store: a.store(), OnUpdate: onUpdate}.Run(ctx, w, resolved)
+		st := a.store()
+		return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, OnUpdate: onUpdate}.Run(ctx, w, resolved)
 	}
 	return store.Run{}, fmt.Errorf("unknown workflow %q", name)
 }
+
+// Get returns one stored run.
+func (a App) Get(runID string) (store.Run, error) { return a.store().Get(runID) }
 
 // Runs lists stored runs, newest first.
 func (a App) Runs() ([]store.Run, error) { return a.store().List() }
@@ -68,4 +84,40 @@ func (a App) Result(runID, step string) (string, error) {
 		return "", fmt.Errorf("run %s has no step %q", runID, step)
 	}
 	return s.Output, nil
+}
+
+// Pending lists the steps that wait for an answer, newest run first.
+func (a App) Pending() ([]Pending, error) {
+	runs, err := a.store().List()
+	if err != nil {
+		return nil, err
+	}
+	var out []Pending
+	for _, r := range runs {
+		if r.Status != store.Running {
+			continue
+		}
+		if w, ok := r.Waiting(); ok {
+			out = append(out, Pending{RunID: r.ID, Workflow: r.Workflow, Step: w.ID, Kind: w.Kind, Question: w.Question, Default: w.Default})
+		}
+	}
+	return out, nil
+}
+
+// Answer responds to the waiting step of a run. For approve steps ans.Approved
+// decides; input steps cannot be rejected. The run may live in another process.
+func (a App) Answer(runID, stepID string, ans store.Answer) error {
+	st := a.store()
+	r, err := st.Get(runID)
+	if err != nil {
+		return err
+	}
+	w, ok := r.Waiting()
+	if !ok || w.ID != stepID {
+		return fmt.Errorf("step %q of run %s is not waiting for an answer", stepID, runID)
+	}
+	if w.Kind == "input" && !ans.Approved {
+		return fmt.Errorf("step %q is an input step and cannot be rejected", stepID)
+	}
+	return st.PutAnswer(runID, stepID, ans)
 }

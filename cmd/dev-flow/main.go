@@ -28,6 +28,9 @@ commands:
   run <workflow> [-p k=v]...   run a workflow [--json]
   runs [--json]                list stored runs
   result <run-id> [step]       print a step's stored output (default: last step)
+  pending [--json]             list steps waiting for an answer
+  answer <run-id> <step> [text...] [--reject]
+                               answer a waiting input/approve step
   mcp                          serve MCP over stdio
 `
 
@@ -61,6 +64,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdRuns(a, rest, stdout, stderr)
 	case "result":
 		return cmdResult(a, rest, stdout, stderr)
+	case "pending":
+		return cmdPending(a, rest, stdout, stderr)
+	case "answer":
+		return cmdAnswer(a, rest, stdout, stderr)
 	case "mcp":
 		return report(stderr, mcp.Serve(ctx, a))
 	case "-h", "--help", "help":
@@ -98,6 +105,21 @@ func parseFlags(fs *flag.FlagSet, args []string, stderr io.Writer) (int, bool) {
 		return 2, true
 	}
 	return 0, false
+}
+
+// parseInterspersed parses flags that may appear before, between or after the
+// positional arguments, which it returns.
+func parseInterspersed(fs *flag.FlagSet, args []string, stderr io.Writer) (pos []string, code int, done bool) {
+	for len(args) > 0 {
+		if code, done := parseFlags(fs, args, stderr); done {
+			return nil, code, true
+		}
+		args = fs.Args()
+		if len(args) > 0 {
+			pos, args = append(pos, args[0]), args[1:]
+		}
+	}
+	return pos, 0, false
 }
 
 func printJSON(w io.Writer, v any) error {
@@ -143,16 +165,9 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 	asJSON := fs.Bool("json", false, "print JSON")
 	params := paramFlags{}
 	fs.Var(params, "p", "param key=value (repeatable)")
-	// the workflow name may appear before, between or after the flags
-	var pos []string
-	for len(args) > 0 {
-		if code, done := parseFlags(fs, args, stderr); done {
-			return code
-		}
-		args = fs.Args()
-		if len(args) > 0 {
-			pos, args = append(pos, args[0]), args[1:]
-		}
+	pos, code, done := parseInterspersed(fs, args, stderr)
+	if done {
+		return code
 	}
 	if len(pos) != 1 {
 		fmt.Fprintln(stderr, "usage: dev-flow run <workflow> [-p k=v]... [--json]")
@@ -160,7 +175,7 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 	}
 	name := pos[0]
 
-	r, err := a.Run(ctx, name, params, nil)
+	r, err := a.Run(ctx, name, params, announceWaiting(stderr))
 	if r.ID == "" { // never started: unknown workflow, bad params, load error
 		fmt.Fprintln(stderr, "error:", err)
 		return 2
@@ -221,5 +236,62 @@ func cmdResult(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, err)
 	}
 	fmt.Fprint(stdout, out)
+	return 0
+}
+
+// announceWaiting tells the user on stderr when a step starts waiting for an answer.
+func announceWaiting(stderr io.Writer) func(store.Run) {
+	waiting := false
+	return func(r store.Run) {
+		w, ok := r.Waiting()
+		if ok && !waiting {
+			hint := fmt.Sprintf("dev-flow answer %s %s <text>", r.ID, w.ID)
+			if w.Kind == "approve" {
+				hint = fmt.Sprintf("dev-flow answer %s %s [comment]   (add --reject to reject)", r.ID, w.ID)
+			}
+			fmt.Fprintf(stderr, "waiting for %s in step %q:\n%s\nanswer with: %s\n", w.Kind, w.ID, w.Question, hint)
+		}
+		waiting = ok
+	}
+}
+
+func cmdPending(a app.App, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("pending", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print JSON")
+	if code, done := parseFlags(fs, args, stderr); done {
+		return code
+	}
+	ps, err := a.Pending()
+	if err != nil {
+		return report(stderr, err)
+	}
+	if *asJSON {
+		if ps == nil {
+			ps = []app.Pending{}
+		}
+		return report(stderr, printJSON(stdout, ps))
+	}
+	for _, p := range ps {
+		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", p.RunID, p.Step, p.Kind, p.Workflow, strings.ReplaceAll(strings.TrimSpace(p.Question), "\n", " ⏎ "))
+	}
+	return 0
+}
+
+func cmdAnswer(a app.App, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
+	reject := fs.Bool("reject", false, "reject an approve step (the text is the comment)")
+	pos, code, done := parseInterspersed(fs, args, stderr)
+	if done {
+		return code
+	}
+	if len(pos) < 2 {
+		fmt.Fprintln(stderr, "usage: dev-flow answer <run-id> <step> [text...] [--reject]")
+		return 2
+	}
+	ans := store.Answer{Text: strings.Join(pos[2:], " "), Approved: !*reject}
+	if err := a.Answer(pos[0], pos[1], ans); err != nil {
+		return report(stderr, err)
+	}
+	fmt.Fprintf(stdout, "answered %s in run %s\n", pos[1], pos[0])
 	return 0
 }

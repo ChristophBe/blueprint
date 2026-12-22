@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -20,6 +21,7 @@ const (
 	Success = "success"
 	Failed  = "failed"
 	Skipped = "skipped"
+	Waiting = "waiting" // a step asks a human and waits for the answer
 )
 
 // ErrNotFound is returned when a run does not exist.
@@ -34,6 +36,16 @@ type StepResult struct {
 	Error      string      `json:"error,omitempty"`
 	Max        int         `json:"max,omitempty"`
 	Iterations []Iteration `json:"iterations,omitempty"`
+	// set on input/approve steps: what is asked, and of which kind ("input" or "approve")
+	Kind     string `json:"kind,omitempty"`
+	Question string `json:"question,omitempty"`
+	Default  string `json:"default,omitempty"`
+}
+
+// Answer is a human's response to a waiting input/approve step.
+type Answer struct {
+	Text     string `json:"text"`
+	Approved bool   `json:"approved"` // approve steps only
 }
 
 // Iteration is the results of the inner steps of one loop pass.
@@ -82,6 +94,16 @@ func collect(m map[string]StepResult, steps []StepResult) {
 func (r Run) Step(id string) (StepResult, bool) {
 	s, ok := r.Latest()[id]
 	return s, ok
+}
+
+// Waiting returns the step that currently waits for a human answer, if any.
+func (r Run) Waiting() (StepResult, bool) {
+	for _, row := range r.Rows() {
+		if row.Step.Status == Waiting {
+			return row.Step, true
+		}
+	}
+	return StepResult{}, false
 }
 
 // Rows lists the steps in display order: a loop is followed by the steps of
@@ -196,4 +218,70 @@ func (s Store) List() ([]Run, error) {
 		return runs[i].ID > runs[j].ID
 	})
 	return runs, nil
+}
+
+// Answers travel as files so any process can answer a run: Root/<run>/answers/<step>.json.
+
+func (s Store) answerPath(runID, stepID string) (string, error) {
+	for _, id := range []string{runID, stepID} {
+		if id == "" || id == "." || id == ".." || strings.ContainsAny(id, `/\`) {
+			return "", fmt.Errorf("invalid id %q", id)
+		}
+	}
+	return filepath.Join(s.Dir(runID), "answers", stepID+".json"), nil
+}
+
+// PutAnswer stores the answer for a step atomically.
+func (s Store) PutAnswer(runID, stepID string, a Answer) error {
+	path, err := s.answerPath(runID, stepID)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(a)
+	if err != nil {
+		return fmt.Errorf("put answer: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("put answer: %w", err)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return fmt.Errorf("put answer: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("put answer: %w", err)
+	}
+	return nil
+}
+
+// TakeAnswer returns and removes the answer for a step; ok is false when there is none yet.
+func (s Store) TakeAnswer(runID, stepID string) (a Answer, ok bool, err error) {
+	path, err := s.answerPath(runID, stepID)
+	if err != nil {
+		return Answer{}, false, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Answer{}, false, nil
+	}
+	if err != nil {
+		return Answer{}, false, fmt.Errorf("take answer: %w", err)
+	}
+	_ = os.Remove(path) // consumed, even if unreadable, so it cannot be taken twice
+	if err := json.Unmarshal(data, &a); err != nil {
+		return Answer{}, false, fmt.Errorf("take answer %s/%s: %w", runID, stepID, err)
+	}
+	return a, true, nil
+}
+
+// ClearAnswer drops a stale answer for a step.
+func (s Store) ClearAnswer(runID, stepID string) error {
+	path, err := s.answerPath(runID, stepID)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear answer: %w", err)
+	}
+	return nil
 }

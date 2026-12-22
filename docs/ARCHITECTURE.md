@@ -22,7 +22,7 @@ result so later steps, the user and AI tools can use it. Three front ends share 
 | `internal/engine` | Runs steps sequentially, renders templates, saves after every change, stops at the first failure. |
 | `internal/executor` | Runs one command with `sh -c` (stdin, extra env, cancellation). |
 | `internal/store` | Reads/writes runs as JSON. |
-| `internal/mcp` | Exposes `list_workflows`, `run_workflow`, `list_runs`, `get_result`. |
+| `internal/mcp` | Exposes `list_workflows`, `run_workflow` (returns at the end or the first wait), `get_run`, `list_runs`, `get_result`, `list_pending`, `answer_step`. |
 | `internal/ui` | One Bubble Tea session: runs sidebar, live run view, input box (`/` picker → inputs). `input.go` is the pure input state machine, `model.go` the session and background runs, `view.go` the rendering. |
 
 ## Flow of a run
@@ -35,6 +35,14 @@ result so later steps, the user and AI tools can use it. Three front ends share 
    pass in `iterations`, and checks `until` after every pass until `max` is reached.
 5. A failing step stops the run (`failed`, later steps stay `pending`) unless it has
    `allow_failure`. The run is always returned and stored.
+
+## Human gates (`input` / `approve`)
+A gate renders its question, saves the step as `waiting` (with `kind`, `question`, `default`) and
+polls for an answer. Answers are files, `.dev-flow/runs/<run>/answers/<step>.json`, written
+atomically by `app.Answer` (via `store.PutAnswer`) and consumed by the engine (`store.TakeAnswer`), so
+the TUI, `dev-flow answer` in another terminal and the MCP server all use the same path. A stale
+answer is cleared when the question is asked; cancelling the run ends the wait. A run whose
+process died cannot be resumed, its waiting step stays as stored.
 
 ## The TUI session
 Each started workflow runs in its own goroutine and streams run snapshots over a channel; every

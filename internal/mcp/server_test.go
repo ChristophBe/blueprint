@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ChristophBe/dev-flow/internal/app"
+	"github.com/ChristophBe/dev-flow/internal/store"
 )
 
 func connect(t *testing.T) *sdk.ClientSession {
@@ -20,11 +22,12 @@ func connect(t *testing.T) *sdk.ClientSession {
 	os.MkdirAll(wd, 0o755)
 	os.WriteFile(filepath.Join(wd, "ok.yaml"), []byte("name: ok\nparams: {x: {required: true}}\nsteps: [{id: s, run: 'echo {{.params.x}}'}]"), 0o644)
 	os.WriteFile(filepath.Join(wd, "loop.yaml"), []byte("name: loop\nsteps: [{id: l, loop: {max: 2, steps: [{id: s, run: 'echo in-loop'}]}}]"), 0o644)
+	os.WriteFile(filepath.Join(wd, "gate.yaml"), []byte("name: gate\nsteps:\n  - {id: ask, input: 'Name?'}\n  - {id: hi, run: 'echo hi {{.steps.ask.output}}'}"), 0o644)
 	os.WriteFile(filepath.Join(wd, "bad.yaml"), []byte("name: bad\nsteps: [{id: s, run: 'exit 1'}]"), 0o644)
 
 	ctx := context.Background()
 	ct, st := sdk.NewInMemoryTransports()
-	if _, err := NewServer(app.App{Dir: dir}).Connect(ctx, st, nil); err != nil {
+	if _, err := NewServer(ctx, app.App{Dir: dir, Poll: time.Millisecond}).Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := sdk.NewClient(&sdk.Implementation{Name: "test"}, nil).Connect(ctx, ct, nil)
@@ -111,5 +114,83 @@ func TestLoopWorkflowOverMCP(t *testing.T) {
 	}
 	if r := call(t, cs, "list_runs", map[string]any{}); r.IsError || !strings.Contains(text(r), "iterations") {
 		t.Errorf("list_runs: %s", text(r))
+	}
+}
+
+func structured(t *testing.T, r *sdk.CallToolResult, v any) {
+	t.Helper()
+	b, _ := json.Marshal(r.StructuredContent)
+	if err := json.Unmarshal(b, v); err != nil {
+		t.Fatalf("structured content %s: %v", b, err)
+	}
+}
+
+func TestRunWaitsForAnswerOverMCP(t *testing.T) {
+	cs := connect(t)
+	r := call(t, cs, "run_workflow", map[string]any{"workflow": "gate"})
+	var run store.Run
+	structured(t, r, &run)
+	// the call returns while the run waits (status running, step waiting), the run goes on in the background
+	if w, ok := run.Waiting(); r.IsError || run.Status != store.Running || !ok || w.ID != "ask" || w.Question != "Name?" {
+		t.Fatalf("run_workflow: %s", text(r))
+	}
+
+	var pending struct {
+		Pending []struct {
+			RunID    string `json:"run_id"`
+			Step     string `json:"step"`
+			Kind     string `json:"kind"`
+			Question string `json:"question"`
+		} `json:"pending"`
+	}
+	structured(t, call(t, cs, "list_pending", map[string]any{}), &pending)
+	if len(pending.Pending) != 1 || pending.Pending[0].RunID != run.ID || pending.Pending[0].Kind != "input" {
+		t.Fatalf("pending = %+v", pending)
+	}
+
+	if r := call(t, cs, "answer_step", map[string]any{"run_id": run.ID, "step": "ask", "text": "Ada"}); r.IsError {
+		t.Fatalf("answer_step: %s", text(r))
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		structured(t, call(t, cs, "get_run", map[string]any{"run_id": run.ID}), &run)
+		if run.Status != store.Running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run did not finish: %+v", run)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if run.Status != store.Success {
+		t.Fatalf("run = %+v", run)
+	}
+	if r := call(t, cs, "get_result", map[string]any{"run_id": run.ID, "step": "hi"}); !strings.Contains(text(r), "hi Ada") {
+		t.Errorf("get_result: %s", text(r))
+	}
+	structured(t, call(t, cs, "list_pending", map[string]any{}), &pending)
+	if len(pending.Pending) != 0 {
+		t.Errorf("nothing may be pending: %+v", pending)
+	}
+}
+
+func TestAnswerAndGetRunErrors(t *testing.T) {
+	cs := connect(t)
+	if r := call(t, cs, "answer_step", map[string]any{"run_id": "nope", "step": "ask"}); !r.IsError {
+		t.Errorf("unknown run: %s", text(r))
+	}
+	if r := call(t, cs, "get_run", map[string]any{"run_id": "nope"}); !r.IsError {
+		t.Errorf("get_run unknown: %s", text(r))
+	}
+	var run store.Run
+	structured(t, call(t, cs, "run_workflow", map[string]any{"workflow": "gate"}), &run)
+	if r := call(t, cs, "answer_step", map[string]any{"run_id": run.ID, "step": "hi", "text": "x"}); !r.IsError {
+		t.Errorf("step that is not waiting: %s", text(r))
+	}
+	if r := call(t, cs, "answer_step", map[string]any{"run_id": run.ID, "step": "ask", "reject": true}); !r.IsError {
+		t.Errorf("rejecting an input step: %s", text(r))
+	}
+	if r := call(t, cs, "run_workflow", map[string]any{"workflow": "nope"}); !r.IsError {
+		t.Errorf("unknown workflow: %s", text(r))
 	}
 }

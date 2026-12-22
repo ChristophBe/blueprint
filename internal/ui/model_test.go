@@ -24,6 +24,10 @@ type fakeBackend struct {
 	runsErr error
 	runErr  error // Run fails before starting (e.g. bad params)
 
+	answerErr error
+	answers   chan answerCall // every answer, for the test to inspect
+	deliver   chan answerCall // workflows named "ask*" wait for an answer here
+
 	mu    sync.Mutex
 	gates map[string]chan struct{}
 	n     int
@@ -31,7 +35,7 @@ type fakeBackend struct {
 }
 
 func newBackend(wfs []workflow.Workflow) *fakeBackend {
-	b := &fakeBackend{wfs: wfs, gates: map[string]chan struct{}{}}
+	b := &fakeBackend{wfs: wfs, gates: map[string]chan struct{}{}, answers: make(chan answerCall, 4), deliver: make(chan answerCall, 4)}
 	for _, w := range wfs {
 		b.gates[w.Name] = make(chan struct{})
 	}
@@ -52,6 +56,9 @@ func (b *fakeBackend) Run(ctx context.Context, name string, params map[string]st
 	b.ctxs = append(b.ctxs, ctx)
 	gate := b.gates[name]
 	b.mu.Unlock()
+	if strings.HasPrefix(name, "ask") {
+		return b.askRun(ctx, id, name, on)
+	}
 
 	run := store.Run{ID: id, Workflow: name, Params: params, Status: store.Running, Started: time.Now(),
 		Steps: []store.StepResult{{ID: "step", Status: store.Running}}}
@@ -63,6 +70,43 @@ func (b *fakeBackend) Run(ctx context.Context, name string, params map[string]st
 	case <-ctx.Done():
 		run.Status, run.Error = store.Failed, "context canceled"
 		run.Steps = []store.StepResult{{ID: "step", Status: store.Failed}} // never mutate an emitted slice
+	}
+	on(run)
+	return run, nil
+}
+
+type answerCall struct {
+	run, step string
+	ans       store.Answer
+}
+
+func (b *fakeBackend) Answer(runID, stepID string, a store.Answer) error {
+	if b.answerErr != nil {
+		return b.answerErr
+	}
+	c := answerCall{runID, stepID, a}
+	b.answers <- c
+	b.deliver <- c
+	return nil
+}
+
+// askRun waits at an input or approve step (named by the workflow: ask-input, ask-approve) until answered.
+func (b *fakeBackend) askRun(ctx context.Context, id, name string, on func(store.Run)) (store.Run, error) {
+	kind := strings.TrimPrefix(name, "ask-")
+	run := store.Run{ID: id, Workflow: name, Status: store.Running, Started: time.Now(),
+		Steps: []store.StepResult{{ID: "gate", Status: store.Waiting, Kind: kind, Question: "Really " + kind + "?", Default: "dflt"}}}
+	on(run)
+	select {
+	case a := <-b.deliver:
+		st := store.Success
+		if kind == "approve" && !a.ans.Approved {
+			st = store.Failed
+		}
+		run.Status = st
+		run.Steps = []store.StepResult{{ID: "gate", Status: st, Output: "got:" + a.ans.Text}}
+	case <-ctx.Done():
+		run.Status, run.Error = store.Failed, "context canceled"
+		run.Steps = []store.StepResult{{ID: "gate", Status: store.Failed}}
 	}
 	on(run)
 	return run, nil
@@ -346,5 +390,128 @@ func TestTail(t *testing.T) {
 	}
 	if got := tail("a\nb", 0); got != "…" {
 		t.Errorf("tail = %q", got)
+	}
+}
+
+const (
+	wfAskInput   = "name: ask-input\nsteps: [{id: gate, input: q}]"
+	wfAskApprove = "name: ask-approve\nsteps: [{id: gate, approve: q}]"
+)
+
+func startAsk(t *testing.T, b *fakeBackend, name string) *driver {
+	t.Helper()
+	d := newDriver(t, b)
+	d.typ("/" + name)
+	d.keys(kEnter)
+	d.until(contains("? gate (" + strings.TrimPrefix(name, "ask-") + ")"))
+	return d
+}
+
+func TestInputStepIsAnsweredInTheTUI(t *testing.T) {
+	b := newBackend(parse(t, wfAskInput))
+	d := startAsk(t, b, "ask-input")
+	v := d.m.View()
+	if !strings.Contains(v, "Really input?") || !strings.Contains(v, "input ▸") || !strings.Contains(v, "dflt") || !strings.Contains(v, "?") {
+		t.Errorf("question/prompt missing:\n%s", v)
+	}
+	// "/" is text while a question is open, not the workflow picker
+	d.typ("/fix it")
+	d.keys(tea.KeyMsg{Type: tea.KeyBackspace})
+	if v := d.m.View(); !strings.Contains(v, "input ▸ /fix i█") {
+		t.Errorf("typed text missing:\n%s", v)
+	}
+	d.keys(kEsc)
+	d.typ("use x")
+	d.keys(tea.KeyMsg{Type: tea.KeySpace})
+	d.typ("now")
+	d.keys(kEnter)
+	got := <-b.answers
+	if got.run != "ask-input-1" || got.step != "gate" || got.ans.Text != "use x now" || !got.ans.Approved {
+		t.Errorf("answer = %+v", got)
+	}
+	d.until(contains("got:use x now"))
+	if v := d.m.View(); !strings.Contains(v, "type / to start") {
+		t.Errorf("finished run must give back the normal prompt:\n%s", v)
+	}
+}
+
+func TestApproveStepApproveAndReject(t *testing.T) {
+	for _, tc := range []struct {
+		typed    string
+		approved bool
+		text     string
+	}{{"", true, ""}, {"y", true, ""}, {"Yes", true, ""}, {"needs tests", false, "needs tests"}} {
+		b := newBackend(parse(t, wfAskApprove))
+		d := startAsk(t, b, "ask-approve")
+		if v := d.m.View(); !strings.Contains(v, "enter = approve") {
+			t.Errorf("hint missing:\n%s", v)
+		}
+		d.typ(tc.typed)
+		d.keys(kEnter)
+		got := <-b.answers
+		if got.ans.Approved != tc.approved || got.ans.Text != tc.text {
+			t.Errorf("typed %q: answer = %+v", tc.typed, got)
+		}
+		d.until(contains("got:" + tc.text))
+	}
+}
+
+func TestAnswerErrorAndDoubleEnter(t *testing.T) {
+	b := newBackend(parse(t, wfAskInput))
+	b.answerErr = errors.New("disk full")
+	d := startAsk(t, b, "ask-input")
+	d.typ("x")
+	d.keys(kEnter)
+	if v := d.m.View(); !strings.Contains(v, "disk full") || !strings.Contains(v, "input ▸ x") {
+		t.Errorf("error must be shown and the text kept:\n%s", v)
+	}
+	b.answerErr = nil
+	d.keys(kEnter)
+	d.keys(kEnter) // the engine has not moved on yet: no second answer
+	if got := <-b.answers; got.ans.Text != "x" {
+		t.Errorf("answer = %+v", got)
+	}
+	if v := d.m.View(); !strings.Contains(v, "answered") && !strings.Contains(v, "got:x") {
+		t.Errorf("view:\n%s", v)
+	}
+	select {
+	case extra := <-b.answers:
+		t.Errorf("second answer sent: %+v", extra)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestWaitingRunKeepsNavigationAndCancel(t *testing.T) {
+	b := newBackend(parse(t, wfAskInput, wfPlain))
+	d := startAsk(t, b, "ask-input")
+	d.typ("/plain")
+	d.keys(kEsc)
+	// switching runs works while waiting; the other run has the normal prompt
+	d.typ("/plain")
+	d.keys(tea.KeyMsg{Type: tea.KeyCtrlX}) // cancels the waiting run
+	d.until(contains("cancelled"))
+	// a past waiting run (other process) is read only: nothing to answer
+	b2 := newBackend(nil)
+	b2.past = []store.Run{{ID: "old", Workflow: "x", Status: store.Running, Steps: []store.StepResult{{ID: "gate", Status: store.Waiting, Kind: "input", Question: "q"}}}}
+	d2 := newDriver(t, b2)
+	if v := d2.m.View(); strings.Contains(v, "input ▸") {
+		t.Errorf("past run must not offer an answer line:\n%s", v)
+	}
+}
+
+func TestWaitingLayoutFitsSmallTerminals(t *testing.T) {
+	b := newBackend(parse(t, wfAskApprove))
+	d := startAsk(t, b, "ask-approve")
+	for _, size := range [][2]int{{80, 24}, {40, 10}, {20, 8}, {120, 40}} {
+		d.send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		lines := strings.Split(d.m.View(), "\n")
+		if len(lines) != max(size[1], 8) {
+			t.Errorf("%v: %d lines", size, len(lines))
+		}
+		for _, l := range lines {
+			if ansi.StringWidth(l) > max(size[0], 20) {
+				t.Errorf("%v: line too wide (%d): %q", size, ansi.StringWidth(l), l)
+			}
+		}
 	}
 }

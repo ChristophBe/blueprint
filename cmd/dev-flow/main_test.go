@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ChristophBe/dev-flow/internal/store"
 )
@@ -37,6 +39,13 @@ steps:
       steps: [{id: tick, run: echo tick}]
   - {id: skipme, when: 'false', run: echo no}
 `), 0o644)
+	os.WriteFile(filepath.Join(wd, "gate.yaml"), []byte(`
+name: gate
+steps:
+  - {id: ask, input: "Name?"}
+  - {id: ok, approve: "Proceed with {{.steps.ask.output}}?", allow_failure: true}
+  - {id: done, run: 'echo {{.steps.ask.output}}/{{.steps.ok.status}}/{{.steps.ok.output}}'}
+`), 0o644)
 	os.WriteFile(filepath.Join(wd, "bad.yaml"), []byte("name: bad\nsteps: [{id: x, run: 'echo nope; exit 3'}, {id: y, run: echo never}]"), 0o644)
 	t.Chdir(dir)
 }
@@ -64,7 +73,7 @@ func TestList(t *testing.T) {
 	}
 	code, out, _ = do("list", "--json")
 	var ws []map[string]any
-	if code != 0 || json.Unmarshal([]byte(out), &ws) != nil || len(ws) != 3 {
+	if code != 0 || json.Unmarshal([]byte(out), &ws) != nil || len(ws) != 4 {
 		t.Errorf("list json: %d %q", code, out)
 	}
 	if code, _, _ := do("list", "-bogus"); code != 2 {
@@ -105,7 +114,7 @@ func TestRunHappyAndResult(t *testing.T) {
 	if code, out, _ := do("result", r.ID); code != 0 || !strings.Contains(out, "got hi Bob") {
 		t.Errorf("result last: %d %q", code, out)
 	}
-	if code, out, _ := do("runs"); code != 0 || strings.Count(out, "\n") != 3 {
+	if code, out, _ := do("runs"); code != 0 || strings.Count(out, "\n") != 3 { // ok, ok, ok
 		t.Errorf("runs: %d %q", code, out)
 	}
 	if code, out, _ := do("runs", "--json"); code != 0 || !strings.HasPrefix(out, "[") {
@@ -178,5 +187,95 @@ func TestRunPrintsLoopAndSkipped(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
+	}
+}
+
+// syncBuf is a buffer that can be written by a running command and read by the test.
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// waitForPending polls `pending --json` until step waits and returns its run id.
+func waitForPending(t *testing.T, step string) string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, out, _ := do("pending", "--json")
+		var ps []struct {
+			RunID string `json:"run_id"`
+			Step  string `json:"step"`
+		}
+		if err := json.Unmarshal([]byte(out), &ps); err != nil {
+			t.Fatalf("pending json: %v %q", err, out)
+		}
+		for _, p := range ps {
+			if p.Step == step {
+				return p.RunID
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("step %s never waited", step)
+	return ""
+}
+
+func TestAnswerWaitingSteps(t *testing.T) {
+	project(t)
+	var out, errOut syncBuf
+	done := make(chan int, 1)
+	go func() { done <- run([]string{"run", "gate"}, &out, &errOut) }()
+
+	id := waitForPending(t, "ask")
+	if _, text, _ := do("pending"); !strings.Contains(text, id+"\task\tinput\tgate\tName?") {
+		t.Errorf("pending text = %q", text)
+	}
+	if code, msg, e := do("answer", id, "ask", "Ada", "Lovelace"); code != 0 || !strings.Contains(msg, "answered ask") {
+		t.Fatalf("answer: %d %q %q", code, msg, e)
+	}
+	waitForPending(t, "ok")
+	// rejecting with a comment (flags may come after the text)
+	if code, _, e := do("answer", id, "ok", "too", "risky", "--reject"); code != 0 {
+		t.Fatalf("reject: %d %q", code, e)
+	}
+	if code := <-done; code != 0 {
+		t.Fatalf("run exit %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), `waiting for input in step "ask"`) || !strings.Contains(errOut.String(), "dev-flow answer "+id+" ask") {
+		t.Errorf("waiting notice missing: %q", errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "--reject") {
+		t.Errorf("approve notice must mention --reject: %q", errOut.String())
+	}
+	if _, got, _ := do("result", id, "done"); strings.TrimSpace(got) != "Ada Lovelace/failed/too risky" {
+		t.Errorf("done = %q", got)
+	}
+	if _, text, _ := do("pending"); text != "" {
+		t.Errorf("nothing pending anymore: %q", text)
+	}
+}
+
+func TestAnswerErrors(t *testing.T) {
+	project(t)
+	if code, _, e := do("answer"); code != 2 || !strings.Contains(e, "usage") {
+		t.Errorf("no args: %d %q", code, e)
+	}
+	if code, _, _ := do("answer", "only-run"); code != 2 {
+		t.Errorf("one arg: %d", code)
+	}
+	if code, _, _ := do("answer", "-bogus", "a", "b"); code != 2 {
+		t.Errorf("bad flag: %d", code)
+	}
+	if code, _, e := do("answer", "nope", "ask", "x"); code != 1 || !strings.Contains(e, "not found") {
+		t.Errorf("unknown run: %d %q", code, e)
+	}
+	if code, out, _ := do("pending", "--json"); code != 0 || strings.TrimSpace(out) != "[]" {
+		t.Errorf("empty pending json: %d %q", code, out)
+	}
+	if code, _, _ := do("pending", "-bogus"); code != 2 {
+		t.Errorf("pending bad flag: %d", code)
 	}
 }

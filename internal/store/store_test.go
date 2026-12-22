@@ -148,3 +148,84 @@ func TestListOrdersBySubSecondStartTime(t *testing.T) {
 		t.Errorf("order = %s, %s", runs[0].ID, runs[1].ID)
 	}
 }
+
+func TestAnswers(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	if _, ok, err := s.TakeAnswer("r1", "gate"); ok || err != nil {
+		t.Fatalf("no answer yet: %v %v", ok, err)
+	}
+	if err := s.PutAnswer("r1", "gate", Answer{Text: "go on", Approved: true}); err != nil {
+		t.Fatal(err)
+	}
+	a, ok, err := s.TakeAnswer("r1", "gate")
+	if err != nil || !ok || a.Text != "go on" || !a.Approved {
+		t.Fatalf("answer = %+v %v %v", a, ok, err)
+	}
+	if _, ok, _ := s.TakeAnswer("r1", "gate"); ok {
+		t.Error("an answer may be taken only once")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(s.Dir("r1"), "answers")); len(entries) != 0 {
+		t.Errorf("leftover files: %v", entries)
+	}
+}
+
+func TestAnswerClearAndOverwrite(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	if err := s.ClearAnswer("r1", "gate"); err != nil {
+		t.Errorf("clearing nothing must be fine: %v", err)
+	}
+	s.PutAnswer("r1", "gate", Answer{Text: "old"})
+	s.PutAnswer("r1", "gate", Answer{Text: "new"})
+	if a, _, _ := s.TakeAnswer("r1", "gate"); a.Text != "new" {
+		t.Errorf("answer = %+v", a)
+	}
+	s.PutAnswer("r1", "gate", Answer{Text: "stale"})
+	if err := s.ClearAnswer("r1", "gate"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.TakeAnswer("r1", "gate"); ok {
+		t.Error("cleared answer must be gone")
+	}
+}
+
+func TestAnswerErrors(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	for _, ids := range [][2]string{{"", "g"}, {"r", ""}, {"../x", "g"}, {"r", "a/b"}, {"r", ".."}, {`r\x`, "g"}} {
+		if err := s.PutAnswer(ids[0], ids[1], Answer{}); err == nil {
+			t.Errorf("PutAnswer(%q,%q) must fail", ids[0], ids[1])
+		}
+		if _, _, err := s.TakeAnswer(ids[0], ids[1]); err == nil {
+			t.Errorf("TakeAnswer(%q,%q) must fail", ids[0], ids[1])
+		}
+		if err := s.ClearAnswer(ids[0], ids[1]); err == nil {
+			t.Errorf("ClearAnswer(%q,%q) must fail", ids[0], ids[1])
+		}
+	}
+	// corrupt answers are reported once and then removed
+	os.MkdirAll(filepath.Join(s.Dir("r"), "answers"), 0o755)
+	os.WriteFile(filepath.Join(s.Dir("r"), "answers", "g.json"), []byte("{"), 0o644)
+	if _, _, err := s.TakeAnswer("r", "g"); err == nil {
+		t.Error("corrupt answer must be an error")
+	}
+	if _, ok, err := s.TakeAnswer("r", "g"); ok || err != nil {
+		t.Errorf("corrupt answer must be dropped: %v %v", ok, err)
+	}
+	// run dir is a file: cannot create answers dir
+	f := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(f, nil, 0o644)
+	if err := (Store{Root: f}).PutAnswer("r", "g", Answer{}); err == nil {
+		t.Error("expected error when root is a file")
+	}
+}
+
+func TestRunWaiting(t *testing.T) {
+	r := loopRun()
+	if _, ok := r.Waiting(); ok {
+		t.Error("nothing waits")
+	}
+	r.Steps[1].Iterations[1].Steps[1] = StepResult{ID: "verify", Status: Waiting, Kind: "approve", Question: "ok?"}
+	w, ok := r.Waiting()
+	if !ok || w.ID != "verify" || w.Question != "ok?" {
+		t.Errorf("waiting = %+v %v", w, ok)
+	}
+}

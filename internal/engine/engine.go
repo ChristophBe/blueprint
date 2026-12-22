@@ -25,13 +25,26 @@ type Saver interface {
 	Dir(id string) string
 }
 
+// Answers delivers the human answers to input/approve steps. TakeAnswer
+// returns and removes an answer once there is one.
+type Answers interface {
+	TakeAnswer(runID, stepID string) (store.Answer, bool, error)
+	ClearAnswer(runID, stepID string) error
+}
+
 // Engine wires an Executor and a Saver. OnUpdate (optional) receives a
-// snapshot of the run after every state change.
+// snapshot of the run after every state change. Answers (optional) is needed
+// for input/approve steps; Poll is how often it is asked (default 200ms).
 type Engine struct {
 	Exec     Executor
 	Store    Saver
+	Answers  Answers
+	Poll     time.Duration
 	OnUpdate func(store.Run)
 }
+
+// errRejected is the error of an approve step the human rejected.
+var errRejected = errors.New("rejected")
 
 // stepError reports which step failed; the run's error message is built from it.
 type stepError struct {
@@ -169,6 +182,9 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 			return true, nil
 		}
 	}
+	if s.Input != "" || s.Approve != "" {
+		return false, r.gate(ctx, s, res, loop)
+	}
 	res.Status = store.Running
 	if err := r.update(); err != nil {
 		return false, err
@@ -178,6 +194,65 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 	}
 	res.Output, err = r.exec(ctx, wf, s, loop)
 	return false, err
+}
+
+// gate asks a human (input or approve) and waits for the answer. A rejected
+// approve step fails with the comment as its output.
+func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResult, loop *loopInfo) error {
+	kind, text := "input", s.Input
+	if s.Approve != "" {
+		kind, text = "approve", s.Approve
+	}
+	question, err := r.render(text, loop)
+	if err != nil {
+		return err
+	}
+	if r.Answers == nil {
+		return errors.New("no way to receive answers")
+	}
+	if err := r.Answers.ClearAnswer(r.run.ID, s.ID); err != nil { // an answer from before the question is stale
+		return err
+	}
+	res.Kind, res.Question, res.Default, res.Status = kind, question, s.Default, store.Waiting
+	if err := r.update(); err != nil {
+		return err
+	}
+	ans, err := r.await(ctx, s.ID)
+	if err != nil {
+		return err
+	}
+	res.Output = ans.Text
+	if kind == "input" {
+		if res.Output == "" {
+			res.Output = s.Default
+		}
+		return nil
+	}
+	if !ans.Approved {
+		return errRejected
+	}
+	return nil
+}
+
+// await polls for the answer until it arrives or ctx is cancelled.
+func (r *runner) await(ctx context.Context, stepID string) (store.Answer, error) {
+	poll := r.Poll
+	if poll <= 0 {
+		poll = 200 * time.Millisecond
+	}
+	tick := time.NewTicker(poll)
+	defer tick.Stop()
+	for {
+		a, ok, err := r.Answers.TakeAnswer(r.run.ID, stepID)
+		if err != nil || ok {
+			return a, err
+		}
+		select {
+		case <-ctx.Done():
+			return store.Answer{}, ctx.Err()
+		case <-tick.C:
+		}
+	}
 }
 
 // loop is do-while: run the block, then stop when until is true or max is reached.

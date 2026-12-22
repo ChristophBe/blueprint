@@ -52,7 +52,11 @@ func (m Model) sidebar(w, h int) []string {
 	start := max(m.sel-visible+1, 0)
 	for i := start; i < len(m.runs) && len(lines) < h; i++ {
 		r := m.runs[i].run
-		label := statusIcon(r.Status) + " " + r.Workflow
+		icon := statusIcon(r.Status)
+		if _, ok := m.runs[i].waiting(); ok {
+			icon = statusIcon(store.Waiting)
+		}
+		label := icon + " " + r.Workflow
 		if !r.Started.IsZero() {
 			label += dimStyle.Render("  " + r.Started.Local().Format("15:04"))
 		}
@@ -87,6 +91,9 @@ func (m Model) mainPane(w, h int) []string {
 	if r.Error != "" {
 		lines = append(lines, "", errStyle.Render(r.Error))
 	}
+	if step, ok := rv.waiting(); ok {
+		return questionPane(lines, step, w, h)
+	}
 	if cursor < len(rows) {
 		out := rows[cursor].Step.Output
 		if out == "" {
@@ -100,6 +107,20 @@ func (m Model) mainPane(w, h int) []string {
 		}
 	}
 	return lines
+}
+
+// questionPane appends the question of the waiting step, wrapped to w and clipped to h lines.
+func questionPane(lines []string, step store.StepResult, w, h int) []string {
+	avail := h - len(lines) - 2
+	if avail < 1 {
+		return lines
+	}
+	lines = append(lines, "", selStyle.Render("? "+step.ID+" ("+step.Kind+")"))
+	q := strings.Split(ansi.Wrap(clean(step.Question), max(w-2, 1), ""), "\n")
+	if len(q) > avail {
+		q = append([]string{"…"}, q[len(q)-avail+1:]...)
+	}
+	return append(lines, q...)
 }
 
 // footer is the picker, an error line and the input line. It leaves room for
@@ -142,7 +163,25 @@ func (m Model) prompt() string {
 		}
 		return s
 	}
+	if rv := m.selected(); rv != nil {
+		if step, ok := rv.waiting(); ok {
+			return answerPrompt(rv, step)
+		}
+	}
 	return "> " + dimStyle.Render("type / to start a workflow")
+}
+
+func answerPrompt(rv *runView, step store.StepResult) string {
+	s := step.Kind + " ▸ " + rv.answer + "█"
+	switch {
+	case rv.sent:
+		return dimStyle.Render(step.Kind + " ▸ answered…")
+	case rv.answer == "" && step.Kind == "input" && step.Default != "":
+		s += dimStyle.Render(" " + step.Default)
+	case rv.answer == "" && step.Kind == "approve":
+		s += dimStyle.Render(" enter = approve, or type feedback to reject")
+	}
+	return s
 }
 
 func (m Model) help() string {
@@ -151,6 +190,11 @@ func (m Model) help() string {
 		return "↑/↓ choose · tab complete · enter select · esc cancel"
 	case modeParams:
 		return "enter confirm (empty = default) · esc cancel · ctrl+n/p runs"
+	}
+	if rv := m.selected(); rv != nil {
+		if _, ok := rv.waiting(); ok {
+			return "enter send · esc clear · tab runs · ctrl+x cancel run · ctrl+c quit"
+		}
 	}
 	return "/ workflow · tab runs · ↑/↓ steps · ctrl+x cancel run · ctrl+c quit"
 }
@@ -170,6 +214,8 @@ func statusIcon(s string) string {
 		return errStyle.Render("✗")
 	case store.Running:
 		return "●"
+	case store.Waiting:
+		return selStyle.Render("?")
 	case store.Skipped:
 		return dimStyle.Render("–")
 	}

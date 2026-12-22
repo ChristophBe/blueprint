@@ -46,6 +46,14 @@ func TestParseErrors(t *testing.T) {
 		{"dir on loop", "name: n\nsteps: [{id: a, dir: /tmp, loop: {max: 1, steps: [{id: b, run: x}]}}]", "dir does not apply"},
 		{"bad dir template", "name: n\nsteps: [{id: a, run: x, dir: '{{.nope'}]", "invalid template"},
 		{"dir references later step", "name: n\nsteps: [{id: a, run: x, dir: '{{.steps.b.output}}'}, {id: b, run: x}]", "not an earlier step"},
+		{"input and approve", "name: n\nsteps: [{id: a, input: q, approve: q}]", "exactly one"},
+		{"input and run", "name: n\nsteps: [{id: a, input: q, run: x}]", "exactly one"},
+		{"default on run step", "name: n\nsteps: [{id: a, run: x, default: d}]", "default only applies to input"},
+		{"default on approve", "name: n\nsteps: [{id: a, approve: q, default: d}]", "default only applies to input"},
+		{"dir on input", "name: n\nsteps: [{id: a, input: q, dir: /tmp}]", "dir does not apply"},
+		{"agent on approve", "name: n\nsteps: [{id: a, approve: q, agent: x}]", "only applies to prompt"},
+		{"bad question template", "name: n\nsteps: [{id: a, input: '{{.nope'}]", "invalid template"},
+		{"question references later step", "name: n\nsteps: [{id: a, approve: '{{.steps.b.output}}'}, {id: b, run: x}]", "not an earlier step"},
 		{"undeclared param", "name: n\nsteps: [{id: a, run: '{{.params.x}}'}]", "undeclared param"},
 	}
 	for _, tt := range tests {
@@ -192,5 +200,29 @@ func TestBundledWorkflowsAreValid(t *testing.T) {
 		if !names[want] {
 			t.Errorf("bundled workflow %q missing", want)
 		}
+	}
+}
+
+func TestParseGateSteps(t *testing.T) {
+	y := `
+name: n
+params: {topic: {}}
+steps:
+  - id: plan
+    run: echo plan
+  - id: ok
+    allow_failure: true
+    approve: "Approve {{.params.topic}}? {{.steps.plan.output}}"
+  - id: hint
+    when: '{{ eq .steps.ok.status "failed" }}'
+    input: "Hint?"
+    default: none
+`
+	w, err := Parse([]byte(y))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Steps[1].Approve == "" || w.Steps[2].Input != "Hint?" || w.Steps[2].Default != "none" {
+		t.Errorf("gate fields not parsed: %+v", w.Steps)
 	}
 }

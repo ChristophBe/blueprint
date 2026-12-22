@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ChristophBe/dev-flow/internal/store"
 	"github.com/ChristophBe/dev-flow/internal/workflow"
@@ -459,6 +461,277 @@ func TestDirTemplateError(t *testing.T) {
 	w := wf(t, "name: w\nparams: {x: {}}\nsteps: [{id: a, run: x, dir: '{{required \"dir needed\" .params.x}}'}]")
 	run, err := Engine{Exec: &fakeExec{}, Store: &memStore{}}.Run(context.Background(), w, map[string]string{"x": ""})
 	if err == nil || run.Status != store.Failed || !strings.Contains(err.Error(), "dir needed") {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+}
+
+// answerBox is an Answers backend the test fills while the run waits.
+type answerBox struct {
+	mu      sync.Mutex
+	answers map[string]store.Answer
+	cleared []string
+	err     error
+}
+
+func newBox() *answerBox { return &answerBox{answers: map[string]store.Answer{}} }
+
+func (b *answerBox) put(step string, a store.Answer) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.answers[step] = a
+}
+
+func (b *answerBox) TakeAnswer(_, step string) (store.Answer, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.err != nil {
+		return store.Answer{}, false, b.err
+	}
+	a, ok := b.answers[step]
+	delete(b.answers, step)
+	return a, ok, nil
+}
+
+func (b *answerBox) ClearAnswer(_, step string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.cleared = append(b.cleared, step)
+	delete(b.answers, step)
+	return nil
+}
+
+// gateRun runs yaml in the background; respond is called for every snapshot in which a step waits.
+func gateRun(t *testing.T, ex Executor, box *answerBox, yaml string, respond func(waiting store.StepResult, box *answerBox)) (store.Run, error) {
+	t.Helper()
+	e := Engine{Exec: ex, Store: &memStore{}, Answers: box, Poll: time.Millisecond}
+	var mu sync.Mutex
+	answered := map[string]bool{}
+	e.OnUpdate = func(r store.Run) {
+		if w, ok := r.Waiting(); ok {
+			mu.Lock()
+			key := fmt.Sprintf("%s/%d", w.ID, len(w.Iterations))
+			first := !answered[key+w.Question]
+			answered[key+w.Question] = true
+			mu.Unlock()
+			if first {
+				go respond(w, box)
+			}
+		}
+	}
+	return e.Run(context.Background(), wf(t, yaml), nil)
+}
+
+func TestInputStepUsesAnswerAndDefault(t *testing.T) {
+	ex := &scriptExec{fn: func(call, int) (string, error) { return "", nil }}
+	y := `
+name: w
+steps:
+  - id: ask
+    input: "Name for {{ \"it\" | upper | lower }}?"
+    default: anon
+  - id: use
+    run: 'hello {{.steps.ask.output}}'
+`
+	run, err := gateRun(t, ex, newBox(), y, func(w store.StepResult, b *answerBox) {
+		if w.Kind != "input" || w.Default != "anon" {
+			t.Errorf("waiting step = %+v", w)
+		}
+		b.put(w.ID, store.Answer{Text: "Ada"})
+	})
+	if err != nil || run.Status != store.Success {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	if ask, _ := run.Step("ask"); ask.Status != store.Success || ask.Output != "Ada" || ask.Question != "Name for it?" {
+		t.Errorf("ask = %+v", ask)
+	}
+	if ex.calls[0].command != "hello Ada" {
+		t.Errorf("answer not used: %+v", ex.calls)
+	}
+
+	// an empty answer falls back to the default
+	ex2 := &scriptExec{fn: func(call, int) (string, error) { return "", nil }}
+	gateRun(t, ex2, newBox(), y, func(w store.StepResult, b *answerBox) { b.put(w.ID, store.Answer{}) })
+	if ex2.calls[0].command != "hello anon" {
+		t.Errorf("default not used: %+v", ex2.calls)
+	}
+}
+
+func TestApproveStep(t *testing.T) {
+	y := "name: w\nsteps:\n  - {id: gate, approve: 'ok?'}\n  - {id: after, run: after}\n"
+	// approved: success, comment is the output
+	ex := &scriptExec{fn: func(call, int) (string, error) { return "", nil }}
+	run, err := gateRun(t, ex, newBox(), y, func(w store.StepResult, b *answerBox) {
+		b.put(w.ID, store.Answer{Approved: true, Text: "lgtm"})
+	})
+	if gate, _ := run.Step("gate"); err != nil || gate.Status != store.Success || gate.Output != "lgtm" || count(ex.calls, "after") != 1 {
+		t.Fatalf("approved: %+v err %v", gate, err)
+	}
+	// rejected: the step and the run fail, the comment is the output, later steps do not run
+	ex = &scriptExec{fn: func(call, int) (string, error) { return "", nil }}
+	run, err = gateRun(t, ex, newBox(), y, func(w store.StepResult, b *answerBox) {
+		b.put(w.ID, store.Answer{Approved: false, Text: "not good"})
+	})
+	gate, _ := run.Step("gate")
+	if err == nil || run.Status != store.Failed || gate.Status != store.Failed || gate.Output != "not good" || !strings.Contains(err.Error(), "rejected") {
+		t.Fatalf("rejected: %+v err %v", gate, err)
+	}
+	if len(ex.calls) != 0 {
+		t.Errorf("later steps must not run: %v", ex.calls)
+	}
+}
+
+func TestRejectWithAllowFailureContinues(t *testing.T) {
+	ex := &scriptExec{fn: func(call, int) (string, error) { return "", nil }}
+	run, err := gateRun(t, ex, newBox(), `
+name: w
+steps:
+  - {id: gate, approve: 'ok?', allow_failure: true}
+  - {id: after, when: '{{ eq .steps.gate.status "failed" }}', run: 'react {{.steps.gate.output}}'}
+`, func(w store.StepResult, b *answerBox) { b.put(w.ID, store.Answer{Text: "because"}) })
+	if err != nil || run.Status != store.Success || count(ex.calls, "react because") != 1 {
+		t.Fatalf("run = %+v err = %v calls = %v", run, err, ex.calls)
+	}
+}
+
+func TestReplanLoopUntilApprovedWithFeedback(t *testing.T) {
+	ex := &scriptExec{fn: func(c call, _ int) (string, error) {
+		if c.stdin != "" {
+			return "plan:" + c.stdin, nil
+		}
+		return "", nil
+	}}
+	n := 0
+	run, err := gateRun(t, ex, newBox(), `
+name: w
+agent: planner
+steps:
+  - id: planning
+    loop:
+      max: 3
+      until: '{{ eq .steps.gate.status "success" }}'
+      steps:
+        - id: plan
+          prompt: 'draft{{ if .steps.gate.output }} revise: {{ .steps.gate.output }}{{ end }}'
+        - id: gate
+          allow_failure: true
+          approve: 'approve {{ .steps.plan.output }}?'
+  - id: build
+    run: 'build {{ .steps.plan.output }}'
+`, func(w store.StepResult, b *answerBox) {
+		n++
+		if n == 1 { // first plan is rejected with feedback, the second one approved
+			b.put(w.ID, store.Answer{Text: "add tests"})
+			return
+		}
+		b.put(w.ID, store.Answer{Approved: true})
+	})
+	if err != nil || run.Status != store.Success {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	var prompts []string
+	for _, c := range ex.calls {
+		prompts = append(prompts, c.stdin)
+	}
+	if prompts[0] != "draft" || prompts[1] != "draft revise: add tests" {
+		t.Errorf("feedback not passed to the next plan: %q", prompts)
+	}
+	if loop, _ := run.Step("planning"); len(loop.Iterations) != 2 {
+		t.Errorf("loop passes = %d", len(loop.Iterations))
+	}
+	if last := ex.calls[len(ex.calls)-1].command; last != "build plan:draft revise: add tests" {
+		t.Errorf("build used %q", last)
+	}
+}
+
+func TestGateWaitsAndIsVisible(t *testing.T) {
+	box := newBox()
+	var snaps []store.Run
+	var mu sync.Mutex
+	e := Engine{Exec: &fakeExec{}, Store: &memStore{}, Answers: box, Poll: time.Millisecond,
+		OnUpdate: func(r store.Run) { mu.Lock(); snaps = append(snaps, r); mu.Unlock() }}
+	done := make(chan store.Run)
+	go func() {
+		r, _ := e.Run(context.Background(), wf(t, "name: w\nsteps: [{id: g, input: 'q?'}]"), nil)
+		done <- r
+	}()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		mu.Lock()
+		var waiting bool
+		for _, s := range snaps {
+			if w, ok := s.Waiting(); ok && w.Question == "q?" && w.Kind == "input" {
+				waiting = true
+			}
+		}
+		mu.Unlock()
+		if waiting {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("no waiting snapshot")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	box.put("g", store.Answer{Text: "x"})
+	if r := <-done; r.Status != store.Success {
+		t.Errorf("run = %+v", r)
+	}
+	if len(box.cleared) != 1 || box.cleared[0] != "g" {
+		t.Errorf("stale answers must be cleared when the question is asked: %v", box.cleared)
+	}
+}
+
+func TestStaleAnswerIsIgnored(t *testing.T) {
+	box := newBox()
+	box.put("g", store.Answer{Text: "stale"}) // cleared when the step starts waiting
+	run, _ := gateRun(t, &fakeExec{}, box, "name: w\nsteps: [{id: g, input: 'q?'}]", func(w store.StepResult, b *answerBox) {
+		b.put(w.ID, store.Answer{Text: "fresh"})
+	})
+	if g, _ := run.Step("g"); g.Output != "fresh" {
+		t.Errorf("g = %+v", g)
+	}
+}
+
+func TestGateCancelWhileWaiting(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	e := Engine{Exec: &fakeExec{}, Store: &memStore{}, Answers: newBox(), Poll: time.Millisecond,
+		OnUpdate: func(r store.Run) {
+			if _, ok := r.Waiting(); ok {
+				cancel()
+			}
+		}}
+	run, err := e.Run(ctx, wf(t, "name: w\nsteps: [{id: g, approve: 'ok?'}]"), nil)
+	if !errors.Is(err, context.Canceled) || run.Status != store.Failed {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	if g, _ := run.Step("g"); g.Status != store.Failed {
+		t.Errorf("g = %+v", g)
+	}
+}
+
+func TestGateWithoutAnswersFails(t *testing.T) {
+	run, err := Engine{Exec: &fakeExec{}, Store: &memStore{}}.Run(context.Background(), wf(t, "name: w\nsteps: [{id: g, input: 'q?'}]"), nil)
+	if err == nil || run.Status != store.Failed || !strings.Contains(err.Error(), "no way to receive answers") {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+}
+
+func TestGateAnswerBackendErrorFailsStep(t *testing.T) {
+	box := newBox()
+	box.err = errors.New("disk gone")
+	run, err := Engine{Exec: &fakeExec{}, Store: &memStore{}, Answers: box, Poll: time.Millisecond}.
+		Run(context.Background(), wf(t, "name: w\nsteps: [{id: g, input: 'q?'}]"), nil)
+	if err == nil || !strings.Contains(err.Error(), "disk gone") || run.Status != store.Failed {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+}
+
+func TestGateQuestionTemplateError(t *testing.T) {
+	w := wf(t, "name: w\nparams: {x: {}}\nsteps: [{id: g, approve: '{{required \"x needed\" .params.x}}'}]")
+	run, err := Engine{Exec: &fakeExec{}, Store: &memStore{}, Answers: newBox()}.Run(context.Background(), w, map[string]string{"x": ""})
+	if err == nil || run.Status != store.Failed || !strings.Contains(err.Error(), "x needed") {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
 }

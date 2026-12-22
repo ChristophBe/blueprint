@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ChristophBe/dev-flow/internal/store"
 )
@@ -15,9 +16,15 @@ const fakeClaude = `#!/bin/sh
 prompt=$(cat)
 echo "$*" >> "$FAKE_DIR/claude-args.log"
 case "$prompt" in
-  *"planning a change"*) echo "1. create greet.txt" ;;
+  *"planning a change"*)
+      np=$(cat "$FAKE_DIR/plans" 2>/dev/null || echo 0); np=$((np+1)); echo "$np" > "$FAKE_DIR/plans" # every draft differs
+      case "$prompt" in
+        *"Feedback to address"*) echo "1. create greet.txt (draft $np, revised: $(echo "$prompt" | sed -n '/Feedback to address/{n;p;}'))" ;;
+        *) echo "1. create greet.txt (draft $np)" ;;
+      esac ;;
   *"short kebab-case"*) printf 'Add Greeting!!\nAdd greeting feature\n' ;;
   *"Implement this task"*) echo hello > greet.txt; echo implemented ;;
+  *"A human gave this hint"*) touch ok.txt; echo "applied the hint" ;;
   *"fails in the current directory"*)
       if [ "$FIX_TESTS" = "1" ]; then touch ok.txt; echo "fixed the tests"; else echo "could not fix"; fi ;;
   *"A code review found issues"*) echo "reviewed" >> greet.txt; echo addressed ;;
@@ -103,21 +110,88 @@ func newDevProject(t *testing.T, approveAt, fixTests string) *devProject {
 	return p
 }
 
+// answer is what a human replies to a gate.
+type answer struct {
+	text   string
+	reject bool
+}
+
 // run executes `dev-flow run develop` and returns the exit code and the stored run.
-func (p *devProject) run() (int, store.Run) {
+// Gates are answered like a human would from a second terminal (`dev-flow pending` / `dev-flow answer`):
+// the next entry of answers[step], or approve (approve steps) / empty (input steps) when the list is used up.
+func (p *devProject) run(answers map[string][]answer) (int, store.Run) {
 	p.t.Helper()
 	cmd := exec.Command(p.bin, "run", "develop", "--json", "-p", "prompt=Add a greeting")
 	cmd.Dir, cmd.Env = p.dir, p.env
 	var out, errOut strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Start(); err != nil {
+		p.t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	answerer := make(chan struct{})
+	go func() {
+		defer close(answerer)
+		inflight := map[string]bool{}
+		for {
+			select {
+			case <-finished:
+				return
+			case <-time.After(30 * time.Millisecond):
+			}
+			list := exec.Command(p.bin, "pending", "--json")
+			list.Dir, list.Env = p.dir, p.env
+			raw, _ := list.Output()
+			var ps []struct {
+				RunID string `json:"run_id"`
+				Step  string `json:"step"`
+				Kind  string `json:"kind"`
+				// a repeated step (loop) is a new question when its text changes
+				Question string `json:"question"`
+			}
+			json.Unmarshal(raw, &ps)
+			current := map[string]bool{}
+			for _, w := range ps {
+				key := w.Step + "\x00" + w.Question
+				current[key] = true
+				if inflight[key] {
+					continue
+				}
+				inflight[key] = true
+				a := answer{}
+				if q := answers[w.Step]; len(q) > 0 {
+					a, answers[w.Step] = q[0], q[1:]
+				}
+				args := []string{"answer", w.RunID, w.Step}
+				if a.text != "" {
+					args = append(args, a.text)
+				}
+				if a.reject {
+					args = append(args, "--reject")
+				}
+				ans := exec.Command(p.bin, args...)
+				ans.Dir, ans.Env = p.dir, p.env
+				if o, err := ans.CombinedOutput(); err != nil {
+					p.t.Errorf("answer %v: %v %s", args, err, o)
+				}
+			}
+			for key := range inflight {
+				if !current[key] {
+					delete(inflight, key)
+				}
+			}
+		}
+	}()
 	code := 0
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Wait(); err != nil {
 		ee, ok := err.(*exec.ExitError)
 		if !ok {
 			p.t.Fatal(err)
 		}
 		code = ee.ExitCode()
 	}
+	close(finished)
+	<-answerer
 	var r store.Run
 	if err := json.Unmarshal([]byte(out.String()), &r); err != nil {
 		p.t.Fatalf("no run JSON (code %d): %v\nstdout: %s\nstderr: %s", code, err, out.String(), errOut.String())
@@ -152,7 +226,7 @@ func (p *devProject) assertMainUntouched() {
 
 func TestDevelopHappyPath(t *testing.T) {
 	p := newDevProject(t, "2", "1")
-	code, r := p.run()
+	code, r := p.run(nil)
 	if code != 0 || r.Status != store.Success {
 		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
 	}
@@ -206,7 +280,7 @@ func TestDevelopHappyPath(t *testing.T) {
 
 func TestDevelopFailingTestsStopBeforePush(t *testing.T) {
 	p := newDevProject(t, "1", "0")
-	code, r := p.run()
+	code, r := p.run(nil)
 	if code != 1 || r.Status != store.Failed {
 		t.Fatalf("code %d run %s", code, r.Status)
 	}
@@ -234,7 +308,7 @@ func TestDevelopFailingTestsStopBeforePush(t *testing.T) {
 
 func TestDevelopUnapprovedReviewStillOpensPR(t *testing.T) {
 	p := newDevProject(t, "99", "1")
-	code, r := p.run()
+	code, r := p.run(nil)
 	if code != 0 || r.Status != store.Success {
 		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
 	}
@@ -248,4 +322,92 @@ func TestDevelopUnapprovedReviewStillOpensPR(t *testing.T) {
 		t.Errorf("worktree must be removed after the PR (%v)", err)
 	}
 	p.assertMainUntouched()
+}
+
+func TestDevelopPlanRejectedWithFeedbackThenApproved(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	code, r := p.run(map[string][]answer{"approve_plan": {{text: "put it in the docs folder", reject: true}}})
+	if code != 0 || r.Status != store.Success {
+		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	if n := iterations(r, "plan_loop"); n != 2 {
+		t.Errorf("plan loop passes = %d, want 2", n)
+	}
+	// the feedback reached the planner and the approved (revised) plan is what was built and described
+	if plan, _ := r.Step("plan"); !strings.Contains(plan.Output, "revised: put it in the docs folder") {
+		t.Errorf("plan = %q", plan.Output)
+	}
+	if body := p.read("pr-body.md"); !strings.Contains(body, "revised: put it in the docs folder") {
+		t.Errorf("PR body must carry the approved plan: %q", body)
+	}
+}
+
+func TestDevelopPlanNeverApprovedBuildsNothing(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	no := answer{text: "no", reject: true}
+	code, r := p.run(map[string][]answer{"approve_plan": {no, no, no}})
+	if code != 1 || r.Status != store.Failed {
+		t.Fatalf("code %d run %s", code, r.Status)
+	}
+	if n := iterations(r, "plan_loop"); n != 3 {
+		t.Errorf("plan loop passes = %d, want 3", n)
+	}
+	if wt, _ := r.Step("worktree"); wt.Status != store.Pending {
+		t.Errorf("nothing may be built before approval: %+v", wt)
+	}
+	if _, err := os.Stat(p.worktree(r)); !os.IsNotExist(err) {
+		t.Errorf("no worktree expected (%v)", err)
+	}
+	if got := git(t, p.origin, "branch", "--list", "feature/*"); got != "" {
+		t.Errorf("nothing may be pushed: %q", got)
+	}
+	p.assertMainUntouched()
+}
+
+func TestDevelopHintFixesFailingTests(t *testing.T) {
+	p := newDevProject(t, "1", "0") // the agent cannot fix the tests on its own
+	code, r := p.run(map[string][]answer{"test_hint": {{text: "create ok.txt"}}})
+	if code != 0 || r.Status != store.Success {
+		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	if hint, _ := r.Step("test_hint"); hint.Status != store.Success || hint.Output != "create ok.txt" || !strings.Contains(hint.Question, "Tests still fail") {
+		t.Errorf("test_hint = %+v", hint)
+	}
+	if fix, _ := r.Step("fix_hint"); fix.Status != store.Success || !strings.Contains(fix.Output, "applied the hint") {
+		t.Errorf("fix_hint = %+v", fix)
+	}
+	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "Fix failing tests with human hint") {
+		t.Errorf("hint commit missing:\n%s", got)
+	}
+	if !strings.Contains(p.read("gh.log"), "pr create") {
+		t.Error("a PR must be opened")
+	}
+}
+
+func TestDevelopNoHintGivesUpAndKeepsWorktree(t *testing.T) {
+	p := newDevProject(t, "1", "0")
+	code, r := p.run(map[string][]answer{"test_hint": {{}}}) // empty answer = give up
+	if code != 1 || r.Status != store.Failed {
+		t.Fatalf("code %d run %s", code, r.Status)
+	}
+	if fix, _ := r.Step("fix_hint"); fix.Status != store.Skipped {
+		t.Errorf("fix_hint must be skipped: %+v", fix)
+	}
+	if final, _ := r.Step("final_test"); final.Status != store.Failed {
+		t.Errorf("final_test = %+v", final)
+	}
+	if _, err := os.Stat(p.worktree(r)); err != nil {
+		t.Errorf("worktree must be kept: %v", err)
+	}
+	if gh := p.read("gh.log"); gh != "" {
+		t.Errorf("no PR expected: %q", gh)
+	}
+}
+
+func TestDevelopHintNotAskedWhenTestsPass(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	_, r := p.run(nil)
+	if hint, _ := r.Step("test_hint"); hint.Status != store.Skipped {
+		t.Errorf("no question expected when tests pass: %+v", hint)
+	}
 }

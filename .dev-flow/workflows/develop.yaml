@@ -9,13 +9,30 @@ agent: 'claude -p --permission-mode acceptEdits --allowedTools "Bash(git:*) Bash
 x-read-only-agent: &ro 'claude -p --permission-mode plan'
 
 steps:
-  - id: plan
-    agent: *ro
-    prompt: |
-      You are planning a change to the repository in the current directory.
-      Task: {{ .params.prompt }}
-      Explore the code as needed, then output a concise numbered implementation plan
-      (files to change, tests to add). Do not change any files.
+  - id: plan_loop   # nothing is built before a human approves the plan; feedback goes to the next draft
+    loop:
+      max: 3
+      until: '{{ eq .steps.approve_plan.status "success" }}'
+      steps:
+        - id: plan
+          agent: *ro
+          prompt: |
+            You are planning a change to the repository in the current directory.
+            Task: {{ .params.prompt }}
+            {{- if .steps.approve_plan.output }}
+            Your previous plan was rejected. Previous plan:
+            {{ .steps.plan.output }}
+            Feedback to address:
+            {{ .steps.approve_plan.output }}
+            {{- end }}
+            Explore the code as needed, then output a concise numbered implementation plan
+            (files to change, tests to add). Do not change any files.
+        - id: approve_plan
+          allow_failure: true   # a rejection sends the feedback back to the planner
+          approve: |
+            Approve this plan? Enter = approve, or type feedback to have it revised.
+
+            {{ .steps.plan.output }}
 
   - id: naming
     agent: *ro
@@ -73,6 +90,31 @@ steps:
           when: '{{ eq .steps.test.status "failed" }}'
           dir: '{{ .run.dir }}/worktree'
           run: git add -A && { git diff --cached --quiet || git commit -m "Fix failing tests"; }
+
+  - id: test_hint   # tests still fail after the automatic rounds: ask for a hint, empty = give up
+    when: '{{ ne .steps.test.status "success" }}'
+    input: |
+      Tests still fail after {{ .steps.test_loop.iterations }} fix rounds. Last output:
+      {{ .steps.test.output | trunc -3000 }}
+
+      Give the agent a hint for one more try (empty = give up and keep the worktree):
+
+  - id: fix_hint
+    when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
+    dir: '{{ .run.dir }}/worktree'
+    prompt: |
+      `make test` still fails in the current directory. A human gave this hint:
+      {{ .steps.test_hint.output }}
+      Task: {{ .params.prompt }}
+      Output of make test (tail):
+      {{ .steps.test.output | trunc -6000 }}
+      Fix the code (or the tests, if they are wrong) so that `make test` passes.
+      Do not commit and do not push.
+
+  - id: commit_hint
+    when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
+    dir: '{{ .run.dir }}/worktree'
+    run: git add -A && { git diff --cached --quiet || git commit -m "Fix failing tests with human hint"; }
 
   - id: review_loop   # review, fix the findings, at most 3 rounds; an unapproved result does not block the PR
     allow_failure: true

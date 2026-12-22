@@ -23,8 +23,10 @@ type Param struct {
 	Default  string `yaml:"default" json:"default"`
 }
 
-// Step is a shell command (Run), a prompt for the agent (Prompt) or a Loop.
-// When is an optional condition; AllowFailure lets the run continue after a failure.
+// Step is a shell command (Run), a prompt for the agent (Prompt), a Loop, or a
+// question for a human: Input (free text, Default if left empty) or Approve
+// (approve, or reject with a comment). When is an optional condition;
+// AllowFailure lets the run continue after a failure.
 // Dir runs the step in another directory, Agent overrides the workflow's agent.
 type Step struct {
 	ID           string `yaml:"id" json:"id"`
@@ -35,6 +37,9 @@ type Step struct {
 	Agent        string `yaml:"agent" json:"agent,omitempty"` // overrides the workflow agent (prompt steps)
 	AllowFailure bool   `yaml:"allow_failure" json:"allow_failure,omitempty"`
 	Loop         *Loop  `yaml:"loop" json:"loop,omitempty"`
+	Input        string `yaml:"input" json:"input,omitempty"`     // question; the answer is the output
+	Approve      string `yaml:"approve" json:"approve,omitempty"` // question; reject = failed step
+	Default      string `yaml:"default" json:"default,omitempty"` // answer used when an input is left empty
 }
 
 // Loop repeats Steps up to Max times, stopping early when Until renders "true".
@@ -125,13 +130,19 @@ func (v *validator) steps(steps []Step, visible map[string]bool, inLoop bool) er
 
 func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	kinds := 0
-	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil} {
+	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Input != "", s.Approve != ""} {
 		if set {
 			kinds++
 		}
 	}
 	if kinds != 1 {
-		return fmt.Errorf("step %q: set exactly one of run, prompt or loop", s.ID)
+		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, input or approve", s.ID)
+	}
+	if s.Default != "" && s.Input == "" {
+		return fmt.Errorf("step %q: default only applies to input steps", s.ID)
+	}
+	if s.Dir != "" && (s.Input != "" || s.Approve != "") {
+		return fmt.Errorf("step %q: dir does not apply to input/approve steps", s.ID)
 	}
 	if s.Agent != "" && s.Prompt == "" {
 		return fmt.Errorf("step %q: agent only applies to prompt steps", s.ID)
@@ -139,7 +150,7 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.Dir != "" && s.Loop != nil {
 		return fmt.Errorf("step %q: dir does not apply to loops (set it on the inner steps)", s.ID)
 	}
-	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt} {
+	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve} {
 		if err := v.text(s.ID, text, visible, inLoop); err != nil {
 			return err
 		}

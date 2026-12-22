@@ -20,7 +20,7 @@ steps:                        # required, run in order
 
 ## Rules
 - Each step has exactly one of `run` (shell command, executed with `sh -c`), `prompt`
-  (text sent on stdin to `agent`) or `loop` (see below).
+  (text sent on stdin to `agent`), `loop` (see below), `input` or `approve` (see [Human gates](#human-gates)).
 - Any step may have `when` (condition) and `allow_failure: true`.
 - `dir: '{{.run.dir}}/worktree'` runs a `run`/`prompt` step inside that directory (templated; a relative
   path is relative to the project).
@@ -62,6 +62,27 @@ steps:                        # required, run in order
 - Inside a loop, inner steps may reference any step of the same block: you then see the result
   of the previous pass (empty/`pending` in the first pass, so use `default`).
 
+## Human gates
+```yaml
+- id: approve_plan
+  allow_failure: true        # a rejection is data: the run goes on and can react to it
+  approve: |                 # the question (templated)
+    Approve this plan? {{ .steps.plan.output }}
+- id: hint
+  when: '{{ ne .steps.test.status "success" }}'
+  input: "Hint for the agent (empty = give up):"
+  default: ""                # optional: used when the answer is empty
+```
+- `input` pauses until a human answers; the text is the step output (or `default` when empty).
+- `approve` pauses until a human approves (`success`) or rejects (`failed`, error `rejected`).
+  The comment is the output: feedback on rejection, empty/optional comment on approval. With
+  `allow_failure` plus a loop `until: '{{ eq .steps.approve_plan.status "success" }}'` this gives
+  "replan until approved" and the feedback is `{{.steps.approve_plan.output}}` in the next pass.
+- While waiting the step has status `waiting` (the run stays `running`) and `run.json` holds its
+  `kind` (`input`/`approve`), `question` and `default`.
+- Answer in the TUI, with `dev-flow answer <run> <step> [text] [--reject]` (list with `dev-flow pending`)
+  or the MCP tool `answer_step`. No timeouts; cancelling the run ends the wait. `dir` and `agent` do not apply.
+
 ## Template variables
 Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/sprig/) functions.
 
@@ -69,7 +90,7 @@ Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/
 |----------|-------|
 | `{{.params.<name>}}` | Param value (after defaults). |
 | `{{.steps.<id>.output}}` | Combined stdout+stderr of an earlier step. |
-| `{{.steps.<id>.status}}` | `success`, `failed` (only with `allow_failure`), `skipped`, or `pending` (not run yet, loops only). |
+| `{{.steps.<id>.status}}` | `success`, `failed` (only with `allow_failure`), `skipped`, or `pending` (not run yet, loops only). `waiting` only shows in the stored run. |
 | `{{.steps.<loop-id>.iterations}}` | Number of passes the loop has made. |
 | `{{.run.id}}`, `{{.run.dir}}` | Id and absolute directory (`.dev-flow/runs/<id>`) of the current run. |
 | `{{.loop.index}}`, `{{.loop.max}}` | Current pass (1-based) and the limit; only inside a loop block. |
