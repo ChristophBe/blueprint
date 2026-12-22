@@ -23,6 +23,7 @@ func connect(t *testing.T) *sdk.ClientSession {
 	os.WriteFile(filepath.Join(wd, "ok.yaml"), []byte("name: ok\nparams: {x: {required: true}}\nsteps: [{id: s, run: 'echo {{.params.x}}'}]"), 0o644)
 	os.WriteFile(filepath.Join(wd, "loop.yaml"), []byte("name: loop\nsteps: [{id: l, loop: {max: 2, steps: [{id: s, run: 'echo in-loop'}]}}]"), 0o644)
 	os.WriteFile(filepath.Join(wd, "gate.yaml"), []byte("name: gate\nsteps:\n  - {id: ask, input: 'Name?'}\n  - {id: hi, run: 'echo hi {{.steps.ask.output}}'}"), 0o644)
+	os.WriteFile(filepath.Join(wd, "deferred.yaml"), []byte("name: deferred\nsteps: [{id: d, defer: {steps: [{id: c, run: 'echo cleanup-ran'}]}}, {id: s, run: 'echo work'}]"), 0o644)
 	os.WriteFile(filepath.Join(wd, "bad.yaml"), []byte("name: bad\nsteps: [{id: s, run: 'exit 1'}]"), 0o644)
 
 	ctx := context.Background()
@@ -79,6 +80,23 @@ func TestTools(t *testing.T) {
 		t.Errorf("get_result: %s", text(r))
 	}
 	if r := call(t, cs, "list_runs", map[string]any{}); r.IsError || !strings.Contains(text(r), run.ID) {
+		t.Errorf("list_runs: %s", text(r))
+	}
+}
+
+func TestDeferWorkflowOverMCP(t *testing.T) {
+	cs := connect(t)
+	r := call(t, cs, "run_workflow", map[string]any{"workflow": "deferred"})
+	if r.IsError || !strings.Contains(text(r), `"deferred"`) || !strings.Contains(text(r), "cleanup-ran") {
+		t.Fatalf("run_workflow: %s", text(r))
+	}
+	var run struct{ ID string }
+	b, _ := json.Marshal(r.StructuredContent)
+	json.Unmarshal(b, &run)
+	if r := call(t, cs, "get_result", map[string]any{"run_id": run.ID, "step": "c"}); r.IsError || !strings.Contains(text(r), "cleanup-ran") {
+		t.Errorf("get_result of a defer body step: %s", text(r))
+	}
+	if r := call(t, cs, "list_runs", map[string]any{}); r.IsError || !strings.Contains(text(r), `"deferred"`) {
 		t.Errorf("list_runs: %s", text(r))
 	}
 }

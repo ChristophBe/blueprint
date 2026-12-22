@@ -44,7 +44,7 @@ type Step struct {
 }
 
 // Defer holds steps that run when the enclosing scope (the workflow or one loop
-// iteration) ends, in LIFO order, whether or not the scope succeeded. A defer
+// iteration) ends, in reverse order, whether or not the scope succeeded. A defer
 // only registers once execution reaches it.
 type Defer struct {
 	Steps []Step `yaml:"steps" json:"steps"`

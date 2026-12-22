@@ -41,7 +41,8 @@ type StepResult struct {
 	Question string `json:"question,omitempty"`
 	Default  string `json:"default,omitempty"`
 	// Deferred holds the results of a defer step's body. The defer itself stays
-	// pending while registered, runs at scope exit and is skipped if never reached.
+	// pending while registered, runs at scope exit and is skipped if it never
+	// registered or never got to run (e.g. after a store error).
 	Deferred []StepResult `json:"deferred,omitempty"`
 }
 
