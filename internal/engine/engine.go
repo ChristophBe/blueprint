@@ -69,6 +69,23 @@ type runner struct {
 	Engine
 	run *store.Run
 	env []string
+	cur *scope // registered defers of the scope being executed
+	// outcome of the scope whose defers are running, for .run.status/.run.error
+	scopeStatus, scopeError string
+}
+
+// deferTimeout bounds deferred work, which runs detached from cancellation.
+const deferTimeout = 10 * time.Minute
+
+// scope collects the defers registered while a workflow or loop iteration runs.
+type scope struct {
+	defers []deferred
+	loop   *loopInfo
+}
+
+type deferred struct {
+	step workflow.Step
+	res  *store.StepResult
 }
 
 // Run executes wf with already-resolved params. The returned run is always
@@ -85,7 +102,10 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	if err := r.save(); err != nil {
 		return run, err
 	}
-	if err := r.steps(ctx, wf, wf.Steps, run.Steps, nil); err != nil {
+	r.cur = &scope{}
+	err := r.steps(ctx, wf, wf.Steps, run.Steps, nil)
+	err = r.unwind(ctx, wf, r.cur, wf.Steps, run.Steps, err)
+	if err != nil {
 		var fatal fatalError
 		if errors.As(err, &fatal) {
 			return run, fatal.err
@@ -145,6 +165,11 @@ func (r *runner) steps(ctx context.Context, wf workflow.Workflow, steps []workfl
 }
 
 func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step, res *store.StepResult, loop *loopInfo) error {
+	if s.Defer != nil { // register; runs when the scope ends
+		r.cur.defers = append(r.cur.defers, deferred{step: s, res: res})
+		res.Deferred = pending(s.Defer.Steps)
+		return r.update()
+	}
 	skipped, err := r.execute(ctx, wf, s, res, loop)
 	var fatal fatalError
 	if errors.As(err, &fatal) {
@@ -267,7 +292,12 @@ func (r *runner) loop(ctx context.Context, wf workflow.Workflow, s workflow.Step
 			return err
 		}
 		info := &loopInfo{Index: n, Max: l.Max}
-		if err := r.steps(ctx, wf, l.Steps, res.Iterations[n-1].Steps, info); err != nil {
+		outer := r.cur
+		r.cur = &scope{loop: info}
+		err := r.steps(ctx, wf, l.Steps, res.Iterations[n-1].Steps, info)
+		err = r.unwind(ctx, wf, r.cur, l.Steps, res.Iterations[n-1].Steps, err)
+		r.cur = outer
+		if err != nil {
 			return err
 		}
 		if l.Until == "" {
@@ -285,6 +315,61 @@ func (r *runner) loop(ctx context.Context, wf workflow.Workflow, s workflow.Step
 		return fmt.Errorf("max iterations reached (%d)", l.Max)
 	}
 	return nil
+}
+
+// unwind runs the defers registered in sc in LIFO order, detached from ctx's
+// cancellation, and marks defers that were never reached as skipped. A failing
+// defer does not stop the others; its error is joined with runErr unless the
+// defer allows failure. Store failures abort immediately.
+func (r *runner) unwind(ctx context.Context, wf workflow.Workflow, sc *scope, steps []workflow.Step, results []store.StepResult, runErr error) error {
+	var fatal fatalError
+	if errors.As(runErr, &fatal) {
+		return runErr
+	}
+	registered := map[*store.StepResult]bool{}
+	for _, d := range sc.defers {
+		registered[d.res] = true
+	}
+	for i, s := range steps {
+		if s.Defer != nil && !registered[&results[i]] {
+			results[i].Status = store.Skipped
+		}
+	}
+	if len(sc.defers) == 0 {
+		return runErr
+	}
+	r.scopeStatus, r.scopeError = store.Success, ""
+	if runErr != nil {
+		r.scopeStatus, r.scopeError = store.Failed, runErr.Error()
+	}
+	defer func() { r.scopeStatus, r.scopeError = "", "" }()
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deferTimeout)
+	defer cancel()
+	err := runErr
+	for i := len(sc.defers) - 1; i >= 0; i-- {
+		d := sc.defers[i]
+		d.res.Status = store.Running
+		if uerr := r.update(); uerr != nil {
+			return errors.Join(err, uerr)
+		}
+		derr := r.steps(dctx, wf, d.step.Defer.Steps, d.res.Deferred, sc.loop)
+		if errors.As(derr, &fatal) {
+			return errors.Join(err, derr)
+		}
+		switch {
+		case derr != nil && !d.step.AllowFailure:
+			d.res.Status, d.res.Error = store.Failed, derr.Error()
+			err = errors.Join(err, &stepError{ID: d.step.ID, Err: derr})
+		case derr != nil:
+			d.res.Status, d.res.Error = store.Failed, derr.Error()
+		default:
+			d.res.Status = store.Success
+		}
+		if uerr := r.update(); uerr != nil {
+			return errors.Join(err, uerr)
+		}
+	}
+	return err
 }
 
 func (r *runner) exec(ctx context.Context, wf workflow.Workflow, s workflow.Step, loop *loopInfo) (string, error) {
@@ -340,10 +425,14 @@ func (r *runner) render(text string, loop *loopInfo) (string, error) {
 	for id, s := range r.run.Latest() {
 		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations)}
 	}
+	runInfo := map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID), "status": store.Running, "error": ""}
+	if r.scopeStatus != "" {
+		runInfo["status"], runInfo["error"] = r.scopeStatus, r.scopeError
+	}
 	data := map[string]any{
 		"params": r.run.Params,
 		"steps":  steps,
-		"run":    map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID)},
+		"run":    runInfo,
 	}
 	if loop != nil {
 		data["loop"] = map[string]int{"index": loop.Index, "max": loop.Max}

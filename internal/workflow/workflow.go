@@ -40,6 +40,14 @@ type Step struct {
 	Input        string `yaml:"input" json:"input,omitempty"`     // question; the answer is the output
 	Approve      string `yaml:"approve" json:"approve,omitempty"` // question; reject = failed step
 	Default      string `yaml:"default" json:"default,omitempty"` // answer used when an input is left empty
+	Defer        *Defer `yaml:"defer" json:"defer,omitempty"`
+}
+
+// Defer holds steps that run when the enclosing scope (the workflow or one loop
+// iteration) ends, in LIFO order, whether or not the scope succeeded. A defer
+// only registers once execution reaches it.
+type Defer struct {
+	Steps []Step `yaml:"steps" json:"steps"`
 }
 
 // Loop repeats Steps up to Max times, stopping early when Until renders "true".
@@ -109,6 +117,7 @@ func (w Workflow) validate() error {
 type validator struct {
 	params   map[string]Param
 	declared map[string]bool
+	inDefer  bool
 }
 
 func (v *validator) steps(steps []Step, visible map[string]bool, inLoop bool) error {
@@ -130,13 +139,13 @@ func (v *validator) steps(steps []Step, visible map[string]bool, inLoop bool) er
 
 func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	kinds := 0
-	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Input != "", s.Approve != ""} {
+	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Defer != nil, s.Input != "", s.Approve != ""} {
 		if set {
 			kinds++
 		}
 	}
 	if kinds != 1 {
-		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, input or approve", s.ID)
+		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, defer, input or approve", s.ID)
 	}
 	if s.Default != "" && s.Input == "" {
 		return fmt.Errorf("step %q: default only applies to input steps", s.ID)
@@ -155,10 +164,33 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 			return err
 		}
 	}
+	if s.Defer != nil {
+		return v.deferStep(s, visible, inLoop)
+	}
 	if s.Loop == nil {
 		return nil
 	}
 	return v.loop(s, visible, inLoop)
+}
+
+func (v *validator) deferStep(s Step, visible map[string]bool, inLoop bool) error {
+	switch {
+	case v.inDefer:
+		return fmt.Errorf("step %q: defers cannot be nested", s.ID)
+	case s.Dir != "" || s.Agent != "":
+		return fmt.Errorf("step %q: dir and agent do not apply to defers (set them on the inner steps)", s.ID)
+	case s.When != "":
+		return fmt.Errorf("step %q: when does not apply to defers (set it on the inner steps)", s.ID)
+	case len(s.Defer.Steps) == 0:
+		return fmt.Errorf("step %q: defer needs at least one step", s.ID)
+	}
+	inner := map[string]bool{}
+	for id := range visible {
+		inner[id] = true
+	}
+	v.inDefer = true
+	defer func() { v.inDefer = false }()
+	return v.steps(s.Defer.Steps, inner, inLoop)
 }
 
 func (v *validator) loop(s Step, visible map[string]bool, inLoop bool) error {

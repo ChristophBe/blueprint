@@ -40,6 +40,9 @@ type StepResult struct {
 	Kind     string `json:"kind,omitempty"`
 	Question string `json:"question,omitempty"`
 	Default  string `json:"default,omitempty"`
+	// Deferred holds the results of a defer step's body. The defer itself stays
+	// pending while registered, runs at scope exit and is skipped if never reached.
+	Deferred []StepResult `json:"deferred,omitempty"`
 }
 
 // Answer is a human's response to a waiting input/approve step.
@@ -87,6 +90,7 @@ func collect(m map[string]StepResult, steps []StepResult) {
 		for _, it := range s.Iterations {
 			collect(m, it.Steps)
 		}
+		collect(m, s.Deferred)
 	}
 }
 
@@ -117,6 +121,7 @@ func (r Run) Rows() []Row {
 			if n := len(s.Iterations); n > 0 {
 				walk(s.Iterations[n-1].Steps, depth+1)
 			}
+			walk(s.Deferred, depth+1)
 		}
 	}
 	walk(r.Steps, 0)
@@ -142,6 +147,7 @@ func cloneSteps(steps []StepResult) []StepResult {
 			}
 			s.Iterations = its
 		}
+		s.Deferred = cloneSteps(s.Deferred)
 		out[i] = s
 	}
 	return out
