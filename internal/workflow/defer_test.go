@@ -29,6 +29,12 @@ func TestParseDeferErrors(t *testing.T) {
 		{"run.error in run", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: 'notify {{.run.error}}'}]}}]", "DEV_FLOW_RUN_ERROR"},
 		{"run.error in dir", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: x, dir: '{{.run.error}}'}]}}]", "DEV_FLOW_RUN_ERROR"},
 		{"bad timeout", "name: n\nsteps: [{id: d, defer: {timeout: soon, steps: [{id: c, run: y}]}}]", "timeout"},
+		{"negative timeout", "name: n\nsteps: [{id: d, defer: {timeout: -5m, steps: [{id: c, run: y}]}}]", "timeout"},
+		{"run.error with spaces", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: 'notify {{ .run.error }}'}]}}]", "DEV_FLOW_RUN_ERROR"},
+		{"run piped", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: 'notify {{.run | toJson}}'}]}}]", "DEV_FLOW_RUN_ERROR"},
+		{"run via index", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: 'notify {{index .run \"error\"}}'}]}}]", "DEV_FLOW_RUN_ERROR"},
+		{"run via with", "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: 'notify {{with .run}}{{.error}}{{end}}'}]}}]", "DEV_FLOW_RUN_ERROR"},
+		{"run.error in loop in defer", "name: n\nsteps: [{id: d, defer: {steps: [{id: l, loop: {max: 1, steps: [{id: c, run: 'x {{.run.error}}'}]}}]}}]", "DEV_FLOW_RUN_ERROR"},
 		{"zero timeout", "name: n\nsteps: [{id: d, defer: {timeout: 0s, steps: [{id: c, run: y}]}}]", "timeout"},
 		{"nested", "name: n\nsteps: [{id: d, defer: {steps: [{id: e, defer: {steps: [{id: c, run: y}]}}]}}]", "nested"},
 	}
@@ -47,6 +53,9 @@ func TestParseDeferOK(t *testing.T) {
 		"timeout":           "name: n\nsteps: [{id: d, defer: {timeout: 30m, steps: [{id: c, run: y}]}}]",
 		"run.error prompt":  "name: n\nsteps: [{id: d, defer: {steps: [{id: c, prompt: 'failed: {{.run.error}}'}]}}]",
 		"run.error in when": "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: y, when: '{{ne .run.error \"\"}}'}]}}]",
+		"safe run vars":     "name: n\nsteps: [{id: d, defer: {steps: [{id: c, run: 'echo {{.run.id}} {{.run.dir}} {{.run.status}}'}]}}]",
+		"step named run":    "name: n\nsteps: [{id: run, run: x}, {id: d, defer: {steps: [{id: c, run: 'echo {{.steps.run.output}}'}]}}]",
+		"run.error outside": "name: n\nsteps: [{id: a, run: 'echo {{.run.error}}'}]",
 		"loop in defer":     "name: n\nsteps: [{id: d, defer: {steps: [{id: l, loop: {max: 2, steps: [{id: c, run: y}]}}]}}]",
 	} {
 		if _, err := Parse([]byte(y)); err != nil {

@@ -161,15 +161,26 @@ steps:
 	}
 }
 
-// scriptExec decides every result with fn(call, 1-based call number).
+// scriptExec is the recording executor: it keeps every call (and its env in
+// envs) and decides the result with fn(call, 1-based call number), or with
+// ctxFn when the test needs the context (deadlines, cancellation).
 type scriptExec struct {
 	calls []call
+	envs  [][]string
 	fn    func(c call, n int) (string, error)
+	ctxFn func(ctx context.Context, c call) (string, error)
 }
 
-func (s *scriptExec) Exec(_ context.Context, command, stdin string, _ []string) (string, error) {
+func (s *scriptExec) Exec(ctx context.Context, command, stdin string, env []string) (string, error) {
 	c := call{command, stdin}
 	s.calls = append(s.calls, c)
+	s.envs = append(s.envs, env)
+	if s.ctxFn != nil {
+		return s.ctxFn(ctx, c)
+	}
+	if s.fn == nil {
+		return "", nil
+	}
 	return s.fn(c, len(s.calls))
 }
 
