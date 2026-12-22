@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 	"unicode/utf8"
@@ -19,6 +21,16 @@ import (
 type Executor interface {
 	Exec(ctx context.Context, command, stdin string, env []string) (string, error)
 }
+
+// StreamExecutor is an Executor that can also report output while the command
+// runs. The engine uses it when available to show live progress.
+type StreamExecutor interface {
+	Executor
+	ExecStream(ctx context.Context, command, stdin string, env []string, w io.Writer) (string, error)
+}
+
+// streamInterval throttles the snapshots sent for streamed output.
+const streamInterval = 100 * time.Millisecond
 
 // Saver persists run state and tells where a run keeps its files.
 type Saver interface {
@@ -80,6 +92,8 @@ type loopInfo struct{ Index, Max int }
 // runner holds the state of one run.
 type runner struct {
 	Engine
+	// mu guards run against the goroutine that copies streamed command output.
+	mu  sync.Mutex
 	run *store.Run
 	env []string
 }
@@ -158,7 +172,9 @@ func pending(steps []workflow.Step) []store.StepResult {
 
 // save stores a snapshot of the run and notifies OnUpdate.
 func (r *runner) save() error {
+	r.mu.Lock()
 	snap := r.run.Clone()
+	r.mu.Unlock()
 	if err := r.Store.Save(snap); err != nil {
 		return err
 	}
@@ -258,14 +274,17 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 	if s.Input != "" || s.Approve != "" {
 		return false, r.gate(ctx, s, res, sc)
 	}
-	res.Status = store.Running
+	res.Status, res.Started = store.Running, time.Now().UTC()
 	if err := r.update(); err != nil {
 		return false, err
 	}
 	if s.Loop != nil {
 		return false, r.loop(ctx, wf, s, res, sc)
 	}
-	res.Output, err = r.exec(ctx, wf, s, sc)
+	out, err := r.exec(ctx, wf, s, sc, res)
+	r.mu.Lock()
+	res.Output = out
+	r.mu.Unlock()
 	return false, err
 }
 
@@ -483,7 +502,7 @@ func (r *runner) deferBody(ctx context.Context, wf workflow.Workflow, d deferred
 	return err
 }
 
-func (r *runner) exec(ctx context.Context, wf workflow.Workflow, s workflow.Step, sc *scope) (string, error) {
+func (r *runner) exec(ctx context.Context, wf workflow.Workflow, s workflow.Step, sc *scope, res *store.StepResult) (string, error) {
 	command, stdin := s.Run, ""
 	if s.Prompt != "" {
 		command, stdin = wf.Agent, s.Prompt
@@ -513,7 +532,35 @@ func (r *runner) exec(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	if o := sc.outcome; o != nil { // the outcome as env vars, which are safe to use in a shell
 		env = append(env[:len(env):len(env)], "DEV_FLOW_RUN_STATUS="+o.status, "DEV_FLOW_RUN_ERROR="+o.err)
 	}
+	if se, ok := r.Exec.(StreamExecutor); ok {
+		return se.ExecStream(ctx, command, stdin, env, &liveOutput{r: r, res: res})
+	}
 	return r.Exec.Exec(ctx, command, stdin, env)
+}
+
+// liveOutput publishes the output of a running step as it arrives: it appends
+// to the step's result and sends a throttled snapshot to OnUpdate. Nothing is
+// stored; the final output is set when the step ends.
+type liveOutput struct {
+	r    *runner
+	res  *store.StepResult
+	last time.Time
+}
+
+func (l *liveOutput) Write(p []byte) (int, error) {
+	l.r.mu.Lock()
+	l.res.Output += string(p)
+	var snap store.Run
+	emit := l.r.OnUpdate != nil && time.Since(l.last) >= streamInterval
+	if emit {
+		l.last = time.Now()
+		snap = l.r.run.Clone()
+	}
+	l.r.mu.Unlock()
+	if emit {
+		l.r.OnUpdate(snap)
+	}
+	return len(p), nil
 }
 
 // shellQuote quotes s as one word for sh.

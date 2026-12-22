@@ -136,9 +136,25 @@ func (d *driver) send(msg tea.Msg) tea.Cmd {
 	var cmd tea.Cmd
 	d.m, cmd = d.m.Update(msg)
 	if cmd != nil {
-		go func() { d.msgs <- cmd() }()
+		d.run(cmd)
 	}
 	return cmd
+}
+
+// run executes cmd in the background and queues its message; batches fan out.
+func (d *driver) run(cmd tea.Cmd) {
+	go func() {
+		msg := cmd()
+		if b, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range b {
+				if c != nil {
+					d.run(c)
+				}
+			}
+			return
+		}
+		d.msgs <- msg
+	}()
 }
 
 func (d *driver) keys(ks ...tea.KeyMsg) {

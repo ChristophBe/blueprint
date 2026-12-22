@@ -36,6 +36,8 @@ type StepResult struct {
 	Error      string      `json:"error,omitempty"`
 	Max        int         `json:"max,omitempty"`
 	Iterations []Iteration `json:"iterations,omitempty"`
+	// Started is when the step began running (zero for steps that never ran).
+	Started time.Time `json:"started,omitzero"`
 	// set on input/approve steps: what is asked, and of which kind ("input" or "approve")
 	Kind     string `json:"kind,omitempty"`
 	Question string `json:"question,omitempty"`
