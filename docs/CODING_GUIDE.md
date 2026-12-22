@@ -1,0 +1,25 @@
+# Coding Guide
+
+Follows [golang-standards/project-layout](https://github.com/golang-standards/project-layout). KISS first.
+
+## Layout
+- `cmd/<app>/` – thin `main`: parse flags, wire, run. No logic.
+- `internal/` – all application code (private by default). No `pkg/` unless external code needs it.
+- `test/` – end-to-end tests. Unit tests sit next to the code (`*_test.go`).
+- `docs/` – documentation. Add a new top-level folder only when a file needs it.
+
+## Rules
+- `gofmt` and `go vet` must be clean (`make vet`).
+- Keep models/logic free of I/O; pass `io.Writer`/args in so they are testable.
+- Return errors, don't panic. Wrap with `%w`; expose sentinel errors only if callers check them.
+- Prefer the stdlib; add a dependency only when it clearly pays off.
+- Small functions, small interfaces, no speculative abstractions.
+
+## Tests
+- Table-driven; cover the happy path and each error path.
+- Unit tests for logic, e2e for the full flow and the built binary.
+
+## Before changing code
+1. Is the change needed at all?
+2. Can the existing code do it after a small refactor?
+3. Only then add new code, and the simplest that works.
