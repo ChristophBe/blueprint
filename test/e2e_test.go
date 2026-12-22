@@ -175,6 +175,20 @@ func TestCLI(t *testing.T) {
 		t.Errorf("boom = %q", got)
 	}
 
+	// without --json progress goes to stderr; stdout stays the summary
+	_, out, errOut = exec1(t, bin, dir, "run", "failing")
+	for _, want := range []string{"▶ boom", "boom │ ", "bad news", "✗ boom"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errOut)
+		}
+	}
+	if strings.Contains(out, "▶") {
+		t.Errorf("progress leaked to stdout:\n%s", out)
+	}
+	if _, _, jsonErr := exec1(t, bin, dir, "run", "failing", "--json"); strings.Contains(jsonErr, "▶") {
+		t.Errorf("--json streamed progress:\n%s", jsonErr)
+	}
+
 	// usage errors
 	if code, _, _ := exec1(t, bin, dir, "run", "nope"); code != 2 {
 		t.Errorf("unknown workflow code = %d", code)

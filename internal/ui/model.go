@@ -27,7 +27,18 @@ type (
 		run store.Run
 	}
 	doneMsg struct{ key int }
+	// tickMsg advances the spinner and the elapsed times while a run is live.
+	tickMsg time.Time
 )
+
+const (
+	tickInterval = 100 * time.Millisecond
+	baseTitle    = "dev-flow"
+)
+
+func tick() tea.Cmd {
+	return tea.Tick(tickInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
 
 // runView is one entry of the sidebar: a live run of this session or a stored one.
 type runView struct {
@@ -40,6 +51,18 @@ type runView struct {
 	cancelled bool
 	answer    string // text typed for the waiting step
 	sent      bool   // the current question is answered, the engine has not moved on yet
+	follow    bool   // the cursor tracks the step that is running
+}
+
+// activeRow is the index of the row of the step the run is working on: the
+// deepest running (or waiting) one. It is -1 if there is none.
+func activeRow(rows []store.Row) int {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if st := rows[i].Step.Status; st == store.Running || st == store.Waiting {
+			return i
+		}
+	}
+	return -1
 }
 
 // waiting returns the step of a live run that asks for an answer.
@@ -60,6 +83,44 @@ type Model struct {
 	nextKey   int
 	width     int
 	height    int
+	frame     int    // spinner frame
+	ticking   bool   // a tick is scheduled
+	title     string // the window title last set
+}
+
+// anyLive reports whether a run of this session is still going.
+func (m Model) anyLive() bool {
+	for _, rv := range m.runs {
+		if rv.live {
+			return true
+		}
+	}
+	return false
+}
+
+// windowTitle describes the selected run for the terminal's title bar.
+func (m Model) windowTitle() string {
+	rv := m.selected()
+	if rv == nil || rv.events == nil { // nothing selected, or a stored run
+		return baseTitle
+	}
+	r := rv.run
+	head := baseTitle + " · " + r.Workflow
+	switch {
+	case rv.live:
+		if step, ok := rv.waiting(); ok {
+			return "? " + head + " · waiting for answer (" + step.ID + ")"
+		}
+		if i := activeRow(r.Rows()); i >= 0 {
+			return "● " + head + " · " + r.Rows()[i].Step.ID
+		}
+		return "● " + head
+	case r.Status == store.Success:
+		return "✓ " + head
+	case r.Status == store.Failed:
+		return "✗ " + head
+	}
+	return baseTitle
 }
 
 // New loads the workflows and the stored runs and returns the initial model.
@@ -72,7 +133,7 @@ func New(b Backend) (Model, error) {
 	if err != nil {
 		return Model{}, err
 	}
-	m := Model{backend: b, workflows: ws, width: 100, height: 30}
+	m := Model{backend: b, workflows: ws, width: 100, height: 30, title: baseTitle}
 	for _, r := range past {
 		m.runs = append(m.runs, &runView{key: m.nextKey, run: r})
 		m.nextKey++
@@ -81,18 +142,42 @@ func New(b Backend) (Model, error) {
 }
 
 // Init implements tea.Model.
-func (m Model) Init() tea.Cmd { return nil }
+func (m Model) Init() tea.Cmd { return tea.SetWindowTitle(baseTitle) }
 
-// Update implements tea.Model.
+// Update implements tea.Model. After every message the window title follows
+// the selected run; it is only sent when it changes.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	nm, ok := next.(Model)
+	if !ok {
+		return next, cmd
+	}
+	if t := nm.windowTitle(); t != nm.title {
+		nm.title = t
+		cmd = tea.Batch(cmd, tea.SetWindowTitle(t))
+	}
+	return nm, cmd
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+	case tickMsg:
+		if !m.anyLive() {
+			m.ticking = false
+			return m, nil
+		}
+		m.frame++
+		return m, tick()
 	case runMsg:
 		if rv := m.find(msg.key); rv != nil {
 			rv.run = msg.run
 			if _, ok := rv.run.Waiting(); !ok {
 				rv.sent = false
+			}
+			if i := activeRow(rv.run.Rows()); rv.follow && i >= 0 {
+				rv.cursor = i
 			}
 			return m, waitRun(rv.key, rv.events)
 		}
@@ -134,7 +219,8 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		for _, rv := range m.runs {
 			rv.stop()
 		}
-		return m, tea.Quit
+		// leaving the alt screen does not reset the title
+		return m, tea.Sequence(tea.SetWindowTitle(baseTitle), tea.Quit)
 	case "ctrl+x":
 		if rv := m.selected(); rv != nil {
 			rv.stop()
@@ -219,7 +305,10 @@ func (m Model) answerKey(rv *runView, step store.StepResult, k tea.KeyMsg) (tea.
 
 func (m Model) moveCursor(d int) {
 	if rv := m.selected(); rv != nil {
-		rv.cursor = max(min(rv.cursor+d, len(rv.run.Rows())-1), 0)
+		rows := rv.run.Rows()
+		rv.cursor = max(min(rv.cursor+d, len(rows)-1), 0)
+		// Follow the running step again once the cursor is back on it.
+		rv.follow = rv.live && rv.cursor == activeRow(rows)
 	}
 }
 
@@ -240,12 +329,16 @@ func (m Model) start(req startReq) (tea.Model, tea.Cmd) {
 		}
 	}()
 	rv := &runView{
-		key: m.nextKey, events: ch, cancel: cancel, live: true,
+		key: m.nextKey, events: ch, cancel: cancel, live: true, follow: true,
 		run: store.Run{Workflow: req.workflow, Params: req.params, Status: store.Pending, Started: time.Now()},
 	}
 	m.nextKey++
 	m.runs = append([]*runView{rv}, m.runs...)
 	m.sel = 0
+	if !m.ticking {
+		m.ticking = true
+		return m, tea.Batch(waitRun(rv.key, ch), tick())
+	}
 	return m, waitRun(rv.key, ch)
 }
 

@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -41,5 +42,39 @@ func TestExecCancel(t *testing.T) {
 	}
 	if time.Since(start) > 3*time.Second {
 		t.Error("cancel did not stop the command")
+	}
+}
+
+type chunkLog struct {
+	mu     sync.Mutex
+	chunks []string
+	times  []time.Time
+}
+
+func (c *chunkLog) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.chunks = append(c.chunks, string(p))
+	c.times = append(c.times, time.Now())
+	return len(p), nil
+}
+
+func TestExecStreamDeliversWhileRunning(t *testing.T) {
+	var log chunkLog
+	start := time.Now()
+	out, err := Shell{Dir: t.TempDir()}.ExecStream(context.Background(), "echo a; echo b >&2; sleep 0.3; echo c", "", nil, &log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "a\n") || !strings.Contains(out, "b\n") || !strings.HasSuffix(out, "c\n") {
+		t.Errorf("output = %q", out)
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if strings.Join(log.chunks, "") != out {
+		t.Errorf("streamed %q, returned %q", log.chunks, out)
+	}
+	if len(log.times) < 2 || log.times[0].Sub(start) > 250*time.Millisecond {
+		t.Errorf("first chunk was not delivered before the command ended: %v", log.times)
 	}
 }

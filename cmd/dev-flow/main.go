@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -221,7 +222,13 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 	}
 	name := pos[0]
 
-	r, err := a.Run(ctx, name, params, announceWaiting(stderr))
+	announce := announceWaiting(stderr)
+	onUpdate := announce
+	if !*asJSON {
+		progress := progressPrinter(stderr)
+		onUpdate = func(r store.Run) { progress(r); announce(r) }
+	}
+	r, err := a.Run(ctx, name, params, onUpdate)
 	if r.ID == "" { // never started: unknown workflow, bad params, load error
 		fmt.Fprintln(stderr, "error:", err)
 		return 2
@@ -283,6 +290,51 @@ func cmdResult(a app.App, args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprint(stdout, out)
 	return 0
+}
+
+// progressPrinter reports step starts, live output and step ends on w. It
+// works on the run snapshots, so it needs no other hook in the engine.
+func progressPrinter(w io.Writer) func(store.Run) {
+	type seen struct {
+		id      string
+		started bool
+		printed int // bytes of output already shown
+		done    bool
+	}
+	state := map[int]*seen{}
+	return func(r store.Run) {
+		for i, row := range r.Rows() {
+			s, st := row.Step, state[i]
+			if st == nil || st.id != s.ID {
+				st = &seen{id: s.ID}
+				state[i] = st
+			}
+			if s.Status == store.Pending || s.Status == store.Waiting {
+				continue
+			}
+			if !st.started {
+				st.started = true
+				fmt.Fprintf(w, "▶ %s\n", s.ID)
+			}
+			if out := s.Output; len(out) > st.printed {
+				for _, l := range strings.SplitAfter(out[st.printed:], "\n") {
+					if l != "" {
+						fmt.Fprintf(w, "  %s │ %s", s.ID, strings.TrimSuffix(l, "\n")+"\n")
+					}
+				}
+				st.printed = len(out)
+			}
+			if !st.done && s.Status != store.Running {
+				st.done = true
+				icon := map[string]string{store.Success: "✓", store.Failed: "✗", store.Skipped: "–"}[s.Status]
+				dur := ""
+				if !s.Started.IsZero() {
+					dur = fmt.Sprintf(" (%s)", time.Since(s.Started).Round(100*time.Millisecond))
+				}
+				fmt.Fprintf(w, "%s %s%s\n", icon, s.ID, dur)
+			}
+		}
+	}
 }
 
 // announceWaiting tells the user on stderr when a step starts waiting for an answer.

@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -52,12 +53,15 @@ func (m Model) sidebar(w, h int) []string {
 	start := max(m.sel-visible+1, 0)
 	for i := start; i < len(m.runs) && len(lines) < h; i++ {
 		r := m.runs[i].run
-		icon := statusIcon(r.Status)
+		icon := statusIcon(r.Status, m.frame)
 		if _, ok := m.runs[i].waiting(); ok {
-			icon = statusIcon(store.Waiting)
+			icon = statusIcon(store.Waiting, m.frame)
 		}
 		label := icon + " " + r.Workflow
-		if !r.Started.IsZero() {
+		switch {
+		case m.runs[i].live && !r.Started.IsZero():
+			label += dimStyle.Render("  " + elapsed(r.Started))
+		case !r.Started.IsZero():
 			label += dimStyle.Render("  " + r.Started.Local().Format("15:04"))
 		}
 		lines = append(lines, cursorLine(i == m.sel, label))
@@ -74,17 +78,24 @@ func (m Model) mainPane(w, h int) []string {
 		return []string{titleStyle.Render("dev-flow"), "", dimStyle.Render("No runs yet. Type / to start a workflow.")}
 	}
 	r := rv.run
-	lines := []string{titleStyle.Render(r.Workflow) + "  " + statusText(r.Status) + dimStyle.Render("  "+r.ID), ""}
-
 	rows := r.Rows()
+	head := titleStyle.Render(r.Workflow) + "  " + statusText(r.Status)
+	if rv.live && !r.Started.IsZero() {
+		head += dimStyle.Render(" · " + elapsed(r.Started))
+	}
+	lines := []string{head + dimStyle.Render("  "+r.ID), m.nowLine(rv, rows)}
+
 	cursor := max(min(rv.cursor, len(rows)-1), 0)
 	rowsMax := max(h-len(lines)-6, 1)
 	start := max(cursor-rowsMax+1, 0)
 	for i := start; i < len(rows) && i < start+rowsMax; i++ {
 		s := rows[i].Step
-		line := strings.Repeat("  ", rows[i].Depth) + statusIcon(s.Status) + " " + s.ID
+		line := strings.Repeat("  ", rows[i].Depth) + statusIcon(s.Status, m.frame) + " " + s.ID
 		if s.Max > 0 {
 			line += dimStyle.Render(fmt.Sprintf("  ↻ %d/%d", len(s.Iterations), s.Max))
+		}
+		if s.Status == store.Running && !s.Started.IsZero() {
+			line += dimStyle.Render("  " + elapsed(s.Started))
 		}
 		lines = append(lines, cursorLine(i == cursor, line))
 	}
@@ -206,14 +217,48 @@ func cursorLine(selected bool, text string) string {
 	return "  " + text
 }
 
-func statusIcon(s string) string {
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+// nowLine says what a live run is working on, with the progress so far.
+func (m Model) nowLine(rv *runView, rows []store.Row) string {
+	if !rv.live {
+		return ""
+	}
+	done := 0
+	for _, r := range rows {
+		switch r.Step.Status {
+		case store.Success, store.Failed, store.Skipped:
+			done++
+		}
+	}
+	line := fmt.Sprintf("%d/%d steps", done, len(rows))
+	if i := activeRow(rows); i >= 0 {
+		verb := "now: "
+		if rows[i].Step.Status == store.Waiting {
+			verb = "waiting: "
+		}
+		line = verb + rows[i].Step.ID + " · " + line
+	}
+	return dimStyle.Render(line)
+}
+
+// elapsed formats the time since t, e.g. "7s" or "2m05s".
+func elapsed(t time.Time) string {
+	d := max(time.Since(t), 0).Truncate(time.Second)
+	if d < time.Minute {
+		return d.String()
+	}
+	return fmt.Sprintf("%dm%02ds", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+func statusIcon(s string, frame int) string {
 	switch s {
 	case store.Success:
 		return okStyle.Render("✓")
 	case store.Failed:
 		return errStyle.Render("✗")
 	case store.Running:
-		return "●"
+		return selStyle.Render(spinnerFrames[frame%len(spinnerFrames)])
 	case store.Waiting:
 		return selStyle.Render("?")
 	case store.Skipped:
