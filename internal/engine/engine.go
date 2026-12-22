@@ -301,7 +301,8 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 	if s.Input != "" || s.Approve != "" {
 		return false, r.gate(ctx, s, res, sc)
 	}
-	r.mutate(func() { res.Status, res.Started = store.Running, time.Now().UTC() })
+	// a fresh start: a result that is run again must not keep the old Ended
+	r.mutate(func() { res.Status, res.Started, res.Ended = store.Running, time.Now().UTC(), time.Time{} })
 	if err := r.update(); err != nil {
 		return false, err
 	}
@@ -333,7 +334,7 @@ func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResul
 	// Started is when the question is asked, so the duration is the wait.
 	r.mutate(func() {
 		res.Kind, res.Question, res.Default, res.Status = kind, question, s.Default, store.Waiting
-		res.Started = time.Now().UTC()
+		res.Started, res.Ended = time.Now().UTC(), time.Time{}
 	})
 	if err := r.update(); err != nil {
 		return err
@@ -457,7 +458,7 @@ func (r *runner) runDefers(ctx context.Context, wf workflow.Workflow, sc *scope,
 	err := runErr
 	for i := len(sc.defers) - 1; i >= 0; i-- {
 		d := sc.defers[i]
-		r.mutate(func() { d.res.Status, d.res.Started = store.Running, time.Now().UTC() })
+		r.mutate(func() { d.res.Status, d.res.Started, d.res.Ended = store.Running, time.Now().UTC(), time.Time{} })
 		if uerr := r.update(); uerr != nil {
 			r.mutate(func() { abandon(d, uerr) })
 			return errors.Join(err, uerr)
@@ -622,12 +623,19 @@ func (l *liveOutput) flush() {
 	r.notify.Lock() // before mu, see runner.notify
 	defer r.notify.Unlock()
 	r.mu.Lock()
+	// Whatever the reason for this flush (the timer, or a write that is past
+	// the interval), a pending timer is obsolete: stop it and forget it, also
+	// on the early return, so a later write can schedule a new one.
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
 	if l.closed || !l.dirty {
 		r.mu.Unlock()
 		return
 	}
 	l.res.Output = string(validUTF8Prefix(l.buf))
-	l.dirty, l.timer, l.last = false, nil, time.Now()
+	l.dirty, l.last = false, time.Now()
 	snap := r.run.Clone()
 	r.mu.Unlock()
 	r.OnUpdate(snap)

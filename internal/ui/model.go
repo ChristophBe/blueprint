@@ -55,7 +55,7 @@ type runView struct {
 	live      bool
 	cancelled bool
 	answer    string // text typed for the waiting step
-	sent      bool   // the current question is answered, the engine has not moved on yet
+	answered  string // identity (gateID) of the last question answered here
 	follow    bool   // the cursor tracks the step that is running
 }
 
@@ -68,6 +68,29 @@ func activeRow(rows []store.Row) int {
 		}
 	}
 	return -1
+}
+
+// gateID identifies the question a run currently waits on: step path (which
+// includes loop iterations) plus question text. Whether the current question
+// is already answered is derived from it, so it does not depend on seeing the
+// snapshots in between (they may be dropped when the UI is behind).
+func (rv *runView) gateID() (string, bool) {
+	if !rv.live {
+		return "", false
+	}
+	for _, row := range rv.run.Rows() {
+		if row.Step.Status == store.Waiting {
+			return row.Path + "\x00" + row.Step.Question, true
+		}
+	}
+	return "", false
+}
+
+// sent reports whether the question the run waits on is already answered and
+// the engine has not moved on yet.
+func (rv *runView) sent() bool {
+	id, ok := rv.gateID()
+	return ok && id == rv.answered
 }
 
 // waiting returns the step of a live run that asks for an answer.
@@ -217,9 +240,6 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case runMsg:
 		if rv := m.find(msg.key); rv != nil {
 			rv.run = msg.run
-			if _, ok := rv.run.Waiting(); !ok {
-				rv.sent = false
-			}
 			if i := activeRow(rv.run.Rows()); rv.follow && i >= 0 {
 				rv.cursor = i
 			}
@@ -327,7 +347,7 @@ func (m Model) answerKey(rv *runView, step store.StepResult, k tea.KeyMsg) (tea.
 	case tea.KeySpace:
 		rv.answer += " "
 	case tea.KeyEnter:
-		if rv.sent {
+		if rv.sent() {
 			return m, nil
 		}
 		ans := store.Answer{Text: rv.answer, Approved: true}
@@ -343,7 +363,8 @@ func (m Model) answerKey(rv *runView, step store.StepResult, k tea.KeyMsg) (tea.
 			m.in.err = err.Error()
 			return m, nil
 		}
-		rv.answer, rv.sent = "", true
+		rv.answer = ""
+		rv.answered, _ = rv.gateID()
 	}
 	return m, nil
 }
@@ -363,24 +384,7 @@ func (m Model) start(req startReq) (tea.Model, tea.Cmd) {
 	ch := make(chan store.Run, 64)
 	go func() {
 		defer close(ch)
-		// send never blocks the engine (and with it the command's output pipe):
-		// snapshots are complete states, so when the UI is behind, the oldest
-		// queued one is dropped to make room for the newest.
-		send := func(r store.Run) {
-			for {
-				select {
-				case ch <- r:
-					return
-				case <-ctx.Done():
-					return
-				default:
-					select {
-					case <-ch:
-					default:
-					}
-				}
-			}
-		}
+		send := dropOldestSender(ctx, ch)
 		if run, err := m.backend.Run(ctx, req.workflow, req.params, send); run.ID == "" && err != nil {
 			send(store.Run{Workflow: req.workflow, Status: store.Failed, Error: err.Error()})
 		}
@@ -397,6 +401,28 @@ func (m Model) start(req startReq) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(waitRun(rv.key, ch), tick())
 	}
 	return m, waitRun(rv.key, ch)
+}
+
+// dropOldestSender returns a send function that never blocks the engine (and
+// with it the command's output pipe): snapshots are complete states, so when
+// the UI is behind, the oldest queued one is dropped to make room for the
+// newest. It gives up when ctx is cancelled.
+func dropOldestSender(ctx context.Context, ch chan store.Run) func(store.Run) {
+	return func(r store.Run) {
+		for {
+			select {
+			case ch <- r:
+				return
+			case <-ctx.Done():
+				return
+			default:
+				select {
+				case <-ch:
+				default:
+				}
+			}
+		}
+	}
 }
 
 func waitRun(key int, ch <-chan store.Run) tea.Cmd {

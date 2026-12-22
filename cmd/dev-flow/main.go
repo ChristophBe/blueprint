@@ -11,9 +11,12 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/term"
 
 	"github.com/ChristophBe/dev-flow/internal/app"
 	"github.com/ChristophBe/dev-flow/internal/engine"
@@ -136,14 +139,32 @@ func report(stderr io.Writer, err error) int {
 }
 
 func runTUI(a app.App, stdout io.Writer) error {
+	return runTUIWith(a, stdout, isTerminal(stdout), func(m tea.Model) error {
+		_, err := tea.NewProgram(m, tea.WithOutput(stdout), tea.WithAltScreen()).Run()
+		return err
+	})
+}
+
+// isTerminal reports whether w is a terminal.
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(f.Fd())
+}
+
+// runTUIWith runs the TUI through program. On a terminal the window title is
+// saved before and restored after, on every way out (quit, error, panic);
+// otherwise no escape sequences are written. A terminal without a title stack
+// (macOS Terminal.app) ignores both and keeps the last title we set.
+func runTUIWith(a app.App, stdout io.Writer, titles bool, program func(tea.Model) error) error {
 	m, err := ui.New(a)
 	if err != nil {
 		return err
 	}
-	ui.PushTitle(stdout)
-	defer ui.RestoreTitle(stdout) // on every way out: quit, error return, panic
-	_, err = tea.NewProgram(m, tea.WithOutput(stdout), tea.WithAltScreen()).Run()
-	return err
+	if titles {
+		ui.PushTitle(stdout)
+		defer ui.RestoreTitle(stdout)
+	}
+	return program(m)
 }
 
 // parseFlags parses args into fs, returning (exitCode, done).
@@ -228,7 +249,9 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 	}
 	name := pos[0]
 
-	r, err := a.Run(ctx, name, params, runUpdates(stderr, *asJSON || *quiet))
+	push, wait := asyncUpdates(runUpdates(stderr, *asJSON || *quiet))
+	r, err := a.Run(ctx, name, params, push)
+	wait()          // all progress is printed before the result
 	if r.ID == "" { // never started: unknown workflow, bad params, load error
 		fmt.Fprintln(stderr, "error:", err)
 		return 2
@@ -325,8 +348,11 @@ func progressPrinter(w io.Writer) func(store.Run) {
 			// (skipped, or failed before it began): only its end line is shown.
 			if !st.started {
 				st.started = true
-				if s.Status == store.Running || !s.Started.IsZero() {
-					fmt.Fprintf(w, "▶ %s\n", s.ID)
+				// Gates are not "run": Started is when the question was asked, so
+				// they get no start marker (the question is announced separately)
+				// and no duration, only their end line.
+				if s.Kind == "" && (s.Status == store.Running || !s.Started.IsZero()) {
+					fmt.Fprintf(w, "▶ %s\n", clean(s.ID))
 				}
 			}
 			out := s.Output
@@ -346,16 +372,28 @@ func progressPrinter(w io.Writer) func(store.Run) {
 			}
 			if end > st.printed {
 				for _, l := range strings.Split(strings.TrimSuffix(out[st.printed:end], "\n"), "\n") {
-					fmt.Fprintf(w, "  %s │ %s\n", s.ID, l)
+					fmt.Fprintf(w, "  %s │ %s\n", clean(s.ID), clean(l))
 				}
 				st.printed = end
 			}
 			if finished {
 				st.done = true
-				fmt.Fprintf(w, "%s %s%s\n", stepIcon(s.Status), s.ID, stepDuration(s))
+				fmt.Fprintf(w, "%s %s%s\n", stepIcon(s.Status), clean(s.ID), stepDuration(s))
 			}
 		}
 	}
+}
+
+// clean drops control characters (ESC, BEL, CR, C1 ...) except newline and
+// tab, so that the output of a step cannot move the cursor, change the window
+// title or otherwise drive the user's terminal.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\t' && r != '\n' && (unicode.IsControl(r) || r == '\u2028' || r == '\u2029') {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // stepIcon marks how a finished step ended; unknown statuses get a neutral mark.
@@ -374,6 +412,9 @@ func stepIcon(status string) string {
 // stepDuration is the step's run time as " (1.2s)", or "" when unknown (it
 // never ran, or the run was stored before Started/Ended were recorded).
 func stepDuration(s store.StepResult) string {
+	if s.Kind != "" { // a gate's Started/Ended bound the wait for the answer, not a run
+		return ""
+	}
 	if s.Started.IsZero() || s.Ended.IsZero() || s.Ended.Before(s.Started) {
 		return ""
 	}
@@ -396,6 +437,58 @@ func runUpdates(stderr io.Writer, quiet bool) func(store.Run) {
 	}
 }
 
+// asyncUpdates moves handle off the caller's goroutine. The engine requires
+// OnUpdate not to block (a slow consumer would stall the running command's
+// output pipe), but writing to stderr can block, e.g. on a full pipe. push
+// only queues; the queue is unbounded, so nothing is dropped (a dropped
+// "waiting" snapshot would mean an unannounced question). wait returns once
+// everything pushed so far was handled; call it after the run ended.
+func asyncUpdates(handle func(store.Run)) (push func(store.Run), wait func()) {
+	var (
+		mu     sync.Mutex
+		queue  []store.Run
+		closed bool
+	)
+	sig := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			<-sig
+			mu.Lock()
+			batch, final := queue, closed
+			queue = nil
+			mu.Unlock()
+			for _, r := range batch {
+				handle(r)
+			}
+			if final {
+				return
+			}
+		}
+	}()
+	notify := func() {
+		select {
+		case sig <- struct{}{}:
+		default:
+		}
+	}
+	push = func(r store.Run) {
+		mu.Lock()
+		queue = append(queue, r)
+		mu.Unlock()
+		notify()
+	}
+	wait = func() {
+		mu.Lock()
+		closed = true
+		mu.Unlock()
+		notify()
+		<-done
+	}
+	return push, wait
+}
+
 // announceWaiting tells the user on stderr when a step starts waiting for an answer.
 func announceWaiting(stderr io.Writer) func(store.Run) {
 	waiting := false
@@ -406,7 +499,7 @@ func announceWaiting(stderr io.Writer) func(store.Run) {
 			if w.Kind == "approve" {
 				hint = fmt.Sprintf("dev-flow answer %s %s [comment]   (add --reject to reject)", r.ID, w.ID)
 			}
-			fmt.Fprintf(stderr, "waiting for %s in step %q:\n%s\nanswer with: %s\n", w.Kind, w.ID, w.Question, hint)
+			fmt.Fprintf(stderr, "waiting for %s in step %q:\n%s\nanswer with: %s\n", w.Kind, clean(w.ID), clean(w.Question), hint)
 		}
 		waiting = ok
 	}

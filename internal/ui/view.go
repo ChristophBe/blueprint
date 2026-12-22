@@ -194,7 +194,7 @@ func (m Model) prompt() string {
 func answerPrompt(rv *runView, step store.StepResult) string {
 	s := step.Kind + " ▸ " + rv.answer + "█"
 	switch {
-	case rv.sent:
+	case rv.sent():
 		return dimStyle.Render(step.Kind + " ▸ answered…")
 	case rv.answer == "" && step.Kind == "input" && step.Default != "":
 		s += dimStyle.Render(" " + step.Default)

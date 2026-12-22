@@ -75,7 +75,8 @@ func TestProgressNeverEchoesGateAnswers(t *testing.T) {
 	p(mkRun(g))
 	g.Status, g.Output, g.Ended = store.Success, "s3cret\n", g.Started.Add(time.Second)
 	p(mkRun(g))
-	if strings.Contains(b.String(), "s3cret") || !strings.Contains(b.String(), "✓ ask (1s)") {
+	// a gate has no start marker and no duration: Started is when it was asked
+	if b.String() != "✓ ask\n" {
 		t.Errorf("got %q", b.String())
 	}
 }
