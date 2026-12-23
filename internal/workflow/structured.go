@@ -15,13 +15,18 @@ import (
 //  1. Whole output: the trimmed output, without an optional Markdown code
 //     fence (```json ... ```), is exactly one JSON value. A fence with prose
 //     before or after it is not stripped, so such output falls through to 2.
-//  2. Embedded object: the last JSON object found in the text is used, so
-//     an agent may add prose around its answer. An object that sits inside
-//     an unclosed '{' or '[' is skipped, so output that is almost JSON (a
-//     missing closing brace) is an error rather than having an inner object
-//     picked silently. Embedded arrays are never
-//     picked up, because brackets in log lines ("see [1]") would be mistaken
-//     for data; an array must be the whole output. The search is bounded
+//  2. Fenced block: the last Markdown code fence whose body is exactly one
+//     JSON value (an array too) is used, so prose around a fenced answer is fine.
+//  3. Embedded object: the last JSON object found in the text is used, so
+//     an agent may add prose around its answer. When the text itself starts
+//     with '{' or '[', an object that sits inside an unclosed bracket is
+//     skipped, so output that is almost JSON (a missing closing brace) is an
+//     error rather than having an inner object picked silently. In text that
+//     starts with prose no such check is made, because stray quotes and braces
+//     in prose would make it reject the real object. Unfenced embedded arrays
+//     are never picked up, because brackets in log lines ("see [1]") would be
+//     mistaken for data; such an array must be the whole output or fenced. The
+//     search is bounded
 //     (maxEmbeddedScan bytes of decoding work); objects beyond that are not
 //     found.
 //
@@ -43,10 +48,29 @@ func ParseStructured(text string) (any, error) {
 		}
 		return v, nil
 	}
+	if v, ok := lastFencedValue(t); ok {
+		return v, nil
+	}
 	if v, ok := lastEmbeddedObject(t); ok {
 		return v, nil
 	}
 	return nil, fmt.Errorf("invalid JSON: %w", err)
+}
+
+// fenceBlock matches a Markdown code fence anywhere in a text.
+var fenceBlock = regexp.MustCompile("(?s)```[A-Za-z0-9_+.-]*\n(.*?)```")
+
+// lastFencedValue returns the JSON value (object, array or scalar, not null)
+// of the last code fence in t whose body is exactly one JSON value. It is how
+// an array survives prose around it.
+func lastFencedValue(t string) (any, bool) {
+	ms := fenceBlock.FindAllStringSubmatch(t, -1)
+	for i := len(ms) - 1; i >= 0; i-- {
+		if v, err := decodeAll(strings.TrimSpace(ms[i][1])); err == nil && v != nil {
+			return v, true
+		}
+	}
+	return nil, false
 }
 
 // fenceTag matches the language tag line of a code fence.
@@ -90,13 +114,17 @@ const maxEmbeddedScan = 1 << 20
 func lastEmbeddedObject(t string) (v any, ok bool) {
 	budget := maxEmbeddedScan
 	var d depthScanner
+	// Only text that starts like JSON is checked for unclosed nesting (almost
+	// JSON must be an error, not an inner object). In prose, a stray quote or
+	// brace ("error: unexpected {") must not hide the real object.
+	guarded := t != "" && (t[0] == '{' || t[0] == '[')
 	for i := 0; i < len(t) && budget > 0; {
 		j := strings.IndexByte(t[i:], '{')
 		if j < 0 {
 			break
 		}
 		start := i + j
-		if d.depthAt(t, start) > 0 {
+		if guarded && d.depthAt(t, start) > 0 {
 			i = start + 1
 			continue
 		}

@@ -112,6 +112,11 @@ func (a App) ResultData(runID, step string) (string, any, error) {
 	return s.Output, s.Data, err
 }
 
+// ResultStep returns the stored result of a step. An empty step means the last one.
+func (a App) ResultStep(runID, step string) (store.StepResult, error) {
+	return a.stepResult(runID, step)
+}
+
 func (a App) stepResult(runID, step string) (store.StepResult, error) {
 	r, err := a.store().Get(runID)
 	if err != nil {

@@ -339,7 +339,7 @@ func cmdResult(a app.App, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if data == nil {
-		return report(stderr, errors.New("step has no parsed data (set output_format: json)"))
+		return report(stderr, errors.New(noDataReason(a, pos[0], step)))
 	}
 	b, err := json.Marshal(data)
 	if err != nil {
@@ -598,6 +598,19 @@ func cmdAnswer(a app.App, args []string, stdout, stderr io.Writer) int {
 	}
 	sayf(stdout, "answered %s in run %s\n", pos[1], pos[0])
 	return 0
+}
+
+// noDataReason says why a step has no parsed data: it did not declare
+// output_format, or it did but has no data (failed, skipped or not run).
+func noDataReason(a app.App, runID, step string) string {
+	s, err := a.ResultStep(runID, step)
+	if err != nil {
+		return "step has no parsed data"
+	}
+	if s.Status == store.Success {
+		return "step has no parsed data (set output_format: json)"
+	}
+	return fmt.Sprintf("step has no parsed data: the step is %s (a step with output_format: json has data only once it succeeded)", s.Status)
 }
 
 // say, sayf and sayln print to the terminal. A failed write to stdout/stderr

@@ -29,9 +29,10 @@ steps:
 	}
 }
 
-// With allow_failure the set of a failed step still runs. A set_json that
-// reads the missing data of the failed step is a fatal error of its own.
-func TestStructuredAllowFailureParseFailureWithSet(t *testing.T) {
+// A step whose output_format parsing failed has no data, so neither its set
+// nor its set_json runs, even with allow_failure: reading the missing data
+// is not a trap, the run just continues.
+func TestStructuredAllowFailureParseFailureSkipsSet(t *testing.T) {
 	const y = `
 name: w
 vars: {k: "", x: ""}
@@ -46,8 +47,8 @@ steps:
     run: after
 `
 	run, err := runWith(t, outByCmd(map[string]string{"emit": "not json"}), strings.Replace(y, "%s", "", 1), nil)
-	if err != nil || run.Vars["k"] != "failed" {
-		t.Fatalf("set did not run for the failed step: err = %v vars = %v", err, run.Vars)
+	if err != nil || run.Vars["k"] != "" {
+		t.Fatalf("set ran for the step without data: err = %v vars = %v", err, run.Vars)
 	}
 	s, _ := run.Step("s")
 	if !strings.Contains(s.Error, "output_format") || s.Data != nil {
@@ -56,14 +57,14 @@ steps:
 
 	run, err = runWith(t, outByCmd(map[string]string{"emit": "not json"}),
 		strings.Replace(y, "%s", `set_json: {x: "{{.steps.s.json | toJson}}"}`, 1), nil)
-	if err == nil || !strings.Contains(err.Error(), "set_json x") || run.Status != store.Failed {
-		t.Fatalf("err = %v run = %+v", err, run)
+	if err != nil || run.Status != store.Success || run.Vars["x"] != "" {
+		t.Fatalf("set_json ran for the step without data: err = %v run = %+v", err, run)
 	}
-	if s, _ := run.Step("s"); !strings.Contains(s.Error, "output_format") || !strings.Contains(s.Error, "set_json x") {
+	if s, _ := run.Step("s"); !strings.Contains(s.Error, "output_format") {
 		t.Errorf("step error = %q", s.Error)
 	}
-	if s, _ := run.Step("after"); s.Status == store.Success {
-		t.Errorf("run continued after a failed set_json: %+v", s)
+	if s, _ := run.Step("after"); s.Status != store.Success {
+		t.Errorf("run did not continue after the allowed failure: %+v", s)
 	}
 }
 
