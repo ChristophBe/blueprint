@@ -352,7 +352,7 @@ func (r *runner) settle(s workflow.Step, res *store.StepResult, sc *scope, skipp
 // applySet renders every set value against the current vars, then assigns
 // them all at once.
 func (r *runner) applySet(s workflow.Step, sc *scope) error {
-	if len(s.Set) == 0 {
+	if len(s.Set)+len(s.SetJSON) == 0 {
 		return nil
 	}
 	vals := make(map[string]string, len(s.Set))
@@ -363,12 +363,31 @@ func (r *runner) applySet(s workflow.Step, sc *scope) error {
 		}
 		vals[k] = v
 	}
+	data := make(map[string]any, len(s.SetJSON))
+	for _, k := range s.SetJSONKeys() {
+		text, err := r.render(s.SetJSON[k], sc)
+		if err != nil {
+			return fmt.Errorf("set_json %s: %w", k, err)
+		}
+		v, err := workflow.ParseStructured(text)
+		if err != nil {
+			return fmt.Errorf("set_json %s: %w", k, err)
+		}
+		data[k] = v
+	}
 	r.mutate(func() {
 		if r.run.Vars == nil {
 			r.run.Vars = map[string]string{}
 		}
 		for k, v := range vals {
 			r.run.Vars[k] = v
+			delete(r.run.VarData, k)
+		}
+		if len(data) > 0 && r.run.VarData == nil {
+			r.run.VarData = map[string]any{}
+		}
+		for k, v := range data {
+			r.run.VarData[k] = v
 		}
 	})
 	return nil
@@ -426,7 +445,9 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 		return false, r.gate(ctx, s, res, sc)
 	}
 	// a fresh start: a result that is run again must not keep the old Ended
-	r.mutate(func() { res.Status, res.Started, res.Ended = store.Running, time.Now().UTC(), time.Time{} })
+	r.mutate(func() {
+		res.Status, res.Started, res.Ended, res.Data = store.Running, time.Now().UTC(), time.Time{}, nil
+	})
 	if err := r.update(); err != nil {
 		return false, err
 	}
@@ -440,11 +461,28 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 		return false, r.wait(ctx, s, res, sc)
 	}
 	if s.Call != "" {
-		return false, r.call(ctx, s, res, sc)
+		return false, r.parseOutput(s, res, r.call(ctx, s, res, sc))
 	}
 	out, err := r.exec(ctx, wf, s, sc, res)
 	r.mutate(func() { res.Output = out })
-	return false, err
+	return false, r.parseOutput(s, res, err)
+}
+
+// parseOutput stores the parsed output of a step with output_format as its
+// data. A step that already failed keeps its error; unparsable output fails the
+// step (or, with allow_failure, is recorded and the run continues).
+func (r *runner) parseOutput(s workflow.Step, res *store.StepResult, err error) error {
+	if s.OutputFormat != "json" || err != nil {
+		return err
+	}
+	var out string
+	r.mutate(func() { out = res.Output })
+	v, perr := workflow.ParseStructured(out)
+	if perr != nil {
+		return fmt.Errorf("output_format: %w", perr)
+	}
+	r.mutate(func() { res.Data = v })
+	return nil
 }
 
 // wait sleeps for the rendered duration of a wait step and records it as the
@@ -1187,10 +1225,22 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	// may replace entries of r.run.Vars meanwhile, and a map read concurrent
 	// with a write is a data race. The values are strings, so a shallow clone
 	// is a full snapshot.
-	vars := maps.Clone(r.run.Vars)
+	// Without structured vars the map stays a map[string]string, so
+	// {{index .vars "missing"}} keeps failing as before.
+	var vars any = maps.Clone(r.run.Vars)
+	if len(r.run.VarData) > 0 {
+		merged := make(map[string]any, len(r.run.Vars)+len(r.run.VarData))
+		for k, v := range r.run.Vars {
+			merged[k] = v
+		}
+		for k, v := range r.run.VarData { // structured values are replaced, never mutated
+			merged[k] = v
+		}
+		vars = merged
+	}
 	r.mu.Unlock()
 	for id, s := range latest {
-		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations)}
+		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations), "json": s.Data}
 	}
 	runInfo := map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID), "status": store.Running, "error": ""}
 	if o := sc.outcome; o != nil {

@@ -59,10 +59,20 @@ type Step struct {
 
 	// Set assigns workflow vars from templates once the step has finished.
 	Set map[string]string `yaml:"set" json:"set,omitempty"`
+	// SetJSON is like Set, but the rendered value is parsed as JSON and the var
+	// holds the structured value (object, list, number, ...) instead of a string.
+	SetJSON map[string]string `yaml:"set_json" json:"set_json,omitempty"`
+
+	// OutputFormat "json" parses the step's output; the result is stored as
+	// the step's data and readable as .steps.<id>.json.
+	OutputFormat string `yaml:"output_format" json:"output_format,omitempty"`
 }
 
 // SetKeys returns the names in Set in sorted order.
 func (s Step) SetKeys() []string { return slices.Sorted(maps.Keys(s.Set)) }
+
+// SetJSONKeys returns the names in SetJSON in sorted order.
+func (s Step) SetJSONKeys() []string { return slices.Sorted(maps.Keys(s.SetJSON)) }
 
 // Defer holds steps that run when the enclosing scope (the workflow or one loop
 // iteration) ends, in reverse order, whether or not the scope succeeded. A defer
@@ -259,7 +269,16 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.Dir != "" && s.Parallel != nil {
 		return fmt.Errorf("step %q: dir does not apply to parallel blocks (set it on the branches)", s.ID)
 	}
-	if len(s.Set) > 0 {
+	switch s.OutputFormat {
+	case "":
+	case "json":
+		if s.Loop != nil || s.Defer != nil || s.Parallel != nil || s.Wait != "" || s.Input != "" || s.Approve != "" {
+			return fmt.Errorf("step %q: output_format only applies to run, prompt and call steps", s.ID)
+		}
+	default:
+		return fmt.Errorf("step %q: unknown output_format %q (only \"json\")", s.ID, s.OutputFormat)
+	}
+	if len(s.Set)+len(s.SetJSON) > 0 {
 		if s.Loop != nil || s.Defer != nil {
 			return fmt.Errorf("step %q: set does not apply to loops or defers (set it on the inner steps)", s.ID)
 		}
@@ -276,14 +295,21 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 			}
 		}
 		for _, k := range s.SetKeys() {
-			if !idRe.MatchString(k) {
-				return fmt.Errorf("step %q: invalid var name %q in set (use letters, digits, underscore)", s.ID, k)
+			if _, dup := s.SetJSON[k]; dup {
+				return fmt.Errorf("step %q: var %q is in both set and set_json", s.ID, k)
 			}
-			if _, ok := v.vars[k]; !ok {
-				return fmt.Errorf("step %q: sets undeclared var %q", s.ID, k)
-			}
-			if err := v.text(s.ID, s.Set[k], own, inLoop); err != nil {
-				return err
+		}
+		for _, m := range []map[string]string{s.Set, s.SetJSON} {
+			for _, k := range sortedKeys(m) {
+				if !idRe.MatchString(k) {
+					return fmt.Errorf("step %q: invalid var name %q in set (use letters, digits, underscore)", s.ID, k)
+				}
+				if _, ok := v.vars[k]; !ok {
+					return fmt.Errorf("step %q: sets undeclared var %q", s.ID, k)
+				}
+				if err := v.text(s.ID, m[k], own, inLoop); err != nil {
+					return err
+				}
 			}
 		}
 	}
