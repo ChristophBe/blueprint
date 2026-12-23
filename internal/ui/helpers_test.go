@@ -65,11 +65,11 @@ func (d *driver) untilRun(id string) {
 	}
 }
 
-// open sends a no-op message so that the dock of a waiting run opens (the
-// model opens it after every message it handles).
+// open syncs the model so that the dock of a waiting run opens (Update does
+// it after every message it handles).
 func open(m Model) Model {
-	next, _ := m.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
-	return next.(Model)
+	m.sync()
+	return m
 }
 
 // start opens the palette, picks the workflow and fills the form with the

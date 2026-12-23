@@ -132,7 +132,7 @@ func TestFormTypedValueReplacesDefaultAndNavigatesBack(t *testing.T) {
 func TestFormRequiredAndInlineErrors(t *testing.T) {
 	d, f := openForm(t, wfFlow)
 	d.keys(kCtrlS)
-	if f.fields[0].err != "issue is required" || len(d.model().runs) != 0 {
+	if f.fields[0].err != `missing required param "issue"` || len(d.model().runs) != 0 {
 		t.Fatalf("err = %q runs = %d", f.fields[0].err, len(d.model().runs))
 	}
 	d.keys(kTab) // the error stays until the field is edited

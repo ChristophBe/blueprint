@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -133,30 +134,25 @@ func (f *form) update(m *Model, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-// validate applies the rules of workflow.ResolveParams to each field, so the
-// errors can be shown next to the field. It returns the values to start with.
+// validate resolves the values with workflow.ResolveParams (the one place of
+// the rules) and shows its error next to the field it names. It returns the
+// values to start with.
 func (f *form) validate() (map[string]string, bool) {
 	in := map[string]string{}
-	ok := true
-	first := -1
-	for i, fd := range f.fields {
+	for _, fd := range f.fields {
 		fd.err = ""
-		v := fd.value()
-		in[fd.name] = v
-		if v == "" && fd.p.Default == "" && fd.p.Required {
-			fd.err = fd.name + " is required"
-			if first < 0 {
-				first = i
-			}
-			ok = false
-		}
+		in[fd.name] = fd.value()
 	}
-	if !ok {
-		f.focusField(first)
-		return nil, false
-	}
+	f.err = ""
 	out, err := f.wf.ResolveParams(in)
 	if err != nil {
+		for i, fd := range f.fields {
+			if strings.Contains(err.Error(), strconv.Quote(fd.name)) {
+				fd.err = err.Error()
+				f.focusField(i)
+				return nil, false
+			}
+		}
 		f.err = err.Error()
 		return nil, false
 	}
@@ -220,7 +216,14 @@ func (f *form) view(_ Model, w, h int) []string {
 }
 
 func (f *form) help() ctxKeys {
-	return ctxKeys{short: []key.Binding{
-		hint("tab/shift+tab", "field"), keys.Send, hint("enter", "next/run"), hint("esc", "back"),
-	}}
+	short := []key.Binding{hint("tab/shift+tab", "field"), keys.Send}
+	switch fd := f.fields[f.cur]; {
+	case fd.long:
+		short = append(short, hint("enter", "newline"))
+	case f.cur == len(f.fields)-1:
+		short = append(short, hint("enter", "run"))
+	default:
+		short = append(short, hint("enter", "next"))
+	}
+	return ctxKeys{short: append(short, hint("esc", "back"))}
 }

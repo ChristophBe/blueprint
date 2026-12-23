@@ -34,7 +34,7 @@ func TestTwoGatesAreAnsweredInTheirOwnRun(t *testing.T) {
 	if v := tm.View(); !strings.Contains(v, "first question?") || !strings.Contains(v, "2 of 2 waiting") {
 		t.Fatalf("] must open the other gate:\n%s", v)
 	}
-	tm, _ = tm.Update(runes("]")) // typed into the answer box of the input gate? no: alt+] jumps there
+	// in a text gate `]` is typed, so alt+] is what jumps
 	tm, _ = tm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("]"), Alt: true})
 	if v := tm.View(); !strings.Contains(v, "second question?") {
 		t.Fatalf("alt+] must jump from a text gate:\n%s", v)
@@ -113,7 +113,7 @@ func TestLongQuestionScrolls(t *testing.T) {
 	}
 }
 
-func TestDockClosesWhenRunSwitchesAndFollowsSelection(t *testing.T) {
+func TestQuitConfirmationOverGateDockReturnsToDock(t *testing.T) {
 	tm, _ := twoGates(t)
 	// ctrl+c in the dock asks to quit
 	tm, _ = tm.Update(kCtrlC)
