@@ -121,21 +121,32 @@ out of `max` fails right away instead of sleeping one more time first.
 - The step's output is the output of the child's last executed step. A failed child fails the
   step; `when` and `allow_failure` work as usual. Cancelling the parent cancels the child.
 - `with` keys must be params of the target, and its required params (without default) must be
-  passed. Targets, `with` keys and cycles (A→B→A) are checked when the workflows load.
-  Nesting is capped at 10 levels. A workflow that is the target of a `call` must have a unique
-  name (other duplicates are not rejected). A broken call fails loading of all workflows of the
-  project (`dev-flow list` included), like any other invalid template. `dir` and `agent` do not apply. The workflow name in `call` is
-  literal (no templates).
-- An empty value counts as not passed: a required param without default fails the call if its `with`
-  value is empty or renders empty.
-- While the child waits at a gate, the call step stays `running` but shows the gate
-  (`call_waiting` in `run.json`, "⏸ waiting in <run>" in the TUI). Answer it on the child run id
-  (`dev-flow answer <child-run> <step>`); the parent's TUI does not offer the answer prompt.
+  passed. An empty value counts as not passed: a required param without default fails the call
+  if its `with` value is empty or renders empty.
+- Targets, `with` keys and cycles (A→B→A) are checked when the workflows load.
+- Workflow names must be unique; a duplicate fails loading.
+- A broken `call` fails loading, like any other invalid workflow file: `dev-flow list` and
+  every other command report it and load no workflows.
+- The workflow name in `call` is literal (no templates). `dir` and `agent` do not apply.
+- Nesting is capped at 10 levels.
+- Every call creates a stored run. A run and everything it calls (at any depth) may execute at
+  most 100 calls together; a `call` in a `loop` counts per iteration. Beyond that the call step fails.
+- While the child waits at a gate, the call step stays `running` but shows the gate, also when
+  the gate is in a workflow the child calls (`call_waiting` and `call_gate` in `run.json`, "⏸ waiting
+  in <run>" in the TUI). In the TUI you answer it on the parent run like any other gate. Elsewhere
+  answer it on the run that holds the gate: `dev-flow answer <child-run> <step>` (see `call_gate.run`).
 - If the child's last executed step failed under `allow_failure`, the call step's output is that
   step's output.
-- Every call creates a stored run. One run may execute at most 100 calls (a `call` in a `loop`
-  counts per iteration); beyond that the call step fails.
-- The child's steps see `DEV_FLOW_PARENT_RUN_ID`.
+- The child's steps see `DEV_FLOW_PARENT_RUN_ID`, and its `run.json` has `"parent": "<run id>"`.
+- If the parent's process dies, the child is not stopped or cleaned up: its run stays as stored
+  (`running`, possibly at a gate) and never finishes. It is recognizable by a `parent` whose run is
+  no longer running; answering its gate does nothing, as no process polls for the answer.
+  Cancelling (ctrl+c) a live parent cancels the child, which ends `failed`, and the call step fails.
+- **Security:** `with` values are templated like params and inserted into the child's shell
+  commands as-is. A value that comes from step output (`{{.steps.X.output}}`), especially of a
+  `prompt` step or a command that handles untrusted data, can inject shell code into the child
+  (a value like `x"; rm -rf ~ #` arrives unchanged). Pass only values you trust, or write the
+  data to a file and pass its path.
 
 ## Defer
 Like Go's `defer`: cleanup or notification steps that run when a scope ends, whether it

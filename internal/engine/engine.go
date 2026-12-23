@@ -74,8 +74,9 @@ type Engine struct {
 	// steps fail.
 	Resolver func(name string) (workflow.Workflow, bool)
 
-	depth  int    // nesting of call steps above this run
-	parent string // run id of the calling run, if any
+	depth  int         // nesting of call steps above this run
+	parent string      // run id of the calling run, if any
+	budget *callBudget // calls of the whole call tree; created by the root run
 }
 
 // maxCallDepth caps nested calls; static validation already rejects cycles.
@@ -119,8 +120,6 @@ type runner struct {
 	mu  sync.Mutex
 	run *store.Run
 	env []string
-	// calls counts the call steps started by this run, guarded by mu.
-	calls int
 	// notify serializes snapshot delivery. It is taken before mu, and a
 	// snapshot is taken and delivered while holding it, so OnUpdate sees
 	// snapshots in order and never concurrently.
@@ -167,7 +166,10 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	run := store.Run{
 		ID: store.NewID(), Workflow: wf.Name, Params: params,
 		Status: store.Running, Started: time.Now().UTC(),
-		Steps: pending(wf.Steps),
+		Steps: pending(wf.Steps), Parent: e.parent,
+	}
+	if e.budget == nil {
+		e.budget = &callBudget{}
 	}
 	r := &runner{Engine: e, run: &run, env: []string{
 		"DEV_FLOW_RUN_ID=" + run.ID, "DEV_FLOW_RUN_DIR=" + e.Store.Dir(run.ID),
@@ -418,21 +420,29 @@ func (r *runner) call(ctx context.Context, s workflow.Step, res *store.StepResul
 	child.depth, child.parent = r.depth+1, r.run.ID
 	child.OnUpdate = pub.publish
 	cr, err := child.Run(cctx, target, params)
-	r.mutate(func() { res.CallWaiting = ""; res.Output = lastOutput(cr) })
+	r.mutate(func() { res.CallWaiting, res.CallGate = "", nil; res.Output = lastOutput(cr) })
 	return callError(s.ID, target.Name, cr.ID, err, pub.failure())
 }
 
-// maxCallsPerRun caps the call steps one run executes (loops included): every
-// call writes a full run directory.
-const maxCallsPerRun = 100
+// maxCallsPerTree caps the call steps executed by a run and everything it
+// calls (loops included): every call writes a full run directory. One counter
+// is shared by the whole call tree, so nesting cannot multiply the cap.
+const maxCallsPerTree = 100
 
-// countCall counts a call of this run against maxCallsPerRun.
+// callBudget counts the calls of one call tree.
+type callBudget struct {
+	mu sync.Mutex
+	n  int
+}
+
+// countCall counts a call against maxCallsPerTree.
 func (r *runner) countCall() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls++
-	if r.calls > maxCallsPerRun {
-		return fmt.Errorf("more than %d calls in one run", maxCallsPerRun)
+	b := r.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.n++
+	if b.n > maxCallsPerTree {
+		return fmt.Errorf("more than %d calls in one call tree", maxCallsPerTree)
 	}
 	return nil
 }
@@ -456,17 +466,20 @@ func (p *publisher) publish(snap store.Run) {
 	if p.err != nil {
 		return
 	}
+	// A gate in the child, or in a run the child calls, is shown on this step
+	// too; the step stays running because the answer goes to that run, not to
+	// this one.
+	var gate *store.Gate
 	waiting := ""
-	if w, ok := snap.Waiting(); ok {
-		waiting = w.ID + ": " + w.Question
+	if g, ok := snap.Gate(); ok {
+		gate = &g
+		waiting = g.Step + ": " + g.Question
 	}
 	changed := false
 	p.r.mutate(func() {
-		// The first snapshot carries the child's id. A gate in the child is
-		// shown on this step too; the step stays running because the answer
-		// goes to the child run, not to this one.
-		if p.res.Call != snap.ID || p.res.CallWaiting != waiting {
-			p.res.Call, p.res.CallWorkflow, p.res.CallWaiting = snap.ID, p.workflow, waiting
+		// The first snapshot carries the child's id.
+		if p.res.Call != snap.ID || !sameGate(p.res.CallGate, gate) {
+			p.res.Call, p.res.CallWorkflow, p.res.CallWaiting, p.res.CallGate = snap.ID, p.workflow, waiting, gate
 			changed = true
 		}
 	})
@@ -475,6 +488,13 @@ func (p *publisher) publish(snap store.Run) {
 			p.cancel()
 		}
 	}
+}
+
+func sameGate(a, b *store.Gate) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // failure is the store error that stopped publishing, if any.

@@ -69,8 +69,12 @@ A `call` step runs the target through a fresh `Engine.Run` (the `Resolver` looks
 loaded workflows), so the child is a separate stored run. The child's id is published on the
 parent's `StepResult.Call` as soon as the child saves its first snapshot; the parent's `OnUpdate`
 is not passed down, so a consumer only sees snapshots of the run it started. The child's gates are
-listed by `App.Pending` like any running run. Static checks (`workflow.ValidateCalls`, run by
-`Load`) reject unknown targets and cycles; `maxCallDepth` is the runtime backstop.
+listed by `App.Pending` like any running run, and copied to the call step as `CallGate` (nested
+calls pass it up level by level, see `store.Run.Gate`), so the TUI answers it on the child run.
+Static checks (`workflow.ValidateCalls`, run by `Load`) reject unknown targets and cycles;
+`maxCallDepth` and the call budget shared by the whole call tree (`maxCallsPerTree`) are the
+runtime backstops. A child records its caller in `Run.Parent`; if the parent's process dies the
+child is left as stored (nothing stops it).
 
 ## The TUI session
 Each started workflow runs in its own goroutine and streams run snapshots over a channel; every

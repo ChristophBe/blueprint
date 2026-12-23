@@ -56,6 +56,19 @@ type StepResult struct {
 	// CallWaiting is set while the child run waits for a human: "<step>: <question>".
 	// The step itself stays running; the answer goes to the child run (Call).
 	CallWaiting string `json:"call_waiting,omitempty"`
+	// CallGate is the gate the child run (or, through nested calls, a run
+	// further down) waits on, so a UI can answer it without opening the child.
+	CallGate *Gate `json:"call_gate,omitempty"`
+}
+
+// Gate is an input/approve step that waits for a human. The answer goes to
+// the step Step of the run Run, which may be a called run.
+type Gate struct {
+	Run      string `json:"run"`
+	Step     string `json:"step"`
+	Kind     string `json:"kind"`
+	Question string `json:"question"`
+	Default  string `json:"default,omitempty"`
 }
 
 // Answer is a human's response to a waiting input/approve step.
@@ -89,6 +102,10 @@ type Run struct {
 	Error    string            `json:"error,omitempty"`
 	Started  time.Time         `json:"started"`
 	Steps    []StepResult      `json:"steps"`
+	// Parent is the id of the run that called this one. A run with a parent
+	// that is still "running" while the parent is not was orphaned (the
+	// parent's process died); nothing stops or cleans it up.
+	Parent string `json:"parent,omitempty"`
 }
 
 // Latest returns the most recent executed result of every step by id,
@@ -125,6 +142,21 @@ func (r Run) Waiting() (StepResult, bool) {
 		}
 	}
 	return StepResult{}, false
+}
+
+// Gate returns the gate the run is blocked on: its own waiting step, or one of
+// a called run, however deeply nested.
+func (r Run) Gate() (Gate, bool) {
+	for _, row := range r.Rows() {
+		s := row.Step
+		if s.Status == Waiting {
+			return Gate{Run: r.ID, Step: s.ID, Kind: s.Kind, Question: s.Question, Default: s.Default}, true
+		}
+		if s.Status == Running && s.CallGate != nil {
+			return *s.CallGate, true
+		}
+	}
+	return Gate{}, false
 }
 
 // Rows lists the steps in display order: a loop is followed by the steps of
