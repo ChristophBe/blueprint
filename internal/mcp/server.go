@@ -27,7 +27,10 @@ type (
 	}
 	resultOut struct {
 		Output string `json:"output"`
-		Data   any    `json:"data,omitempty"` // parsed output of a step with output_format
+		// Data is the parsed output of a step with output_format. It is always
+		// returned when the step has data and omitted otherwise (no
+		// output_format, skipped or failed step): omitted means "no data".
+		Data any `json:"data,omitempty"`
 	}
 	answerIn struct {
 		RunID  string `json:"run_id" jsonschema:"run id"`

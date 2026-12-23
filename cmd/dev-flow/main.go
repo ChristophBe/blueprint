@@ -35,7 +35,8 @@ commands:
                                when piped; --json and --quiet turn it off
   runs [--json]                list stored runs
   result <run-id> [step] [--json]  print a step's stored output (default: last step);
-                               --json prints its parsed data (output_format: json)
+                               --json prints its parsed data (output_format: json);
+                               exits 1 with a message if the step has no data
   pending [--json]             list steps waiting for an answer
   answer <run-id> <step> [text...] [--reject]
                                answer a waiting input/approve step

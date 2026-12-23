@@ -36,8 +36,9 @@ steps:
   - id: y
     run: '{{.steps.x.json.a}}'
 `, nil)
-	if err == nil {
-		t.Fatal("want error reading json of a skipped step")
+	// a skipped step has no data: reading a field of it is a template error
+	if err == nil || !strings.Contains(err.Error(), "template") || !strings.Contains(err.Error(), `"y"`) {
+		t.Fatalf("want a template error naming step y, got %v", err)
 	}
 }
 
