@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -138,7 +139,7 @@ func TestParallelMaxSerialisesBranches(t *testing.T) {
 		active++
 		peak = max(peak, active)
 		mu.Unlock()
-		time.Sleep(10 * time.Millisecond)
+		runtime.Gosched() // give a (wrongly) concurrent branch the chance to overlap
 		mu.Lock()
 		active--
 		mu.Unlock()
@@ -533,4 +534,96 @@ steps:
 	if err == nil || !strings.Contains(err.Error(), "kaboom") || run.Status != store.Failed {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
+	if strings.Contains(err.Error(), "\n") {
+		t.Errorf("error should be one line: %q", err)
+	}
+	if b := run.Steps[0].Branches[1]; b.Status != store.Failed {
+		t.Errorf("panicking branch = %s, want failed", b.Status)
+	}
+	if len(run.Warnings) == 0 || !strings.Contains(run.Warnings[0], "kaboom") {
+		t.Errorf("warnings = %v", run.Warnings)
+	}
 }
+
+// TestParallelExternalCancelReportsOnce: ctrl+c cancels every branch; the block
+// reports the cancellation once instead of joining one error per branch.
+func TestParallelExternalCancelReportsOnce(t *testing.T) {
+	arrived := make(chan struct{}, 3)
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		arrived <- struct{}{}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for range 3 {
+			<-arrived
+		}
+		cancel()
+	}()
+	_, err := Engine{Exec: ex, Store: &syncStore{}}.Run(ctx, wf(t, `
+name: w
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: a, run: one}
+        - {id: b, run: two}
+        - {id: c, run: three}
+`), nil)
+	if !errors.Is(err, context.Canceled) || strings.Count(err.Error(), "canceled") != 1 {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// TestParallelTwoRealFailuresBothReported: failures for their own reasons are
+// never dropped as cascade, however close together they happen.
+func TestParallelTwoRealFailuresBothReported(t *testing.T) {
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		return "", errors.New("bad " + c)
+	}}
+	_, err := runParallel(t, ex, `
+name: w
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: a, run: one}
+        - {id: b, run: two}
+`)
+	if err == nil || !strings.Contains(err.Error(), "bad one") || !strings.Contains(err.Error(), "bad two") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// TestParallelGateCancelledWhenSiblingFails: a branch waiting at a gate ends
+// cleanly when a sibling fails.
+func TestParallelGateCancelledWhenSiblingFails(t *testing.T) {
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) { return "", errors.New("exploded") }}
+	e := Engine{Exec: ex, Store: &syncStore{}, Answers: noAnswers{}, Poll: time.Millisecond}
+	run, err := e.Run(context.Background(), wf(t, `
+name: w
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: ask, input: "q?"}
+        - {id: bad, run: boom}
+`), nil)
+	if err == nil || run.Status != store.Failed {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	if st := run.Steps[0].Branches[0].Status; st != store.Failed && st != store.Skipped {
+		t.Errorf("gate branch = %s", st)
+	}
+	if _, ok := run.Waiting(); ok {
+		t.Error("run still has a waiting step")
+	}
+}
+
+type noAnswers struct{}
+
+func (noAnswers) TakeAnswer(string, string) (store.Answer, bool, error) {
+	return store.Answer{}, false, nil
+}
+func (noAnswers) ClearAnswer(string, string) error { return nil }

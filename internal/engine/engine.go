@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os/exec"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"text/template"
 	"time"
 	"unicode/utf8"
@@ -762,6 +764,9 @@ func (r *runner) parallel(ctx context.Context, wf workflow.Workflow, s workflow.
 	if err := r.update(); err != nil {
 		return err
 	}
+	// The limit is per block: nested blocks multiply it (max 3 around max 3 can
+	// run 9 steps), and 0 means unlimited. Deliberately not capped globally; the
+	// docs tell authors to set max on blocks with many prompt steps.
 	// A limit above the number of branches changes nothing; clamping makes
 	// "0 = all" and "too large" the same case and keeps the semaphore small.
 	limit := p.Max
@@ -772,10 +777,11 @@ func (r *runner) parallel(ctx context.Context, wf workflow.Workflow, s workflow.
 	defer cancel()
 	sem := make(chan struct{}, limit)
 	errs := make([]error, len(p.Steps))
-	// cascade[i] is set when branch i ended after a sibling had already
-	// cancelled the block: its error is fallout, not a cause.
+	// cascade[i] is set when branch i stopped because the block was cancelled
+	// (see isKill): its error is fallout, not a cause. A branch that fails for
+	// its own reason is always a cause, even right after a sibling failed.
 	cascade := make([]bool, len(p.Steps))
-	var failMu sync.Mutex // makes "block already cancelled?" and cancel() one step
+	var failMu sync.Mutex // guards errs and cascade
 	var wg sync.WaitGroup
 	aborted := false // the launch loop stopped early: some branches never started
 launch:
@@ -797,45 +803,86 @@ launch:
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			// A panic in a branch (executor or template bug) would kill the process
-			// from this goroutine and leave the run stuck as running; make it a
-			// branch error instead.
-			defer func() {
-				if v := recover(); v != nil {
-					failMu.Lock()
-					errs[i] = fmt.Errorf("step %q: panic: %v\n%s", bs.ID, v, debug.Stack())
-					cascade[i] = false
-					cancel()
-					failMu.Unlock()
-				}
-			}()
 			// Each branch has its own scope: loops and defers inside it unwind per
 			// branch. The outcome pointer is shared, which is safe: an outcome is
 			// built once in runDefers before any defer body runs and is only read
 			// afterwards (render, env), never written. The output writer of a step
 			// (liveOutput) is per step and locks r.mu, so branches never share one.
 			bsc := &scope{loop: sc.loop, outcome: sc.outcome}
+			// A panic in a branch (executor or template bug) would kill the process
+			// from this goroutine and leave the run stuck as running; make it a
+			// one-line branch error instead. The stack goes to the warnings. The
+			// step was abandoned before settle, so the branch is marked failed here
+			// and its defers are unwound.
+			defer func() {
+				v := recover()
+				if v == nil {
+					return
+				}
+				r.warn(fmt.Sprintf("panic in step %q: %v\n%s", bs.ID, v, debug.Stack()))
+				err := fmt.Errorf("step %q: panic: %v", bs.ID, v)
+				r.mutate(func() { branches[i].Status = store.Failed })
+				if uerr := r.unwind(ctx, wf, bsc, nil, nil, err); uerr != nil {
+					err = uerr
+				}
+				failMu.Lock()
+				errs[i] = err
+				failMu.Unlock()
+				cancel()
+			}()
 			if err := r.step(gctx, wf, bs, &branches[i], bsc); err != nil {
 				failMu.Lock()
 				errs[i] = err
-				cascade[i] = gctx.Err() != nil && ctx.Err() == nil
-				cancel()
+				cascade[i] = gctx.Err() != nil && isKill(err)
 				failMu.Unlock()
+				cancel()
 			}
 		}()
 	}
 	wg.Wait()
 	r.mutate(func() { skipPending(p.Steps, branches, false) })
 	err := joinBranchErrors(errs, cascade)
+	if err != nil && ctx.Err() != nil && !hasCause(errs, cascade) {
+		// Cancelled from outside: every branch reports the same cancellation, so
+		// report it once.
+		return ctx.Err()
+	}
 	if err == nil && aborted {
-		// Cancelled from outside with branches left unstarted: the block did not
-		// run to completion, so it must not report success.
+		// gctx is cancelled either by a failing branch (then errs is not empty) or
+		// from outside. With errs all nil it can only be the latter: branches were
+		// left unstarted, so the block did not run to completion and must not
+		// report success.
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
 		return gctx.Err()
 	}
 	return err
+}
+
+// isKill reports whether err is what a step reports when cancellation stops
+// it: a context error, or a process killed by a signal.
+func isKill(err error) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok {
+			return ws.Signaled()
+		}
+	}
+	return false
+}
+
+// hasCause reports whether some error is not cascade fallout.
+func hasCause(errs []error, cascade []bool) bool {
+	for i, err := range errs {
+		if err != nil && !cascade[i] {
+			return true
+		}
+	}
+	return false
 }
 
 // joinBranchErrors aggregates the errors of the branches of a parallel block

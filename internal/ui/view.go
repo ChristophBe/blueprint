@@ -242,7 +242,7 @@ func (m Model) prompt() string {
 
 func answerPrompt(rv *runView, step store.StepResult) string {
 	s := step.Kind + " ▸ " + rv.answer + "█"
-	if n := len(rv.run.WaitingSteps()); n > 1 && !rv.sent() {
+	if n := len(rv.run.Gates()); n > 1 && !rv.sent() {
 		s = fmt.Sprintf("%s (+%d more waiting)", s, n-1)
 	}
 	switch {
