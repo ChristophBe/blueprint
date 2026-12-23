@@ -125,3 +125,30 @@ func TestLoadValidatesCalls(t *testing.T) {
 		t.Errorf("valid pair: %v", err)
 	}
 }
+
+func TestValidateCallsDuplicateNames(t *testing.T) {
+	a := mustParse(t, "name: a\nsteps: [{id: x, run: echo}]")
+	if err := ValidateCalls([]Workflow{a, a}); err != nil {
+		t.Errorf("duplicates without calls must load: %v", err)
+	}
+	caller := mustParse(t, "name: c\nsteps: [{id: x, call: a}]")
+	err := ValidateCalls([]Workflow{a, a, caller})
+	if err == nil || !strings.Contains(err.Error(), "several workflows have that name") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestParseRejectsTemplatedCall(t *testing.T) {
+	_, err := Parse([]byte("name: n\nparams: {x: {}}\nsteps: [{id: a, call: '{{.params.x}}'}]"))
+	if err == nil || !strings.Contains(err.Error(), "cannot be templated") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestValidateCallsEmptyWithCountsAsMissing(t *testing.T) {
+	callee := mustParse(t, "name: callee\nparams: {tag: {required: true}}\nsteps: [{id: a, run: echo}]")
+	caller := mustParse(t, "name: caller\nsteps: [{id: c, call: callee, with: {tag: ''}}]")
+	if err := ValidateCalls([]Workflow{callee, caller}); err == nil || !strings.Contains(err.Error(), `required param "tag"`) {
+		t.Errorf("err = %v", err)
+	}
+}
