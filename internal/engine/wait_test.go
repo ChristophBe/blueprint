@@ -18,7 +18,7 @@ func (s *sleepLog) sleep(_ context.Context, d time.Duration) error {
 	return nil
 }
 
-func TestWaitStepSleepsAndHasNoOutput(t *testing.T) {
+func TestWaitStepSleepsAndRecordsOutput(t *testing.T) {
 	sl := &sleepLog{}
 	y := "name: w\nparams: {d: {default: 2m}}\nsteps:\n  - {id: p, wait: '{{.params.d}}'}\n  - {id: n, wait: 30s}"
 	run, err := Engine{Exec: &fakeExec{}, Store: &memStore{}, Sleep: sl.sleep}.Run(context.Background(), wf(t, y), map[string]string{"d": "2m"})
@@ -71,7 +71,7 @@ func TestWaitCancelled(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || run.Status != store.Failed {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
-	if st := run.Steps[0]; st.Status != store.Failed || st.Output != "waited 1h0m0s" || !strings.Contains(st.Error, "context canceled") {
+	if st := run.Steps[0]; st.Status != store.Failed || st.Output != "interrupted" || !strings.Contains(st.Error, "context canceled") {
 		t.Errorf("wait step = %+v", st)
 	}
 	if run.Steps[1].Status == store.Success {

@@ -32,9 +32,12 @@ result so later steps, the user and AI tools can use it. Three front ends share 
    params and earlier results → execute (`run` as the command, `prompt` as stdin of the `agent`
    command) → save the output and status.
 4. A `wait` step renders and validates its duration (`workflow.ParseWait`, shared with load-time
-   validation), stores `waited <duration>` as its output and sleeps until the time is up or the
-   context ends (`defaultSleep`; `Engine.Sleep` replaces it in tests). A cancelled or timed-out
-   sleep fails the step with the context error.
+   validation), shows `waiting <duration>` as its output while it sleeps (a live status line; the
+   output is a plain string, and `StepResult.Kind` is only set for input/approve steps, so the TUI
+   and `app` need no per-kind case) and sleeps until the time is up or the
+   context ends (`defaultSleep`; `Engine.Sleep` replaces it in tests). On success the output becomes
+   `waited <duration>`; a cancelled or timed-out sleep fails the step with the context error and
+   the output `interrupted`.
 5. A `loop` step runs its inner steps (same code path, recursively) once per pass, records each
    pass in `iterations`, and checks `until` after every pass until `max` is reached.
    A `defer` step only registers itself in the current scope (the run, or one loop iteration).

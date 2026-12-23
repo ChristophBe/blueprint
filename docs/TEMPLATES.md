@@ -66,7 +66,7 @@ steps:                        # required, run in order
 ## Wait
 `wait` sleeps for a Go duration (`30s`, `2m`; templated, surrounding space ignored) so a loop can
 poll instead of spinning. The duration must be positive and at most 24h; static values are checked
-when the workflow is loaded, templated ones when the step runs. The output is `waited 30s`.
+when the workflow is loaded, templated ones when the step runs. While sleeping the output is `waiting 30s`; afterwards `waited 30s` (Go duration formatting, so `2m` shows as `2m0s`), or `interrupted` if the sleep was cancelled.
 
 The sleep ends early when the context ends: ctrl+c, or the `timeout` of a `defer` block
 (default 10 minutes, so a long wait in a defer body is cut short). The wait step then
