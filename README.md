@@ -137,7 +137,7 @@ instruct it to relay the question to you instead.
 
 | Workflow | What it does |
 |----------|--------------|
-| `develop` | Takes a `prompt`, plans it, creates a feature branch in a separate git worktree, implements it, runs `make test` (fixing failures, 3 rounds), reviews the diff (fixing findings, 3 rounds), runs the tests again, pushes and opens a PR against `main` with `gh`, waits for the GitHub Actions checks of the PR (fixing failures, 3 rounds, then asks for a hint), and removes the worktree when it is done (kept after a failure). |
+| `develop` | Takes a `prompt`, plans it, creates a feature branch in a separate git worktree, implements it, runs `make test` (fixing failures, 3 rounds), reviews the diff with a code and a test reviewer in parallel, both answering in JSON (fixing findings, 3 rounds), runs the tests again, pushes (while the PR text is written in parallel) and opens a PR against `main` with `gh`, waits for the GitHub Actions checks of the PR (fixing failures, 3 rounds, then asks for a hint), and removes the worktree when it is done (kept after a failure). |
 | `example`, `heal` | Small demos (an agent step; a retry loop). |
 
 `develop` needs `git`, `gh` (logged in) and `claude` on the `PATH`. The agent may edit files and run `git`, `go`

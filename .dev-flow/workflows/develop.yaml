@@ -8,7 +8,7 @@ params:
   test_cmd: {default: make test}   # must pass before anything is pushed
 
 # Run-scoped values set once and read everywhere (instead of repeating the templates).
-vars: {branch: "", wt: ""}
+vars: {branch: "", wt: "", title: ""}
 
 # Agent for steps that change code in the worktree; read-only agent for everything else.
 agent: 'claude -p --no-session-persistence --permission-mode acceptEdits --allowedTools "Bash(git:*) Bash(go:*) Bash(make:*)"'
@@ -73,16 +73,18 @@ steps:
 
   - id: naming
     agent: *ro
+    output_format: json   # structured: .steps.naming.json.branch / .title
+    set: {title: '{{ .steps.naming.json.title | trim }}'}
     prompt: |
       Task: {{ .params.prompt }}
-      Reply with exactly two lines and nothing else.
-      Line 1: a short kebab-case branch name (at most 5 words, no prefix).
-      Line 2: a commit title in the imperative mood (at most 60 characters).
+      Reply with one JSON object and nothing else:
+      {"branch": "<short kebab-case branch name, at most 5 words, no prefix>",
+       "title": "<commit title in the imperative mood, at most 60 characters>"}
 
   - id: branch   # sanitised, so it is safe inside shell commands; refuses a name that is already taken
     set: {branch: '{{ .steps.branch.output | trim }}'}
     run: |
-      {{- $first := .steps.naming.output | trim | splitList "\n" | first | lower -}}
+      {{- $first := .steps.naming.json.branch | toString | lower -}}
       printf 'feature/%s' '{{ regexReplaceAll "[^a-z0-9-]+" $first "-" | trimAll "-" | default "change" | trunc 40 | trimAll "-" }}'
 
   - id: branch_free   # a taken name would fail at `git worktree add` or at the push, after the work is done
@@ -123,40 +125,70 @@ steps:
     run: |
       git add -A
       git commit -F - <<'DEVFLOW_EOF'
-      {{ .steps.naming.output | trim | splitList "\n" | last }}
+      {{ .vars.title }}
       DEVFLOW_EOF
 
-  - id: review_loop   # review, fix the findings, at most 3 rounds; an unapproved result does not block the PR
+  - id: review_loop   # two reviewers in parallel, fix the findings, at most 3 rounds; an unapproved result does not block the PR
     allow_failure: true
     loop:
       max: 3
-      until: '{{ hasPrefix "APPROVED" (.steps.review.output | trim) }}'
+      until: '{{ and (eq .steps.review_code.json.verdict "approved") (eq .steps.review_tests.json.verdict "approved") }}'
       steps:
         - id: diff
           dir: '{{ .vars.wt }}'
           run: git diff origin/{{ .params.base }}...HEAD
-        - id: review
+        - id: reviews   # read-only agents, so they can share the worktree
           description: 'Review round {{ .loop.index }}/{{ .loop.max }}'
-          agent: *ro
+          parallel:
+            steps:
+              - id: review_code
+                output_format: json
+                agent: *ro
+                dir: '{{ .vars.wt }}'
+                prompt: |
+                  Review this change as a strict senior engineer. Look for bugs and missing error handling.
+                  Task: {{ .params.prompt }}
+                  Reply with one JSON object and nothing else:
+                  {"verdict": "approved" | "changes_requested", "issues": ["<concrete issue>", ...]}
+                  Use "approved" with an empty list if it is good to merge.
+                  Diff against {{ .params.base }}:
+                  {{ .steps.diff.output | trunc 60000 }}
+              - id: review_tests
+                output_format: json
+                agent: *ro
+                dir: '{{ .vars.wt }}'
+                prompt: |
+                  Review the tests of this change: are the new behaviour and the edge cases covered, and would
+                  the tests fail without the change? Ignore everything else.
+                  Task: {{ .params.prompt }}
+                  Reply with one JSON object and nothing else:
+                  {"verdict": "approved" | "changes_requested", "issues": ["<concrete issue>", ...]}
+                  Use "approved" with an empty list if the tests are good.
+                  Diff against {{ .params.base }}:
+                  {{ .steps.diff.output | trunc 60000 }}
+        - id: summary   # both verdicts in one step: results of parallel branches are not readable after the loop
+          output_format: json
           dir: '{{ .vars.wt }}'
-          prompt: |
-            Review this change as a strict senior engineer. Look for bugs, missing error handling,
-            missing tests and unclear code. Task: {{ .params.prompt }}
-            Reply with exactly APPROVED on the first line if it is good to merge.
-            Otherwise reply with CHANGES_REQUESTED on the first line, followed by a numbered list of
-            concrete issues.
-            Diff against {{ .params.base }}:
-            {{ .steps.diff.output | trunc 60000 }}
+          run: |
+            cat <<'DEVFLOW_EOF'
+            {{ dict "code" .steps.review_code.json "tests" .steps.review_tests.json | toJson }}
+            DEVFLOW_EOF
         - id: fix_review
-          when: '{{ not (hasPrefix "APPROVED" (.steps.review.output | trim)) }}'
+          when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") }}'
           dir: '{{ .vars.wt }}'
           prompt: |
             A code review found issues. Fix them in the current directory, then run `{{ .params.test_cmd }}` and make
             sure it passes. Do not commit and do not push.
-            Review:
-            {{ .steps.review.output }}
+            Code review:
+            {{- range .steps.review_code.json.issues }}
+            - {{ . }}
+            {{- end }}
+            Test review:
+            {{- range .steps.review_tests.json.issues }}
+            - {{ . }}
+            {{- end }}
         - id: commit_review
-          when: '{{ not (hasPrefix "APPROVED" (.steps.review.output | trim)) }}'
+          when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") }}'
           dir: '{{ .vars.wt }}'
           run: git add -A && { git diff --cached --quiet || git commit -m "Address review feedback"; }
 
@@ -214,23 +246,30 @@ steps:
     run: |
       {{ .params.test_cmd }} 2>&1 || { echo; echo "Tests fail. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
 
-  - id: push
-    dir: '{{ .vars.wt }}'
-    run: |
-      git push -u origin '{{ .vars.branch }}' 2>&1 || { echo; echo "Push failed. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
-
-  - id: pr_body
-    agent: *ro
-    dir: '{{ .vars.wt }}'
-    prompt: |
-      Write a pull request description in Markdown with the sections Summary, Changes, Testing and
-      Review. Task: {{ .params.prompt }}
-      Plan:
-      {{ .steps.plan.output }}
-      Final review verdict (mention it in the Review section, also if changes were still requested):
-      {{ .steps.review.output | trim | default "no review" }}
-      Diff against {{ .params.base }}:
-      {{ .steps.diff.output | trunc 40000 }}
+  - id: publish   # pushing and writing the PR text do not depend on each other
+    parallel:
+      steps:
+        - id: push
+          dir: '{{ .vars.wt }}'
+          run: |
+            git push -u origin '{{ .vars.branch }}' 2>&1 || { echo; echo "Push failed. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
+        - id: pr_body
+          agent: *ro
+          dir: '{{ .vars.wt }}'
+          prompt: |
+            Write a pull request description in Markdown with the sections Summary, Changes, Testing and
+            Review. Task: {{ .params.prompt }}
+            Plan:
+            {{ .steps.plan.output }}
+            Final review (mention it in the Review section, also if changes were still requested):
+            {{- if eq .steps.summary.status "success" }}
+            Code review: {{ .steps.summary.json.code.verdict }}, issues: {{ .steps.summary.json.code.issues | toJson }}
+            Test review: {{ .steps.summary.json.tests.verdict }}, issues: {{ .steps.summary.json.tests.issues | toJson }}
+            {{- else }}
+            no review result
+            {{- end }}
+            Diff against {{ .params.base }}:
+            {{ .steps.diff.output | trunc 40000 }}
 
   - id: pr
     dir: '{{ .vars.wt }}'
@@ -239,7 +278,7 @@ steps:
       {{ .steps.pr_body.output | trim }}
       DEVFLOW_EOF
       TITLE=$(cat <<'DEVFLOW_EOF'
-      {{ .steps.naming.output | trim | splitList "\n" | last }}
+      {{ .vars.title }}
       DEVFLOW_EOF
       )
       gh pr create --base {{ .params.base }} --head '{{ .vars.branch }}' --title "$TITLE" --body-file "$DEV_FLOW_RUN_DIR/pr-body.md" 2>&1 || { echo; echo "gh failed. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }

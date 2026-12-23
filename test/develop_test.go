@@ -22,7 +22,7 @@ case "$prompt" in
         *"Feedback to address"*) echo "1. create greet.txt (draft $np, revised: $(echo "$prompt" | sed -n '/Feedback to address/{n;p;}'))" ;;
         *) echo "1. create greet.txt (draft $np)" ;;
       esac ;;
-  *"short kebab-case"*) printf 'Add Greeting!!\nAdd greeting feature\n' ;;
+  *"short kebab-case"*) printf 'Sure, here it is: {"branch": "Add Greeting!!", "title": "Add greeting feature"}\n' ;;
   *"Implement this task"*) echo hello > greet.txt; [ "$REVIEW_BREAKS" = 1 ] && touch ok.txt; echo implemented ;;
   *"checks of the pull request"*) echo "ci fix" >> greet.txt; echo "fixed ci" ;;
   *"A human gave this hint"*) touch ok.txt; echo "applied the hint" ;;
@@ -31,7 +31,8 @@ case "$prompt" in
   *"A code review found issues"*) echo "reviewed" >> greet.txt; [ "$REVIEW_BREAKS" = 1 ] && rm -f ok.txt; echo addressed ;;
   *"Review this change"*)
       n=$(cat "$FAKE_DIR/reviews" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_DIR/reviews"
-      if [ "$n" -ge "$APPROVE_AT" ]; then echo APPROVED; else printf 'CHANGES_REQUESTED\n1. add docs\n'; fi ;;
+      if [ "$n" -ge "$APPROVE_AT" ]; then echo '{"verdict": "approved", "issues": []}'; else echo '{"verdict": "changes_requested", "issues": ["add docs"]}'; fi ;;
+  *"Review the tests of this change"*) echo '{"verdict": "approved", "issues": []}' ;;
   *"Write a pull request description"*) printf '%s\n' "$prompt" ;;
 esac
 `
@@ -274,7 +275,7 @@ func TestDevelopHappyPath(t *testing.T) {
 			t.Errorf("gh call missing %q: %s", want, gh)
 		}
 	}
-	if body := p.read("pr-body.md"); !strings.Contains(body, "APPROVED") || !strings.Contains(body, "create greet.txt") {
+	if body := p.read("pr-body.md"); !strings.Contains(body, "approved") || !strings.Contains(body, "create greet.txt") {
 		t.Errorf("PR body = %q", body)
 	}
 	// planning and review used the read-only agent, code changes the editing agent
@@ -310,7 +311,7 @@ func TestDevelopFailingTestsStopBeforePush(t *testing.T) {
 	if final, _ := r.Step("final_test"); final.Status != store.Failed || !strings.Contains(final.Output, "git worktree remove --force") {
 		t.Errorf("final_test = %+v", final)
 	}
-	if push, _ := r.Step("push"); push.Status != store.Pending {
+	if push, _ := r.Step("publish"); push.Status != store.Pending {
 		t.Errorf("push must not run: %+v", push)
 	}
 	if got := git(t, p.origin, "branch", "--list", "feature/*"); got != "" {
@@ -335,7 +336,7 @@ func TestDevelopUnapprovedReviewStillOpensPR(t *testing.T) {
 	if loop, _ := r.Step("review_loop"); loop.Status != store.Failed || len(loop.Iterations) != 3 {
 		t.Errorf("review_loop = %s with %d passes", loop.Status, len(loop.Iterations))
 	}
-	if body := p.read("pr-body.md"); !strings.Contains(body, "CHANGES_REQUESTED") {
+	if body := p.read("pr-body.md"); !strings.Contains(body, "changes_requested") {
 		t.Errorf("PR body must carry the verdict: %q", body)
 	}
 	if _, err := os.Stat(p.worktree(r)); !os.IsNotExist(err) {
