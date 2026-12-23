@@ -38,16 +38,23 @@ steps:                        # required, run in order
   `dev-flow pending`. It is stored as `name` in `run.json`. Only `.params.*` and `.run.id` are available
   (no `.steps`, no `.loop`).
 - `dev-flow run <workflow> --name "my run"` (and the `name` input of the MCP `run_workflow` tool) replaces
-  `run_name` for that run. The TUI cannot set a name; it always uses `run_name`.
-- Names are normalized when stored: control characters are removed, whitespace is collapsed to single
-  spaces, and the name is cut to 120 characters. Step descriptions get the same treatment, cut to 200.
+  `run_name` for that run. The TUI cannot set a name; it always uses `run_name`. An override that is empty
+  after normalization (only whitespace or control characters) is ignored with a warning.
+- Names are normalized when stored: ANSI escape sequences and control characters are removed, whitespace is
+  collapsed to single spaces, and the name is cut to 120 characters. Step descriptions get the same
+  treatment, cut to 200.
+- Names and descriptions are written to `run.json`, the window title and the terminal as they are: they are
+  never secret-masked. Do not use params that hold secrets in them.
 - `dev-flow runs` prints four tab-separated columns: id, workflow, status, name (empty without a name).
   `dev-flow pending` prints the name in the workflow column as `workflow: name`.
 - A step may have a `description` (templated like `prompt`, and checked when the workflow is loaded). It is
   rendered when the step starts, so it can use params, earlier step outputs and `.loop`, and is shown
   next to the step id and in the title of its output pane. It is rendered before `when` is evaluated, so a
   skipped step has one too. A `run_name` or description that fails to render stays empty and never fails
-  the run; the problem is stored in the run's `warnings` and `dev-flow run` prints it on stderr.
+  the run; the problem is stored in the run's `warnings` (duplicates are dropped, at most 10 are kept),
+  shown in the TUI under the run's header, and printed by `dev-flow run` on stderr.
+  A description of a loop step itself cannot use `.loop` (it is rejected when the workflow is loaded);
+  only the steps inside the loop can.
   Pending steps have no description until they start.
 
 ## Conditions and failures

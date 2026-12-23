@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Status values for runs and steps.
@@ -96,10 +99,13 @@ const (
 	MaxDescriptionLen = 200
 )
 
-// OneLine normalizes user-controlled text for storage: whitespace (tab,
-// newline ...) collapses to one space, other control characters (ESC ...)
-// vanish, the result is trimmed and cut to max runes ("…" marks a cut).
+// OneLine normalizes user-controlled text into one safe line. It is the single
+// implementation used by the engine, the CLI and the UI. ANSI escape sequences
+// are removed as a whole, whitespace (tab, newline ...) collapses to one space,
+// other control characters vanish, the result is trimmed and cut to max runes
+// ("…" marks a cut; max <= 0 means no limit).
 func OneLine(s string, max int) string {
+	s = ansi.Strip(s)
 	s = strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r) || r == '\u2028' || r == '\u2029':
@@ -174,6 +180,7 @@ func (r Run) Rows() []Row {
 // Clone returns a copy that shares no step state with r.
 func (r Run) Clone() Run {
 	r.Steps = cloneSteps(r.Steps)
+	r.Warnings = slices.Clone(r.Warnings)
 	return r
 }
 

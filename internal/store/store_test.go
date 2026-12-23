@@ -112,7 +112,14 @@ func TestRowsShowCurrentIteration(t *testing.T) {
 
 func TestCloneIsDeep(t *testing.T) {
 	r := loopRun()
+	r.Warnings = make([]string, 1, 4) // spare capacity: an append on the clone must not leak
+	r.Warnings[0] = "w"
 	c := r.Clone()
+	c.Warnings[0] = "changed"
+	c.Warnings = append(c.Warnings, "more")
+	if r.Warnings[0] != "w" || len(r.Warnings) != 1 || r.Warnings[:2][1] != "" {
+		t.Error("clone shares warnings with the original")
+	}
 	c.Steps[1].Iterations[0].Steps[0].Output = "changed"
 	c.Steps[0].Output = "changed"
 	if r.Steps[1].Iterations[0].Steps[0].Output != "f1" || r.Steps[0].Output != "A" {

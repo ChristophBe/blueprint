@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"text/template"
@@ -121,6 +122,24 @@ func (r *runner) mutate(f func()) {
 	f()
 }
 
+// maxWarnings caps run.Warnings: a description that fails inside a loop would
+// otherwise add a warning per iteration and step.
+const maxWarnings = 10
+
+// warn records a non-fatal problem. Duplicates are dropped and the list is capped.
+func (r *runner) warn(msg string) {
+	r.mutate(func() {
+		w := r.run.Warnings
+		switch {
+		case slices.Contains(w, msg):
+		case len(w) < maxWarnings:
+			r.run.Warnings = append(w, msg)
+		case len(w) == maxWarnings:
+			r.run.Warnings = append(w, "further warnings are not shown")
+		}
+	})
+}
+
 // defaultDeferTimeout bounds each deferred block, which runs detached from cancellation.
 const defaultDeferTimeout = 10 * time.Minute
 
@@ -159,14 +178,22 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	r := &runner{Engine: e, run: &run, env: []string{
 		"DEV_FLOW_RUN_ID=" + run.ID, "DEV_FLOW_RUN_DIR=" + e.Store.Dir(run.ID),
 	}}
+	// The name is rendered after run.ID is set (`.run.id` is available in run_name)
+	// and before the first r.save(), so the stored run carries it from the start.
+	// Keep it before r.save().
 	if e.RunName != "" {
-		run.Name = store.OneLine(e.RunName, store.MaxNameLen)
-	} else if wf.RunName != "" {
+		if run.Name = store.OneLine(e.RunName, store.MaxNameLen); run.Name == "" {
+			// only whitespace or control characters: say so instead of silently
+			// falling back to the workflow's run_name
+			r.warn("name override is empty after removing whitespace and control characters; using run_name")
+		}
+	}
+	if run.Name == "" && wf.RunName != "" {
 		// a name that fails to render must not block the run, but is reported
 		if n, err := r.render(wf.RunName, &scope{}); err == nil {
 			run.Name = store.OneLine(n, store.MaxNameLen)
 		} else {
-			run.Warnings = append(run.Warnings, fmt.Sprintf("run_name: %v", err))
+			r.warn(fmt.Sprintf("run_name: %v", err))
 		}
 	}
 	if err := r.save(); err != nil {
@@ -246,14 +273,11 @@ func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	// fails to render stays empty, is reported in the run's Warnings and never fails
 	// the step. It is rendered before `when`, so a skipped step still gets one.
 	if s.Description != "" {
-		d, err := r.render(s.Description, sc)
-		r.mutate(func() {
-			if err == nil {
-				res.Description = store.OneLine(d, store.MaxDescriptionLen)
-			} else {
-				r.run.Warnings = append(r.run.Warnings, fmt.Sprintf("step %q description: %v", s.ID, err))
-			}
-		})
+		if d, err := r.render(s.Description, sc); err != nil {
+			r.warn(fmt.Sprintf("step %q description: %v", s.ID, err))
+		} else {
+			r.mutate(func() { res.Description = store.OneLine(d, store.MaxDescriptionLen) })
+		}
 	}
 	if s.Defer != nil { // register; runs when the scope ends
 		sc.defers = append(sc.defers, deferred{step: s, res: res})

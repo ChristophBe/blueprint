@@ -19,7 +19,7 @@ func TestPendingAndRunsPrintSanitizedName(t *testing.T) {
 	}()
 	id := waitForPending(t, "ask")
 	_, text, _ := do("pending")
-	if want := id + "\task\tinput\tgate: evil name [31mred\tName?"; !strings.Contains(text, want) {
+	if want := id + "\task\tinput\tgate: evil name red\tName?"; !strings.Contains(text, want) {
 		t.Errorf("pending = %q, want %q", text, want)
 	}
 	_, text, _ = do("runs")

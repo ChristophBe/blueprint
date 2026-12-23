@@ -155,7 +155,7 @@ func titlePart(s string) string {
 
 // runTitle is the sanitized workflow name plus the run's name, if any.
 func runTitle(r store.Run) string {
-	if n := titlePart(oneLine(r.Name)); n != "" {
+	if n := titlePart(store.OneLine(r.Name, 0)); n != "" {
 		return titlePart(r.Workflow) + ": " + n
 	}
 	return titlePart(r.Workflow)

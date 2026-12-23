@@ -47,7 +47,9 @@ func WithName(name string) Option { return func(o *runOptions) { o.name = name }
 
 // Run executes the named workflow. onUpdate (optional) sees every state change.
 // The run is returned even when it failed. The TUI starts runs through this
-// method, so it cannot name them; it always uses the workflow's run_name.
+// method and uses the workflow's run_name; a per-run name override (RunWith,
+// WithName) is out of scope for the TUI, whose param prompts do not ask for one.
+// Problems with the name are shown in the TUI as run warnings.
 func (a App) Run(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run)) (store.Run, error) {
 	return a.RunWith(ctx, name, params, onUpdate)
 }

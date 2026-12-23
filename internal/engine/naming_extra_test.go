@@ -40,11 +40,11 @@ func TestNameAndDescriptionAreNormalizedAndCapped(t *testing.T) {
 	run, _ := Engine{Exec: &fakeExec{}, Store: &memStore{}, RunName: "  a\tb\n\x1b[31mc  " + long}.Run(context.Background(),
 		wf(t, "name: n\nparams: {p: {}}\nsteps: [{id: a, description: '{{.params.p}}', run: echo}]"),
 		map[string]string{"p": "l1\nl2\x1b[0m " + long})
-	if !strings.HasPrefix(run.Name, "a b [31mc xxx") || len([]rune(run.Name)) != store.MaxNameLen || !strings.HasSuffix(run.Name, "…") {
+	if !strings.HasPrefix(run.Name, "a b c xxx") || len([]rune(run.Name)) != store.MaxNameLen || !strings.HasSuffix(run.Name, "…") {
 		t.Errorf("name = %q", run.Name)
 	}
 	d := run.Steps[0].Description
-	if !strings.HasPrefix(d, "l1 l2[0m xxx") || len([]rune(d)) != store.MaxDescriptionLen || strings.ContainsAny(d, "\n\x1b") {
+	if !strings.HasPrefix(d, "l1 l2 xxx") || len([]rune(d)) != store.MaxDescriptionLen || strings.ContainsAny(d, "\n\x1b") {
 		t.Errorf("description = %q", d)
 	}
 }
