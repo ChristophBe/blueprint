@@ -1,7 +1,7 @@
 package ui
 
 import (
-	"strconv"
+	"errors"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -32,9 +32,10 @@ func (f *field) value() string {
 	return f.ti.Value()
 }
 
-// isLong decides which params get a textarea: prompts and defaults with newlines.
-func isLong(name string, p workflow.Param) bool {
-	return strings.Contains(strings.ToLower(name), "prompt") || strings.Contains(p.Default, "\n")
+// isLong decides which params get a textarea: those declared `multiline: true`
+// and those whose default has a newline. The name plays no role.
+func isLong(p workflow.Param) bool {
+	return p.Multiline || strings.Contains(p.Default, "\n")
 }
 
 // form shows all params of a workflow at once.
@@ -50,7 +51,7 @@ func newForm(wf workflow.Workflow, values map[string]string) *form {
 	f := &form{wf: wf}
 	for _, n := range wf.ParamNames() {
 		p := wf.Params[n]
-		fd := &field{name: n, p: p, long: isLong(n, p)}
+		fd := &field{name: n, p: p, long: isLong(p)}
 		if fd.long {
 			fd.ta = textarea.New()
 			fd.ta.ShowLineNumbers = false
@@ -146,11 +147,14 @@ func (f *form) validate() (map[string]string, bool) {
 	f.err = ""
 	out, err := f.wf.ResolveParams(in)
 	if err != nil {
-		for i, fd := range f.fields {
-			if strings.Contains(err.Error(), strconv.Quote(fd.name)) {
-				fd.err = err.Error()
-				f.focusField(i)
-				return nil, false
+		var pe *workflow.ParamError
+		if errors.As(err, &pe) {
+			for i, fd := range f.fields {
+				if fd.name == pe.Param {
+					fd.err = err.Error()
+					f.focusField(i)
+					return nil, false
+				}
 			}
 		}
 		f.err = err.Error()
@@ -187,7 +191,9 @@ func (f *form) view(_ Model, w, h int) []string {
 		start := len(body)
 		body = append(body, cursorLine(i == f.cur, label))
 		if fd.long {
-			fd.ta.SetWidth(max(w-4, 8))
+			if tw := max(w-4, 8); tw != fd.ta.Width() {
+				fd.ta.SetWidth(tw)
+			}
 			body = append(body, strings.Split(fd.ta.View(), "\n")...)
 		} else {
 			fd.ti.Width = max(w-6, 4)

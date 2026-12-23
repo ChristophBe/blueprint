@@ -10,6 +10,13 @@ import (
 	"github.com/ChristophBe/dev-flow/internal/store"
 )
 
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
 // statusLine is the status bar: the selected run's status, progress and time
 // on the left, what needs attention on the right.
 func (m Model) statusLine(w int) string {

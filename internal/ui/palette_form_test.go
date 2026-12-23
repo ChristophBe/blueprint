@@ -148,7 +148,7 @@ func TestFormRequiredAndInlineErrors(t *testing.T) {
 }
 
 func TestFormLongParamIsMultiLine(t *testing.T) {
-	const wfPrompt = "name: flow\nparams: {prompt: {required: true}, base: {default: main}}\nsteps: [{id: a, run: x}]"
+	const wfPrompt = "name: flow\nparams: {prompt: {required: true, multiline: true}, base: {default: main}}\nsteps: [{id: a, run: x}]"
 	d, f := openForm(t, wfPrompt)
 	if !f.fields[1].long || f.fields[0].long { // base, prompt
 		t.Fatalf("long = %v %v", f.fields[0].long, f.fields[1].long)

@@ -10,7 +10,7 @@ import (
 )
 
 // statusFilters are the values of the `s` key, in cycling order.
-var statusFilters = []string{"all", "running", "waiting", "failed"}
+var statusFilters = []string{"all", "running", "waiting", "failed", "success"}
 
 // statusOf is the status a run is filtered by: waiting is a live run with an
 // open question, otherwise the run's own status.
@@ -56,7 +56,10 @@ func (m Model) visible() []int {
 	return out
 }
 
-// fixSel moves the selection to a shown run when the filter hides the selected one.
+// fixSel moves the selection to a shown run when the filter hides the selected
+// one. If the filter hides every run the selection stays, but selected()
+// reports none, so no action (cancel, rerun, title, status) applies to a run
+// the user cannot see.
 func (m *Model) fixSel() {
 	vis := m.visible()
 	if len(vis) == 0 {
@@ -96,11 +99,4 @@ func (m Model) filterLine() string {
 		s += fmt.Sprintf(" [%s]", f)
 	}
 	return s
-}
-
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return "1 " + one
-	}
-	return fmt.Sprintf("%d %s", n, many)
 }
