@@ -42,19 +42,22 @@ type Option func(*runOptions)
 
 type runOptions struct{ name string }
 
-// WithName names the run, replacing the workflow's run_name.
+// WithName names the run, replacing the workflow's run_name. The name is
+// normalized to one line (store.OneLine). An empty name is a no-op: the
+// workflow's run_name applies. A name that is blank after normalization is
+// ignored with a run warning.
 func WithName(name string) Option { return func(o *runOptions) { o.name = name } }
 
-// Run executes the named workflow. onUpdate (optional) sees every state change.
-// The run is returned even when it failed. The TUI starts runs through this
-// method and uses the workflow's run_name; a per-run name override (RunWith,
-// WithName) is out of scope for the TUI, whose param prompts do not ask for one.
-// Problems with the name are shown in the TUI as run warnings.
+// Run executes the named workflow, see RunWith. It uses the workflow's run_name.
 func (a App) Run(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run)) (store.Run, error) {
 	return a.RunWith(ctx, name, params, onUpdate)
 }
 
-// RunWith is Run with options, e.g. WithName.
+// RunWith executes the named workflow. onUpdate (optional) sees every state
+// change and must not block. The run is returned even when it failed; a zero
+// run (empty ID) means it never started (unknown workflow, bad params).
+// Problems with the run's name or step descriptions never fail the run: they
+// are recorded in the run's Warnings.
 func (a App) RunWith(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run), opts ...Option) (store.Run, error) {
 	var o runOptions
 	for _, f := range opts {

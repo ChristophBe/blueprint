@@ -99,11 +99,16 @@ const (
 	MaxDescriptionLen = 200
 )
 
+// NoLimit as the max of OneLine means "do not cut". Any max <= 0 means the
+// same, so never pass a computed width without checking it first.
+const NoLimit = 0
+
 // OneLine normalizes user-controlled text into one safe line. It is the single
 // implementation used by the engine, the CLI and the UI. ANSI escape sequences
 // are removed as a whole, whitespace (tab, newline ...) collapses to one space,
 // other control characters vanish, the result is trimmed and cut to max runes
-// ("…" marks a cut; max <= 0 means no limit).
+// ("…" marks a cut; max <= NoLimit, i.e. 0 or less, means no limit). A cut is
+// trimmed again, so the result may be shorter than max.
 func OneLine(s string, max int) string {
 	s = ansi.Strip(s)
 	s = strings.Map(func(r rune) rune {
@@ -244,7 +249,31 @@ func (s Store) Get(id string) (Run, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return Run{}, fmt.Errorf("get run %s: %w", id, err)
 	}
-	return r, nil
+	return r.Normalize(), nil
+}
+
+// Normalize sanitizes the user-controlled texts of a run (name, step
+// descriptions, warnings). The engine already stores them sanitized; this
+// covers runs written by older versions or edited by hand, so everything that
+// reads a run from disk can show these texts without sanitizing them again.
+func (r Run) Normalize() Run {
+	r = r.Clone()
+	r.Name = OneLine(r.Name, MaxNameLen)
+	for i, w := range r.Warnings {
+		r.Warnings[i] = OneLine(w, MaxDescriptionLen)
+	}
+	var norm func([]StepResult)
+	norm = func(steps []StepResult) {
+		for i := range steps {
+			steps[i].Description = OneLine(steps[i].Description, MaxDescriptionLen)
+			for j := range steps[i].Iterations {
+				norm(steps[i].Iterations[j].Steps)
+			}
+			norm(steps[i].Deferred)
+		}
+	}
+	norm(r.Steps)
+	return r
 }
 
 // List returns all runs, newest (by start time) first.

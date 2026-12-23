@@ -274,6 +274,9 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 
 func printRun(w io.Writer, r store.Run) {
 	fmt.Fprintf(w, "run %s: %s\n", r.ID, r.Status)
+	if r.Name != "" {
+		fmt.Fprintf(w, "name: %s\n", clean(r.Name))
+	}
 	for _, row := range r.Rows() {
 		note := ""
 		if row.Step.Max > 0 {
@@ -286,6 +289,7 @@ func printRun(w io.Writer, r store.Run) {
 func cmdRuns(a app.App, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("runs", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print JSON")
+	names := fs.Bool("names", false, "add the run name as a trailing column")
 	if code, done := parseFlags(fs, args, stderr); done {
 		return code
 	}
@@ -297,9 +301,14 @@ func cmdRuns(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, printJSON(stdout, runs))
 	}
 	for _, r := range runs {
-		// always four columns (the name may be empty), so rows are never ragged;
-		// older stored runs may hold unsanitized names
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", r.ID, r.Workflow, r.Status, store.OneLine(r.Name, store.MaxNameLen))
+		// three columns, as before; with --names a fourth, trailing one holds the
+		// name (always present, empty without a name, so rows are never ragged).
+		// Names are sanitized when a run is loaded (store.Run.Normalize).
+		if *names {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", r.ID, r.Workflow, r.Status, r.Name)
+		} else {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\n", r.ID, r.Workflow, r.Status)
+		}
 	}
 	return 0
 }
@@ -358,7 +367,7 @@ func progressPrinter(w io.Writer) func(store.Run) {
 				// they get no start marker (the question is announced separately)
 				// and no duration, only their end line.
 				if s.Kind == "" && (s.Status == store.Running || !s.Started.IsZero()) {
-					fmt.Fprintf(w, "▶ %s\n", clean(s.ID))
+					fmt.Fprintf(w, "▶ %s%s\n", clean(s.ID), describe(s))
 				}
 			}
 			out := s.Output
@@ -388,6 +397,14 @@ func progressPrinter(w io.Writer) func(store.Run) {
 			}
 		}
 	}
+}
+
+// describe is the step's rendered description as " — text", or "".
+func describe(s store.StepResult) string {
+	if s.Description == "" {
+		return ""
+	}
+	return " — " + clean(s.Description)
 }
 
 // clean drops control characters (ESC, BEL, CR, C1 ...) except newline and
@@ -514,6 +531,7 @@ func announceWaiting(stderr io.Writer) func(store.Run) {
 func cmdPending(a app.App, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pending", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print JSON")
+	names := fs.Bool("names", false, "add the run name as a trailing column")
 	if code, done := parseFlags(fs, args, stderr); done {
 		return code
 	}
@@ -528,11 +546,13 @@ func cmdPending(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, printJSON(stdout, ps))
 	}
 	for _, p := range ps {
-		label := p.Workflow
-		if n := store.OneLine(p.Name, store.MaxNameLen); n != "" {
-			label += ": " + n // the name is merged into the workflow column
+		// the five columns are unchanged; with --names the name is a sixth,
+		// trailing one (always present, empty without a name)
+		line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", p.RunID, p.Step, p.Kind, p.Workflow, strings.ReplaceAll(strings.TrimSpace(p.Question), "\n", " ⏎ "))
+		if *names {
+			line += "\t" + p.Name // sanitized when the run was loaded
 		}
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", p.RunID, p.Step, p.Kind, label, strings.ReplaceAll(strings.TrimSpace(p.Question), "\n", " ⏎ "))
+		fmt.Fprintln(stdout, line)
 	}
 	return 0
 }

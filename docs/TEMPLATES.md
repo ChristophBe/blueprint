@@ -44,15 +44,23 @@ steps:                        # required, run in order
   collapsed to single spaces, and the name is cut to 120 characters. Step descriptions get the same
   treatment, cut to 200.
 - Names and descriptions are written to `run.json`, the window title and the terminal as they are: they are
-  never secret-masked. Do not use params that hold secrets in them.
-- `dev-flow runs` prints four tab-separated columns: id, workflow, status, name (empty without a name).
-  `dev-flow pending` prints the name in the workflow column as `workflow: name`.
+  never secret-masked. For that reason a description may not use step outputs: only `.steps.<id>.status` and
+  `.steps.<id>.iterations` are allowed, anything else under `.steps` is rejected when the workflow is
+  loaded. Params are stored in `run.json` anyway, but do not put params that hold secrets in names.
+- `dev-flow runs` and `dev-flow pending` keep their columns (id, workflow, status; and run, step, kind,
+  workflow, question). `--names` appends the name as one more, trailing tab-separated column (empty
+  without a name), so existing parsers keep working. `--json` always has `name`.
 - A step may have a `description` (templated like `prompt`, and checked when the workflow is loaded). It is
-  rendered when the step starts, so it can use params, earlier step outputs and `.loop`, and is shown
-  next to the step id and in the title of its output pane. It is rendered before `when` is evaluated, so a
-  skipped step has one too. A `run_name` or description that fails to render stays empty and never fails
-  the run; the problem is stored in the run's `warnings` (duplicates are dropped, at most 10 are kept),
-  shown in the TUI under the run's header, and printed by `dev-flow run` on stderr.
+  rendered when the step starts, so it can use params, `.loop` and the status of earlier steps, and is shown
+  next to the step id and in the title of its output pane in the TUI, and after the step id in the progress
+  of `dev-flow run` (`▶ id — description`). `dev-flow run` also prints `name: ...` in its text result.
+  It is rendered before `when` is evaluated, so a
+  skipped step has one too. Syntax, undeclared params and unknown functions are checked when the workflow
+  is loaded and fail the load. A failure that only happens when rendering (e.g. `required`) is deliberately
+  not fatal: a name or description is a label, so it stays empty and never fails the run. The problem is
+  stored in the run's `warnings` (duplicates are dropped, at most 10 are kept), shown in the TUI under the
+  run's header, printed by `dev-flow run` on stderr (also with `--quiet` and `--json`; only the progress is
+  silenced) and included in the JSON run, so a script can see that the run is unnamed.
   A description of a loop step itself cannot use `.loop` (it is rejected when the workflow is loaded);
   only the steps inside the loop can.
   Pending steps have no description until they start.

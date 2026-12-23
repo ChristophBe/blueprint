@@ -17,7 +17,7 @@ steps:
     description: "look at {{.params.issue}}"
     run: echo hi
   - id: b
-    description: "after {{.steps.a.output}}"
+    description: "after {{.steps.a.status}}"
     run: echo b
   - id: l
     loop:
@@ -40,7 +40,7 @@ func TestRunNameAndDescriptions(t *testing.T) {
 	if s, _ := run.Step("a"); s.Description != "look at 42" {
 		t.Errorf("a = %q", s.Description)
 	}
-	if s, _ := run.Step("b"); s.Description != "after HI" {
+	if s, _ := run.Step("b"); s.Description != "after success" {
 		t.Errorf("b = %q", s.Description)
 	}
 	if got := run.Steps[2].Iterations[1].Steps[0].Description; got != "pass 2" {

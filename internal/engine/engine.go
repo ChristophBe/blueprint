@@ -128,6 +128,7 @@ const maxWarnings = 10
 
 // warn records a non-fatal problem. Duplicates are dropped and the list is capped.
 func (r *runner) warn(msg string) {
+	msg = store.OneLine(msg, store.MaxDescriptionLen)
 	r.mutate(func() {
 		w := r.run.Warnings
 		switch {

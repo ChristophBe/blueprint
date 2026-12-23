@@ -12,7 +12,7 @@ func TestRunNameAllowsOnlyParamsAndRunID(t *testing.T) {
 }
 
 func TestDescriptionAndRunNameValidation(t *testing.T) {
-	ok := "name: n\nrun_name: 'x {{.params.p}}'\nparams: {p: {}}\nsteps: [{id: a, description: 'd {{.params.p}}', run: x}, {id: b, description: '{{.steps.a.output}}', run: y}]"
+	ok := "name: n\nrun_name: 'x {{.params.p}}'\nparams: {p: {}}\nsteps: [{id: a, description: 'd {{.params.p}}', run: x}, {id: b, description: '{{.steps.a.status}}', run: y}]"
 	w, err := Parse([]byte(ok))
 	if err != nil || w.RunName == "" || w.Steps[0].Description == "" {
 		t.Fatalf("valid: %+v %v", w, err)

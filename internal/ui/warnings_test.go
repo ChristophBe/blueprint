@@ -11,6 +11,7 @@ func TestWarningsAreShownInTheMainPane(t *testing.T) {
 	base := fixClock(t)
 	run := runningRun(base)
 	run.Warnings = []string{"run_name: boom\x1b[31m", "two", "three", "four", "five"}
+	run = run.Normalize() // the UI shows texts as loaded; the store sanitizes them
 	m, _ := liveModel(t, run)
 	lines := m.mainPane(60, 20)
 	v := strings.Join(lines, "\n")

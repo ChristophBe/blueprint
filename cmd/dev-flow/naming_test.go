@@ -18,11 +18,11 @@ func TestPendingAndRunsPrintSanitizedName(t *testing.T) {
 		done <- run([]string{"run", "gate", "--name", "  evil\tname\n\x1b[31mred  "}, &out, &errOut)
 	}()
 	id := waitForPending(t, "ask")
-	_, text, _ := do("pending")
-	if want := id + "\task\tinput\tgate: evil name red\tName?"; !strings.Contains(text, want) {
+	_, text, _ := do("pending", "--names")
+	if want := id + "\task\tinput\tgate\tName?\tevil name red\n"; !strings.Contains(text, want) {
 		t.Errorf("pending = %q, want %q", text, want)
 	}
-	_, text, _ = do("runs")
+	_, text, _ = do("runs", "--names")
 	for _, l := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 		if n := strings.Count(l, "\t"); n != 3 {
 			t.Errorf("runs row %q has %d tabs, want 3", l, n)
@@ -37,10 +37,15 @@ func TestPendingAndRunsPrintSanitizedName(t *testing.T) {
 	<-done
 }
 
-func TestRunsAlwaysHasNameColumn(t *testing.T) {
+// `runs` keeps its three columns; --names adds a fourth, even for unnamed runs.
+func TestRunsNameColumnOnlyWithFlag(t *testing.T) {
 	project(t)
 	do("run", "ok", "-p", "who=a")
 	_, out, _ := do("runs")
+	if strings.Count(strings.TrimSuffix(out, "\n"), "\t") != 2 {
+		t.Errorf("runs row = %q, want 3 columns", out)
+	}
+	_, out, _ = do("runs", "--names")
 	if strings.Count(strings.TrimSuffix(out, "\n"), "\t") != 3 {
 		t.Errorf("unnamed run row = %q, want 4 columns", out)
 	}
@@ -79,7 +84,7 @@ func TestRunNameFlagAndRunsOutput(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &r) != nil || r.Name != "mine" {
 		t.Fatalf("--name: %d %q", code, out)
 	}
-	if _, out, _ = do("runs"); !strings.Contains(out, "\tmine\n") || !strings.Contains(out, "\tfor Ada\n") {
+	if _, out, _ = do("runs", "--names"); !strings.Contains(out, "\tmine\n") || !strings.Contains(out, "\tfor Ada\n") {
 		t.Errorf("runs lacks names: %q", out)
 	}
 }

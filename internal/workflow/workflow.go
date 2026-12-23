@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"text/template"
 	"time"
 
@@ -176,6 +177,11 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 			return err
 		}
 	}
+	// A description is stored and shown unmasked, so it must not embed a step's
+	// output (which may hold secrets); status and iterations are fine.
+	if usesStepOutput(s.Description) {
+		return fmt.Errorf("step %q: description may only use .steps.<id>.status and .steps.<id>.iterations, not step outputs (descriptions are stored and shown unmasked)", s.ID)
+	}
 	if v.inDefer && (unsafeRunRef(s.Run) || unsafeRunRef(s.Dir)) {
 		return fmt.Errorf("step %q: do not use {{.run.error}} (or .run as a whole) in a shell command (it is not quoted and can inject code); use \"$DEV_FLOW_RUN_ERROR\"", s.ID)
 	}
@@ -186,6 +192,14 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 		return nil
 	}
 	return v.loop(s, visible, inLoop)
+}
+
+// safeStepRef matches the .steps references a description may use.
+var safeStepRef = regexp.MustCompile(`\.steps\.[A-Za-z0-9_]+\.(?:status|iterations)\b`)
+
+// usesStepOutput reports whether text reads .steps other than status/iterations.
+func usesStepOutput(text string) bool {
+	return strings.Contains(safeStepRef.ReplaceAllString(text, ""), ".steps")
 }
 
 // unsafeRunRef reports whether text uses .run other than .run.id/.dir/.status.

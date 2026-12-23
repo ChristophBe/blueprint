@@ -74,7 +74,7 @@ func (m Model) sidebar(w, h int) []string {
 			suffix = ""
 		}
 		room := max(w-2-ansi.StringWidth(suffix), 1)
-		label := ansi.Truncate(icon+" "+runLabel(r), room, "…") + dimStyle.Render(suffix)
+		label := ansi.Truncate(icon+" "+runLabel(r, nil), room, "…") + dimStyle.Render(suffix)
 		lines = append(lines, cursorLine(i == m.sel, label))
 	}
 	return lines
@@ -101,7 +101,7 @@ func (m Model) mainPane(w, h int) []string {
 	}
 	rest += dimStyle.Render("  " + r.ID)
 	head := titleStyle.Render(r.Workflow)
-	if n := store.OneLine(r.Name, 0); n != "" {
+	if n := r.Name; n != "" {
 		// the name is clipped so that status, time and id stay visible
 		room := w - ansi.StringWidth(r.Workflow) - 1 - ansi.StringWidth(rest)
 		if room >= 4 {
@@ -118,7 +118,7 @@ func (m Model) mainPane(w, h int) []string {
 			lines = append(lines, dimStyle.Render(fmt.Sprintf("  … %d more warnings", len(r.Warnings)-i)))
 			break
 		}
-		lines = append(lines, warnStyle.Render(ansi.Truncate("! "+store.OneLine(wn, 0), max(w, 1), "…")))
+		lines = append(lines, warnStyle.Render(ansi.Truncate("! "+wn, max(w, 1), "…")))
 	}
 	lines = append(lines, "")
 
@@ -136,7 +136,7 @@ func (m Model) mainPane(w, h int) []string {
 			tail += "  " + elapsed(s.Started)
 		}
 		// the description is clipped so that the iteration count and the time stay visible
-		if d := store.OneLine(s.Description, 0); d != "" {
+		if d := s.Description; d != "" {
 			if room := w - 2 - ansi.StringWidth(line) - ansi.StringWidth(tail) - 2; room >= 2 {
 				line += dimStyle.Render("  " + ansi.Truncate(d, room, "…"))
 			}
@@ -156,7 +156,7 @@ func (m Model) mainPane(w, h int) []string {
 		}
 		if avail := h - len(lines) - 2; avail > 0 && out != "" {
 			title := "─ " + rows[cursor].Step.ID + " ─"
-			if d := store.OneLine(rows[cursor].Step.Description, 0); d != "" {
+			if d := rows[cursor].Step.Description; d != "" {
 				title = "─ " + rows[cursor].Step.ID + ": " + d + " ─"
 			}
 			lines = append(lines, "", dimStyle.Render(ansi.Truncate(title, max(w, 1), "…")))
@@ -358,11 +358,16 @@ func clean(s string) string {
 }
 
 // runLabel is the workflow name, followed by the run's own name when it has one.
-func runLabel(r store.Run) string {
-	if n := store.OneLine(r.Name, 0); n != "" {
-		return r.Workflow + ": " + n
+// The name was sanitized when it was stored or loaded (store.Run.Normalize).
+// clip (optional) is applied to both parts, e.g. titlePart for the window title.
+func runLabel(r store.Run, clip func(string) string) string {
+	if clip == nil {
+		clip = func(s string) string { return s }
 	}
-	return r.Workflow
+	if r.Name != "" {
+		return clip(r.Workflow) + ": " + clip(r.Name)
+	}
+	return clip(r.Workflow)
 }
 
 // fit clips s to n cells and pads it with spaces to exactly n cells.

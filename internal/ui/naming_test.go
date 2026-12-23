@@ -28,6 +28,7 @@ func TestNameAndDescriptionAreShown(t *testing.T) {
 	run := runningRun(base)
 	run.Name = "issue 42"
 	run.Steps[1].Description = "build\x1b[31m it\nnow"
+	run = run.Normalize() // the UI shows texts as loaded; the store sanitizes them
 	m, _ := liveModel(t, run)
 	if want := "● dev-flow · develop: issue 42 · implement"; m.windowTitle() != want {
 		t.Errorf("title = %q, want %q", m.windowTitle(), want)
