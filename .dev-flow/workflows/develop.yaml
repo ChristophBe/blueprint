@@ -101,7 +101,40 @@ steps:
       {{ .steps.naming.output | trim | splitList "\n" | last }}
       DEVFLOW_EOF
 
-  - id: test_loop   # run the tests, let the agent fix failures, at most 3 rounds
+  - id: review_loop   # review, fix the findings, at most 3 rounds; an unapproved result does not block the PR
+    allow_failure: true
+    loop:
+      max: 3
+      until: '{{ hasPrefix "APPROVED" (.steps.review.output | trim) }}'
+      steps:
+        - id: diff
+          dir: '{{ .run.dir }}/worktree'
+          run: git diff main...HEAD
+        - id: review
+          agent: *ro
+          dir: '{{ .run.dir }}/worktree'
+          prompt: |
+            Review this change as a strict senior engineer. Look for bugs, missing error handling,
+            missing tests and unclear code. Task: {{ .params.prompt }}
+            Reply with exactly APPROVED on the first line if it is good to merge.
+            Otherwise reply with CHANGES_REQUESTED on the first line, followed by a numbered list of
+            concrete issues.
+            Diff against main:
+            {{ .steps.diff.output | trunc 60000 }}
+        - id: fix_review
+          when: '{{ not (hasPrefix "APPROVED" (.steps.review.output | trim)) }}'
+          dir: '{{ .run.dir }}/worktree'
+          prompt: |
+            A code review found issues. Fix them in the current directory, then run `make test` and make
+            sure it passes. Do not commit and do not push.
+            Review:
+            {{ .steps.review.output }}
+        - id: commit_review
+          when: '{{ not (hasPrefix "APPROVED" (.steps.review.output | trim)) }}'
+          dir: '{{ .run.dir }}/worktree'
+          run: git add -A && { git diff --cached --quiet || git commit -m "Address review feedback"; }
+
+  - id: test_loop   # tests run after the review fixes, so they cover the final code; the agent fixes failures, at most 3 rounds
     allow_failure: true   # a still failing suite is reported by final_test with a hint
     loop:
       max: 3
@@ -150,40 +183,7 @@ steps:
     dir: '{{ .run.dir }}/worktree'
     run: git add -A && { git diff --cached --quiet || git commit -m "Fix failing tests with human hint"; }
 
-  - id: review_loop   # review, fix the findings, at most 3 rounds; an unapproved result does not block the PR
-    allow_failure: true
-    loop:
-      max: 3
-      until: '{{ hasPrefix "APPROVED" (.steps.review.output | trim) }}'
-      steps:
-        - id: diff
-          dir: '{{ .run.dir }}/worktree'
-          run: git diff main...HEAD
-        - id: review
-          agent: *ro
-          dir: '{{ .run.dir }}/worktree'
-          prompt: |
-            Review this change as a strict senior engineer. Look for bugs, missing error handling,
-            missing tests and unclear code. Task: {{ .params.prompt }}
-            Reply with exactly APPROVED on the first line if it is good to merge.
-            Otherwise reply with CHANGES_REQUESTED on the first line, followed by a numbered list of
-            concrete issues.
-            Diff against main:
-            {{ .steps.diff.output | trunc 60000 }}
-        - id: fix_review
-          when: '{{ not (hasPrefix "APPROVED" (.steps.review.output | trim)) }}'
-          dir: '{{ .run.dir }}/worktree'
-          prompt: |
-            A code review found issues. Fix them in the current directory, then run `make test` and make
-            sure it passes. Do not commit and do not push.
-            Review:
-            {{ .steps.review.output }}
-        - id: commit_review
-          when: '{{ not (hasPrefix "APPROVED" (.steps.review.output | trim)) }}'
-          dir: '{{ .run.dir }}/worktree'
-          run: git add -A && { git diff --cached --quiet || git commit -m "Address review feedback"; }
-
-  - id: final_test   # hard gate: nothing is pushed unless the tests pass
+  - id: final_test   # hard gate: nothing is pushed unless the tests pass (after a hint, this is the retry)
     dir: '{{ .run.dir }}/worktree'
     run: |
       make test 2>&1 || { echo; echo "Tests fail. The worktree is kept: git worktree remove --force '{{ .run.dir }}/worktree'"; exit 1; }
