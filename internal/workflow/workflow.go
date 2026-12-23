@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"text/template"
 	"time"
 
@@ -28,6 +29,7 @@ type Param struct {
 // question for a human: Input (free text, Default if left empty) or Approve
 // (approve, or reject with a comment). When is an optional condition;
 // AllowFailure lets the run continue after a failure.
+// Wait sleeps for a duration such as "30s" (templated), to pace polling loops.
 // Dir runs the step in another directory, Agent overrides the workflow's agent.
 type Step struct {
 	ID           string `yaml:"id" json:"id"`
@@ -42,6 +44,7 @@ type Step struct {
 	Approve      string `yaml:"approve" json:"approve,omitempty"` // question; reject = failed step
 	Default      string `yaml:"default" json:"default,omitempty"` // answer used when an input is left empty
 	Defer        *Defer `yaml:"defer" json:"defer,omitempty"`
+	Wait         string `yaml:"wait" json:"wait,omitempty"` // duration to sleep (templated)
 }
 
 // Defer holds steps that run when the enclosing scope (the workflow or one loop
@@ -146,13 +149,13 @@ func (v *validator) steps(steps []Step, visible map[string]bool, inLoop bool) er
 
 func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	kinds := 0
-	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Defer != nil, s.Input != "", s.Approve != ""} {
+	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Defer != nil, s.Input != "", s.Approve != "", s.Wait != ""} {
 		if set {
 			kinds++
 		}
 	}
 	if kinds != 1 {
-		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, defer, input or approve", s.ID)
+		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, defer, input, approve or wait", s.ID)
 	}
 	if s.Default != "" && s.Input == "" {
 		return fmt.Errorf("step %q: default only applies to input steps", s.ID)
@@ -160,13 +163,21 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.Dir != "" && (s.Input != "" || s.Approve != "") {
 		return fmt.Errorf("step %q: dir does not apply to input/approve steps", s.ID)
 	}
+	if s.Dir != "" && s.Wait != "" {
+		return fmt.Errorf("step %q: dir does not apply to wait steps", s.ID)
+	}
+	if s.Wait != "" && !strings.Contains(s.Wait, "{{") { // templated values are checked at run time
+		if d, err := time.ParseDuration(s.Wait); err != nil || d <= 0 {
+			return fmt.Errorf("step %q: wait %q must be a positive duration like 30s", s.ID, s.Wait)
+		}
+	}
 	if s.Agent != "" && s.Prompt == "" {
 		return fmt.Errorf("step %q: agent only applies to prompt steps", s.ID)
 	}
 	if s.Dir != "" && s.Loop != nil {
 		return fmt.Errorf("step %q: dir does not apply to loops (set it on the inner steps)", s.ID)
 	}
-	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve} {
+	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Wait} {
 		if err := v.text(s.ID, text, visible, inLoop); err != nil {
 			return err
 		}

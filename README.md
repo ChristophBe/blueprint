@@ -25,7 +25,7 @@ steps:
     run: go test ./...
 ```
 
-- A step has exactly one of `run` (shell), `prompt` (agent), `loop` (repeat inner steps),
+- A step has exactly one of `run` (shell), `prompt` (agent), `loop` (repeat inner steps), `wait` (sleep, to pace polling loops, see [wait](docs/TEMPLATES.md#wait)),
   `input` (ask a human for text) or `approve` (ask a human to approve or reject, see [human gates](docs/TEMPLATES.md#human-gates)).
 - `when:` skips a step, `allow_failure: true` lets the run continue after a failure, and
   `loop: {max, until}` repeats steps until a result or counter condition is met

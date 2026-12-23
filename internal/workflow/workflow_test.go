@@ -30,6 +30,18 @@ func TestParseValid(t *testing.T) {
 	}
 }
 
+func TestParseWait(t *testing.T) {
+	for _, y := range []string{
+		"name: n\nsteps: [{id: a, wait: 30s}]",
+		"name: n\nparams: {delay: {default: 5s}}\nsteps: [{id: a, wait: '{{.params.delay}}'}]",
+	} {
+		w, err := Parse([]byte(y))
+		if err != nil || w.Steps[0].Wait == "" {
+			t.Errorf("%q: %+v err = %v", y, w, err)
+		}
+	}
+}
+
 func TestParseErrors(t *testing.T) {
 	tests := []struct{ name, yaml, want string }{
 		{"bad yaml", "name: [", "parse workflow"},
@@ -54,6 +66,14 @@ func TestParseErrors(t *testing.T) {
 		{"agent on approve", "name: n\nsteps: [{id: a, approve: q, agent: x}]", "only applies to prompt"},
 		{"bad question template", "name: n\nsteps: [{id: a, input: '{{.nope'}]", "invalid template"},
 		{"question references later step", "name: n\nsteps: [{id: a, approve: '{{.steps.b.output}}'}, {id: b, run: x}]", "not an earlier step"},
+		{"wait and run", "name: n\nsteps: [{id: a, wait: 1s, run: x}]", "exactly one"},
+		{"wait not a duration", "name: n\nsteps: [{id: a, wait: abc}]", "positive duration"},
+		{"wait zero", "name: n\nsteps: [{id: a, wait: 0s}]", "positive duration"},
+		{"wait negative", "name: n\nsteps: [{id: a, wait: -1s}]", "positive duration"},
+		{"dir on wait", "name: n\nsteps: [{id: a, wait: 1s, dir: /tmp}]", "dir does not apply"},
+		{"agent on wait", "name: n\nsteps: [{id: a, wait: 1s, agent: x}]", "only applies to prompt"},
+		{"default on wait", "name: n\nsteps: [{id: a, wait: 1s, default: x}]", "default only applies to input"},
+		{"wait references later step", "name: n\nsteps: [{id: a, wait: '{{.steps.b.output}}'}, {id: b, run: x}]", "not an earlier step"},
 		{"undeclared param", "name: n\nsteps: [{id: a, run: '{{.params.x}}'}]", "undeclared param"},
 	}
 	for _, tt := range tests {
