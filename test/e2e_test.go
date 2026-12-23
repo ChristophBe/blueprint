@@ -164,7 +164,7 @@ func TestCLI(t *testing.T) {
 	// failing step: exit 1, later step never runs, output still readable
 	code, out, _ = exec1(t, bin, dir, "run", "failing", "--json")
 	var f store.Run
-	json.Unmarshal([]byte(out), &f)
+	must(t, json.Unmarshal([]byte(out), &f))
 	if code != 1 || f.Status != store.Failed {
 		t.Fatalf("failing: code %d run %+v", code, f)
 	}
@@ -298,15 +298,28 @@ func TestMCPStdio(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { in.Close(); cmd.Wait() }()
+	defer func() {
+		if err := in.Close(); err != nil {
+			t.Logf("close stdin: %v", err)
+		}
+		_ = cmd.Wait() // the server is killed or exits on EOF; its exit status is not under test
+	}()
 
-	send := func(s string) { io.WriteString(in, s+"\n") }
+	send := func(s string) {
+		if _, err := io.WriteString(in, s+"\n"); err != nil {
+			t.Errorf("send to server: %v", err)
+		}
+	}
 	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`)
 	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 	send(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_workflows","arguments":{}}}`)
 
 	dec := json.NewDecoder(outPipe)
-	deadline := time.AfterFunc(10*time.Second, func() { cmd.Process.Kill() })
+	deadline := time.AfterFunc(10*time.Second, func() {
+		if err := cmd.Process.Kill(); err != nil {
+			t.Logf("kill server: %v", err)
+		}
+	})
 	defer deadline.Stop()
 	for i := 0; i < 2; i++ {
 		var resp map[string]any

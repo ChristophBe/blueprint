@@ -19,12 +19,12 @@ func connect(t *testing.T) *sdk.ClientSession {
 	t.Helper()
 	dir := t.TempDir()
 	wd := filepath.Join(dir, ".dev-flow", "workflows")
-	os.MkdirAll(wd, 0o755)
-	os.WriteFile(filepath.Join(wd, "ok.yaml"), []byte("name: ok\nparams: {x: {required: true}}\nsteps: [{id: s, run: 'echo {{.params.x}}'}]"), 0o644)
-	os.WriteFile(filepath.Join(wd, "loop.yaml"), []byte("name: loop\nsteps: [{id: l, loop: {max: 2, steps: [{id: s, run: 'echo in-loop'}]}}]"), 0o644)
-	os.WriteFile(filepath.Join(wd, "gate.yaml"), []byte("name: gate\nsteps:\n  - {id: ask, input: 'Name?'}\n  - {id: hi, run: 'echo hi {{.steps.ask.output}}'}"), 0o644)
-	os.WriteFile(filepath.Join(wd, "deferred.yaml"), []byte("name: deferred\nsteps: [{id: d, defer: {steps: [{id: c, run: 'echo cleanup-ran'}]}}, {id: s, run: 'echo work'}]"), 0o644)
-	os.WriteFile(filepath.Join(wd, "bad.yaml"), []byte("name: bad\nsteps: [{id: s, run: 'exit 1'}]"), 0o644)
+	must(t, os.MkdirAll(wd, 0o755))
+	must(t, os.WriteFile(filepath.Join(wd, "ok.yaml"), []byte("name: ok\nparams: {x: {required: true}}\nsteps: [{id: s, run: 'echo {{.params.x}}'}]"), 0o644))
+	must(t, os.WriteFile(filepath.Join(wd, "loop.yaml"), []byte("name: loop\nsteps: [{id: l, loop: {max: 2, steps: [{id: s, run: 'echo in-loop'}]}}]"), 0o644))
+	must(t, os.WriteFile(filepath.Join(wd, "gate.yaml"), []byte("name: gate\nsteps:\n  - {id: ask, input: 'Name?'}\n  - {id: hi, run: 'echo hi {{.steps.ask.output}}'}"), 0o644))
+	must(t, os.WriteFile(filepath.Join(wd, "deferred.yaml"), []byte("name: deferred\nsteps: [{id: d, defer: {steps: [{id: c, run: 'echo cleanup-ran'}]}}, {id: s, run: 'echo work'}]"), 0o644))
+	must(t, os.WriteFile(filepath.Join(wd, "bad.yaml"), []byte("name: bad\nsteps: [{id: s, run: 'exit 1'}]"), 0o644))
 
 	ctx := context.Background()
 	ct, st := sdk.NewInMemoryTransports()
@@ -35,7 +35,11 @@ func connect(t *testing.T) *sdk.ClientSession {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { cs.Close() })
+	t.Cleanup(func() {
+		if err := cs.Close(); err != nil {
+			t.Logf("close session: %v", err)
+		}
+	})
 	return cs
 }
 
@@ -74,7 +78,7 @@ func TestTools(t *testing.T) {
 	}
 	var run struct{ ID string }
 	b, _ := json.Marshal(r.StructuredContent)
-	json.Unmarshal(b, &run)
+	must(t, json.Unmarshal(b, &run))
 
 	if r := call(t, cs, "get_result", map[string]any{"run_id": run.ID, "step": "s"}); r.IsError || !strings.Contains(text(r), "hi") {
 		t.Errorf("get_result: %s", text(r))
@@ -92,7 +96,7 @@ func TestDeferWorkflowOverMCP(t *testing.T) {
 	}
 	var run struct{ ID string }
 	b, _ := json.Marshal(r.StructuredContent)
-	json.Unmarshal(b, &run)
+	must(t, json.Unmarshal(b, &run))
 	if r := call(t, cs, "get_result", map[string]any{"run_id": run.ID, "step": "c"}); r.IsError || !strings.Contains(text(r), "cleanup-ran") {
 		t.Errorf("get_result of a defer body step: %s", text(r))
 	}

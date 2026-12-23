@@ -15,7 +15,7 @@ func project(t *testing.T) App {
 	t.Helper()
 	dir := t.TempDir()
 	wd := filepath.Join(dir, ".dev-flow", "workflows")
-	os.MkdirAll(wd, 0o755)
+	must(t, os.MkdirAll(wd, 0o755))
 	y := `
 name: demo
 params: {who: {required: true}}
@@ -26,7 +26,7 @@ steps:
   - id: two
     prompt: "again {{.steps.one.output}}"
 `
-	os.WriteFile(filepath.Join(wd, "demo.yaml"), []byte(y), 0o644)
+	must(t, os.WriteFile(filepath.Join(wd, "demo.yaml"), []byte(y), 0o644))
 	return App{Dir: dir}
 }
 
@@ -68,7 +68,7 @@ func TestErrors(t *testing.T) {
 		t.Error("unknown step should fail")
 	}
 	// broken template in project surfaces from Workflows
-	os.WriteFile(filepath.Join(a.Dir, ".dev-flow", "workflows", "bad.yaml"), []byte("name: x"), 0o644)
+	must(t, os.WriteFile(filepath.Join(a.Dir, ".dev-flow", "workflows", "bad.yaml"), []byte("name: x"), 0o644))
 	if _, err := a.Workflows(); err == nil {
 		t.Error("expected load error")
 	}
@@ -79,8 +79,8 @@ func TestErrors(t *testing.T) {
 
 func TestFailedStepStillReturnsRun(t *testing.T) {
 	a := project(t)
-	os.WriteFile(filepath.Join(a.Dir, ".dev-flow", "workflows", "fail.yaml"),
-		[]byte("name: fail\nsteps: [{id: x, run: 'exit 4'}]"), 0o644)
+	must(t, os.WriteFile(filepath.Join(a.Dir, ".dev-flow", "workflows", "fail.yaml"),
+		[]byte("name: fail\nsteps: [{id: x, run: 'exit 4'}]"), 0o644))
 	run, err := a.Run(context.Background(), "fail", nil, nil)
 	if err == nil || run.Status != "failed" || run.ID == "" {
 		t.Errorf("run = %+v err = %v", run, err)
@@ -91,8 +91,8 @@ func gateProject(t *testing.T) App {
 	t.Helper()
 	a := App{Dir: t.TempDir(), Poll: time.Millisecond}
 	wd := filepath.Join(a.Dir, ".dev-flow", "workflows")
-	os.MkdirAll(wd, 0o755)
-	os.WriteFile(filepath.Join(wd, "gated.yaml"), []byte(`
+	must(t, os.MkdirAll(wd, 0o755))
+	must(t, os.WriteFile(filepath.Join(wd, "gated.yaml"), []byte(`
 name: gated
 steps:
   - id: ask
@@ -101,7 +101,7 @@ steps:
     approve: "Go ahead with {{.steps.ask.output}}?"
   - id: done
     run: 'echo {{.steps.ask.output}} {{.steps.ok.output}}'
-`), 0o644)
+`), 0o644))
 	return a
 }
 

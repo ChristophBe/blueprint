@@ -123,7 +123,7 @@ instruct it to relay the question to you instead.
 
 | Workflow | What it does |
 |----------|--------------|
-| `develop` | Takes a `prompt`, plans it, creates a feature branch in a separate git worktree, implements it, runs `make test` (fixing failures, 3 rounds), reviews the diff (fixing findings, 3 rounds), runs the tests again, pushes and opens a PR against `main` with `gh`, then removes the worktree. |
+| `develop` | Takes a `prompt`, plans it, creates a feature branch in a separate git worktree, implements it, runs `make test` (fixing failures, 3 rounds), reviews the diff (fixing findings, 3 rounds), runs the tests again, pushes and opens a PR against `main` with `gh`, waits for the GitHub Actions checks of the PR (fixing failures, 3 rounds, then asks for a hint), and removes the worktree when it is done (kept after a failure). |
 | `example`, `heal` | Small demos (an agent step; a retry loop). |
 
 `develop` needs `git`, `gh` (logged in) and `claude` on the `PATH`. The agent may edit files and run `git`, `go`
@@ -140,8 +140,11 @@ the worktree is kept and the failing step prints how to remove it. Base branch (
 ## Development
 
 ```
-make test    # gofmt, vet, unit + e2e tests
+make test    # gofmt, vet, unit + e2e tests (also run by GitHub Actions)
+make lint    # golangci-lint, default linters (also run by GitHub Actions)
 ```
+
+GitHub Actions (`.github/workflows/`) runs `make test` and `golangci-lint` on every push to `main` and every pull request.
 
 Layout (see [coding guide](docs/CODING_GUIDE.md)):
 

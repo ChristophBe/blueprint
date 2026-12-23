@@ -49,7 +49,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	dir, err := os.Getwd()
 	if err != nil {
-		fmt.Fprintln(stderr, "error:", err)
+		sayln(stderr, "error:", err)
 		return 1
 	}
 	a := app.App{Dir: dir}
@@ -78,10 +78,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "mcp":
 		return report(stderr, mcp.Serve(ctx, a))
 	case "-h", "--help", "help":
-		fmt.Fprint(stdout, usage)
+		say(stdout, usage)
 		return 0
 	}
-	fmt.Fprintf(stderr, "unknown command %q\n\n%s", cmd, usage)
+	sayf(stderr, "unknown command %q\n\n%s", cmd, usage)
 	return 2
 }
 
@@ -115,10 +115,10 @@ func watchInterrupts(sigs <-chan os.Signal, stderr io.Writer) (ctx, abort contex
 			switch n {
 			case 0:
 				// neutral wording: this also fires for commands without any defers
-				fmt.Fprintln(stderr, "interrupted; press ctrl+c again to abort deferred cleanup")
+				sayln(stderr, "interrupted; press ctrl+c again to abort deferred cleanup")
 				cancel()
 			case 1:
-				fmt.Fprintln(stderr, "aborting deferred cleanup")
+				sayln(stderr, "aborting deferred cleanup")
 				abortCancel()
 			}
 		}
@@ -134,7 +134,7 @@ func report(stderr io.Writer, err error) int {
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintln(stderr, "error:", err)
+	sayln(stderr, "error:", err)
 	return 1
 }
 
@@ -214,7 +214,7 @@ func cmdList(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, printJSON(stdout, ws))
 	}
 	for _, w := range ws {
-		fmt.Fprintf(stdout, "%s\t%s\n", w.Name, w.Description)
+		sayf(stdout, "%s\t%s\n", w.Name, w.Description)
 	}
 	return 0
 }
@@ -244,7 +244,7 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 		return code
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(stderr, "usage: dev-flow run <workflow> [-p k=v]... [--json] [--quiet]")
+		sayln(stderr, "usage: dev-flow run <workflow> [-p k=v]... [--json] [--quiet]")
 		return 2
 	}
 	name := pos[0]
@@ -253,7 +253,7 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 	r, err := a.Run(ctx, name, params, push)
 	wait()          // all progress is printed before the result
 	if r.ID == "" { // never started: unknown workflow, bad params, load error
-		fmt.Fprintln(stderr, "error:", err)
+		sayln(stderr, "error:", err)
 		return 2
 	}
 	if *asJSON {
@@ -262,20 +262,20 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 		printRun(stdout, r)
 	}
 	if err != nil {
-		fmt.Fprintln(stderr, "error:", err)
+		sayln(stderr, "error:", err)
 		return 1
 	}
 	return 0
 }
 
 func printRun(w io.Writer, r store.Run) {
-	fmt.Fprintf(w, "run %s: %s\n", r.ID, r.Status)
+	sayf(w, "run %s: %s\n", r.ID, r.Status)
 	for _, row := range r.Rows() {
 		note := ""
 		if row.Step.Max > 0 {
 			note = fmt.Sprintf(" (%d/%d iterations)", len(row.Step.Iterations), row.Step.Max)
 		}
-		fmt.Fprintf(w, "  %s%-8s %s%s\n", strings.Repeat("  ", row.Depth), row.Step.Status, row.Step.ID, note)
+		sayf(w, "  %s%-8s %s%s\n", strings.Repeat("  ", row.Depth), row.Step.Status, row.Step.ID, note)
 	}
 }
 
@@ -293,14 +293,14 @@ func cmdRuns(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, printJSON(stdout, runs))
 	}
 	for _, r := range runs {
-		fmt.Fprintf(stdout, "%s\t%s\t%s\n", r.ID, r.Workflow, r.Status)
+		sayf(stdout, "%s\t%s\t%s\n", r.ID, r.Workflow, r.Status)
 	}
 	return 0
 }
 
 func cmdResult(a app.App, args []string, stdout, stderr io.Writer) int {
 	if len(args) < 1 || len(args) > 2 {
-		fmt.Fprintln(stderr, "usage: dev-flow result <run-id> [step]")
+		sayln(stderr, "usage: dev-flow result <run-id> [step]")
 		return 2
 	}
 	step := ""
@@ -311,7 +311,7 @@ func cmdResult(a app.App, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return report(stderr, err)
 	}
-	fmt.Fprint(stdout, out)
+	say(stdout, out)
 	return 0
 }
 
@@ -352,7 +352,7 @@ func progressPrinter(w io.Writer) func(store.Run) {
 				// they get no start marker (the question is announced separately)
 				// and no duration, only their end line.
 				if s.Kind == "" && (s.Status == store.Running || !s.Started.IsZero()) {
-					fmt.Fprintf(w, "▶ %s\n", clean(s.ID))
+					sayf(w, "▶ %s\n", clean(s.ID))
 				}
 			}
 			out := s.Output
@@ -372,13 +372,13 @@ func progressPrinter(w io.Writer) func(store.Run) {
 			}
 			if end > st.printed {
 				for _, l := range strings.Split(strings.TrimSuffix(out[st.printed:end], "\n"), "\n") {
-					fmt.Fprintf(w, "  %s │ %s\n", clean(s.ID), clean(l))
+					sayf(w, "  %s │ %s\n", clean(s.ID), clean(l))
 				}
 				st.printed = end
 			}
 			if finished {
 				st.done = true
-				fmt.Fprintf(w, "%s %s%s\n", stepIcon(s.Status), clean(s.ID), stepDuration(s))
+				sayf(w, "%s %s%s\n", stepIcon(s.Status), clean(s.ID), stepDuration(s))
 			}
 		}
 	}
@@ -499,7 +499,7 @@ func announceWaiting(stderr io.Writer) func(store.Run) {
 			if w.Kind == "approve" {
 				hint = fmt.Sprintf("dev-flow answer %s %s [comment]   (add --reject to reject)", r.ID, w.ID)
 			}
-			fmt.Fprintf(stderr, "waiting for %s in step %q:\n%s\nanswer with: %s\n", w.Kind, clean(w.ID), clean(w.Question), hint)
+			sayf(stderr, "waiting for %s in step %q:\n%s\nanswer with: %s\n", w.Kind, clean(w.ID), clean(w.Question), hint)
 		}
 		waiting = ok
 	}
@@ -522,7 +522,7 @@ func cmdPending(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, printJSON(stdout, ps))
 	}
 	for _, p := range ps {
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", p.RunID, p.Step, p.Kind, p.Workflow, strings.ReplaceAll(strings.TrimSpace(p.Question), "\n", " ⏎ "))
+		sayf(stdout, "%s\t%s\t%s\t%s\t%s\n", p.RunID, p.Step, p.Kind, p.Workflow, strings.ReplaceAll(strings.TrimSpace(p.Question), "\n", " ⏎ "))
 	}
 	return 0
 }
@@ -535,13 +535,22 @@ func cmdAnswer(a app.App, args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	if len(pos) < 2 {
-		fmt.Fprintln(stderr, "usage: dev-flow answer <run-id> <step> [text...] [--reject]")
+		sayln(stderr, "usage: dev-flow answer <run-id> <step> [text...] [--reject]")
 		return 2
 	}
 	ans := store.Answer{Text: strings.Join(pos[2:], " "), Approved: !*reject}
 	if err := a.Answer(pos[0], pos[1], ans); err != nil {
 		return report(stderr, err)
 	}
-	fmt.Fprintf(stdout, "answered %s in run %s\n", pos[1], pos[0])
+	sayf(stdout, "answered %s in run %s\n", pos[1], pos[0])
 	return 0
 }
+
+// say, sayf and sayln print to the terminal. A failed write to stdout/stderr
+// (closed pipe, vanished terminal) has no other place to be reported, so these
+// helpers are the one place where it is dropped on purpose.
+func say(w io.Writer, a ...any) { _, _ = fmt.Fprint(w, a...) }
+
+func sayf(w io.Writer, format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+
+func sayln(w io.Writer, a ...any) { _, _ = fmt.Fprintln(w, a...) }
