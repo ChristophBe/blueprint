@@ -49,6 +49,10 @@ type StepResult struct {
 	// pending while registered, runs at scope exit and is skipped if it never
 	// registered or never got to run (e.g. after a store error).
 	Deferred []StepResult `json:"deferred,omitempty"`
+	// Call is the ID of the child run of a call step, and CallWorkflow its
+	// workflow name. Gates inside the child are answered on that run.
+	Call         string `json:"call,omitempty"`
+	CallWorkflow string `json:"call_workflow,omitempty"`
 }
 
 // Answer is a human's response to a waiting input/approve step.

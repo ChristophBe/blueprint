@@ -64,6 +64,14 @@ the TUI, `dev-flow answer` in another terminal and the MCP server all use the sa
 answer is cleared when the question is asked; cancelling the run ends the wait. A run whose
 process died cannot be resumed, its waiting step stays as stored.
 
+## Calling workflows (`call`)
+A `call` step runs the target through a fresh `Engine.Run` (the `Resolver` looks it up among the
+loaded workflows), so the child is a separate stored run. The child's id is published on the
+parent's `StepResult.Call` as soon as the child saves its first snapshot; the parent's `OnUpdate`
+is not passed down, so a consumer only sees snapshots of the run it started. The child's gates are
+listed by `App.Pending` like any running run. Static checks (`workflow.ValidateCalls`, run by
+`Load`) reject unknown targets and cycles; `maxCallDepth` is the runtime backstop.
+
 ## The TUI session
 Each started workflow runs in its own goroutine and streams run snapshots over a channel; every
 snapshot is a message tagged with the run's key, so several runs can be live at once while one is

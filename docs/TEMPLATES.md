@@ -20,7 +20,7 @@ steps:                        # required, run in order
 
 ## Rules
 - Each step has exactly one of `run` (shell command, executed with `sh -c`), `prompt`
-  (text sent on stdin to `agent`), `loop`, `defer` (see below), `input` or `approve` (see [Human gates](#human-gates)), or `wait` (see [Wait](#wait)).
+  (text sent on stdin to `agent`), `loop`, `defer` (see below), `input` or `approve` (see [Human gates](#human-gates)), `wait` (see [Wait](#wait)), or `call` (see [Calling workflows](#calling-workflows)).
 - Any step may have `when` (condition) and `allow_failure: true`.
 - `dir: '{{.run.dir}}/worktree'` runs a `run`/`prompt` step inside that directory (templated; a relative
   path is relative to the project).
@@ -109,6 +109,21 @@ out of `max` fails right away instead of sleeping one more time first.
   `kind` (`input`/`approve`), `question` and `default`.
 - Answer in the TUI, with `dev-flow answer <run> <step> [text] [--reject]` (list with `dev-flow pending`)
   or the MCP tool `answer_step`. No timeouts; cancelling the run ends the wait. `dir` and `agent` do not apply.
+
+## Calling workflows
+```yaml
+- id: build
+  call: build-image                    # name of another workflow in .dev-flow/workflows
+  with: {tag: "{{.params.version}}"}   # its params; values are templated
+```
+- The called workflow runs as a **separate run** with its own id (see `call` and `call_workflow` on
+  the step in `run.json`). Its gates show up in `dev-flow pending` and are answered on the child run id.
+- The step's output is the output of the child's last executed step. A failed child fails the
+  step; `when` and `allow_failure` work as usual. Cancelling the parent cancels the child.
+- `with` keys must be params of the target, and its required params (without default) must be
+  passed. Targets, `with` keys and cycles (A→B→A) are checked when the workflows load.
+  Nesting is capped at 10 levels. `dir` and `agent` do not apply.
+- The child's steps see `DEV_FLOW_PARENT_RUN_ID`.
 
 ## Defer
 Like Go's `defer`: cleanup or notification steps that run when a scope ends, whether it
