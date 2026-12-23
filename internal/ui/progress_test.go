@@ -341,6 +341,22 @@ func TestCallStepShowsChildRun(t *testing.T) {
 	}
 }
 
+func TestCallStepShowsChildGate(t *testing.T) {
+	base := fixClock(t)
+	run := store.Run{ID: "r1", Workflow: "caller", Status: store.Running, Started: base,
+		Steps: []store.StepResult{
+			{ID: "build", Status: store.Running, Started: base, Call: "child-42", CallWorkflow: "callee", CallWaiting: "ask: Name?"},
+		}}
+	m, _ := liveModel(t, run)
+	m.width, m.height = 120, 24
+	v := m.View()
+	for _, want := range []string{"⏸ waiting in child-42 (ask: Name?)"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view lacks %q:\n%s", want, v)
+		}
+	}
+}
+
 func TestElapsed(t *testing.T) {
 	base := fixClock(t)
 	if got := elapsed(base.Add(-65 * time.Second)); got != "1m05s" {

@@ -44,6 +44,8 @@ steps:
 - Steps get `DEV_FLOW_RUN_ID` and `DEV_FLOW_RUN_DIR` in their environment.
 - `call: other-workflow` (with `with: {param: value}`) runs another workflow as a separate run
   and uses its last output; see [calling workflows](docs/TEMPLATES.md#calling-workflows).
+  **Limitation:** a gate (`input`/`approve`) in a called workflow cannot be answered from the
+  parent's TUI; answer it on the child run with `dev-flow answer <child-run> <step>`.
 
 Results are stored in `.dev-flow/runs/<run-id>/run.json` (add `.dev-flow/runs/` to your `.gitignore`).
 

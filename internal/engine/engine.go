@@ -119,6 +119,8 @@ type runner struct {
 	mu  sync.Mutex
 	run *store.Run
 	env []string
+	// calls counts the call steps started by this run, guarded by mu.
+	calls int
 	// notify serializes snapshot delivery. It is taken before mu, and a
 	// snapshot is taken and delivered while holding it, so OnUpdate sees
 	// snapshots in order and never concurrently.
@@ -404,57 +406,105 @@ func (r *runner) call(ctx context.Context, s workflow.Step, res *store.StepResul
 	if err != nil {
 		return fmt.Errorf("call %q: %w", s.Call, err)
 	}
+	if err := r.countCall(); err != nil {
+		return err
+	}
+	// The child runs under a derived context so a store error while publishing
+	// its state can stop it instead of leaving it at a gate nobody watches.
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pub := &publisher{r: r, res: res, workflow: target.Name, cancel: cancel}
 	child := r.Engine
 	child.depth, child.parent = r.depth+1, r.run.ID
-	// OnUpdate may be called from the goroutines that publish streamed command
-	// output, not only from the run goroutine, so the state below is guarded.
-	var cmu sync.Mutex
-	var perr error // first store error while publishing the child's state
-	child.OnUpdate = func(snap store.Run) {
-		cmu.Lock()
-		defer cmu.Unlock()
-		if perr != nil {
-			return
-		}
-		waiting := ""
-		if w, ok := snap.Waiting(); ok {
-			waiting = w.ID + ": " + w.Question
-		}
-		changed := false
-		r.mutate(func() {
-			// The first snapshot carries the child's id. A gate in the child is
-			// shown on this step too; the step stays running because the answer
-			// goes to the child run, not to this one.
-			if res.Call != snap.ID || res.CallWaiting != waiting {
-				res.Call, res.CallWorkflow, res.CallWaiting = snap.ID, target.Name, waiting
-				changed = true
-			}
-		})
-		if changed {
-			perr = r.update()
-		}
-	}
-	cr, err := child.Run(ctx, target, params)
-	cmu.Lock()
-	pe := perr
-	cmu.Unlock()
-	r.mutate(func() { res.CallWaiting = "" })
-	if pe != nil {
-		return pe
-	}
-	r.mutate(func() { res.Output = lastOutput(cr) })
-	if err != nil {
-		var fatal fatalError
-		isFatal := errors.As(err, &fatal)
-		err = fmt.Errorf("called workflow %q (run %s) failed: %w", target.Name, cr.ID, err)
-		if isFatal {
-			return fatalError{err}
-		}
-		// %w keeps the chain (errors.Is on context errors); the outer stepError
-		// keeps wrapStep from reporting only the child's innermost step.
-		return &stepError{ID: s.ID, Err: err}
+	child.OnUpdate = pub.publish
+	cr, err := child.Run(cctx, target, params)
+	r.mutate(func() { res.CallWaiting = ""; res.Output = lastOutput(cr) })
+	return callError(s.ID, target.Name, cr.ID, err, pub.failure())
+}
+
+// maxCallsPerRun caps the call steps one run executes (loops included): every
+// call writes a full run directory.
+const maxCallsPerRun = 100
+
+// countCall counts a call of this run against maxCallsPerRun.
+func (r *runner) countCall() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	if r.calls > maxCallsPerRun {
+		return fmt.Errorf("more than %d calls in one run", maxCallsPerRun)
 	}
 	return nil
+}
+
+// publisher shows the state of a called child run on the calling step. publish
+// may be called from the goroutines that publish streamed command output, not
+// only from the run goroutine, so err is guarded.
+type publisher struct {
+	r        *runner
+	res      *store.StepResult
+	workflow string
+	cancel   context.CancelFunc // stops the child after a store error
+
+	mu  sync.Mutex
+	err error // first store error while publishing
+}
+
+func (p *publisher) publish(snap store.Run) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return
+	}
+	waiting := ""
+	if w, ok := snap.Waiting(); ok {
+		waiting = w.ID + ": " + w.Question
+	}
+	changed := false
+	p.r.mutate(func() {
+		// The first snapshot carries the child's id. A gate in the child is
+		// shown on this step too; the step stays running because the answer
+		// goes to the child run, not to this one.
+		if p.res.Call != snap.ID || p.res.CallWaiting != waiting {
+			p.res.Call, p.res.CallWorkflow, p.res.CallWaiting = snap.ID, p.workflow, waiting
+			changed = true
+		}
+	})
+	if changed {
+		if p.err = p.r.update(); p.err != nil {
+			p.cancel()
+		}
+	}
+}
+
+// failure is the store error that stopped publishing, if any.
+func (p *publisher) failure() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
+
+// callError maps the outcome of a child run to the error of the calling step.
+// childErr is the child's own failure, storeErr a store error while publishing
+// it; both are kept when both occurred.
+func callError(stepID, name, runID string, childErr, storeErr error) error {
+	if childErr != nil {
+		childErr = fmt.Errorf("called workflow %q (run %s) failed: %w", name, runID, childErr)
+	}
+	if storeErr != nil {
+		// storeErr is a fatalError, so the run aborts without touching step state.
+		return errors.Join(childErr, storeErr)
+	}
+	if childErr == nil {
+		return nil
+	}
+	var fatal fatalError
+	if errors.As(childErr, &fatal) {
+		return fatalError{childErr}
+	}
+	// %w keeps the chain (errors.Is on context errors); the outer stepError
+	// keeps wrapStep from reporting only the child's innermost step.
+	return &stepError{ID: stepID, Err: childErr}
 }
 
 // lastOutput is the output of the last step of run that was executed. A step
