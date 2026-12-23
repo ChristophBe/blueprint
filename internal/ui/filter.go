@@ -37,7 +37,7 @@ func (m Model) matches(rv *runView) bool {
 	if q == "" {
 		return true
 	}
-	hay := strings.ToLower(runLabel(rv.run, nil) + " " + statusOf(rv) + " " + rv.run.Status + " " + rv.run.ID)
+	hay := strings.ToLower(runLabel(rv.run, nil))
 	return strings.Contains(hay, q)
 }
 

@@ -36,7 +36,7 @@ func newKeyMap() keyMap {
 		Rerun:      bind("r", "r", "rerun"),
 		NextWait:   bind("]", "]", "next gate"),
 		PrevWait:   bind("[", "[", "prev gate"),
-		Reopen:     bind("a", "a", "answer gate (waiting run)"),
+		Reopen:     bind("a", "a", "answer gate"),
 		Filter:     bind("/", "/", "filter runs"),
 		Status:     bind("s", "s", "status filter"),
 		FocusNext:  bind("tab", "tab", "next pane"),

@@ -29,6 +29,7 @@ type gateOverlay struct {
 	rejecting bool // approve gates: the feedback box is open
 	err       string
 
+	taW      int    // width last given to the textarea
 	wrapW    int    // width and text the question was last wrapped for
 	wrapText string // (the wrap is redone only when they change)
 }
@@ -110,7 +111,7 @@ func (g *gateOverlay) update(m *Model, msg tea.Msg) tea.Cmd {
 		}
 		return nil
 	}
-	if key.Matches(k, keys.Send) || k.String() == "enter" {
+	if key.Matches(k, keys.Send) || key.Matches(k, keys.Accept) {
 		if g.kind == "approve" && strings.TrimSpace(g.ta.Value()) == "" {
 			g.err = "say what needs to change"
 			return nil
@@ -129,6 +130,7 @@ func (g *gateOverlay) update(m *Model, msg tea.Msg) tea.Cmd {
 // so it holds even if snapshots were dropped in between.
 func (g *gateOverlay) send(m *Model, rv *runView, a store.Answer) {
 	if rv.sent() {
+		g.err = "already answered"
 		return
 	}
 	if id, _ := rv.gateID(); id != g.id {
@@ -179,8 +181,11 @@ func (g *gateOverlay) view(m Model, w, h int) []string {
 
 	// answer area
 	var ans []string
-	if tw := max(w-2, 8); tw != g.ta.Width() {
+	// Idempotent: SetWidth runs only when the width we last applied changes,
+	// never on every frame.
+	if tw := max(w-2, 8); tw != g.taW {
 		g.ta.SetWidth(tw)
+		g.taW = tw
 	}
 	switch {
 	case g.kind == "approve" && !g.rejecting:
@@ -240,7 +245,7 @@ func (g *gateOverlay) view(m Model, w, h int) []string {
 // wrapped again when its width or text changed, not on every frame.
 func (g *gateOverlay) fit(w, h int) {
 	g.q.Height = h
-	if g.q.Width != w || g.wrapW != w || g.wrapText != g.qText {
+	if g.wrapW != w || g.wrapText != g.qText {
 		g.q.Width = w
 		g.q.SetContent(ansi.Wrap(g.qText, w, ""))
 		g.wrapW, g.wrapText = w, g.qText
