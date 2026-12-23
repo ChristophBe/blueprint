@@ -144,8 +144,16 @@ func (a App) Answer(runID, stepID string, ans store.Answer) error {
 	if err != nil {
 		return err
 	}
-	w, ok := r.Waiting()
-	if !ok || w.ID != stepID {
+	// Parallel branches can wait at once: any waiting step may be answered.
+	var w store.StepResult
+	ok := false
+	for _, row := range r.Rows() {
+		if row.Step.Status == store.Waiting && row.Step.ID == stepID {
+			w, ok = row.Step, true
+			break
+		}
+	}
+	if !ok {
 		return fmt.Errorf("step %q of run %s is not waiting for an answer", stepID, runID)
 	}
 	if w.Kind == "input" && !ans.Approved {

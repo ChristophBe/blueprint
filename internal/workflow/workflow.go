@@ -341,7 +341,7 @@ func (v *validator) parallel(s Step, visible map[string]bool, inLoop bool) error
 	case p.Max < 0:
 		return fmt.Errorf("step %q: parallel max must not be negative", s.ID)
 	case len(p.Steps) < 2:
-		return fmt.Errorf("step %q: parallel needs at least two steps", s.ID)
+		return fmt.Errorf("step %q: parallel needs at least two steps (with a single step, drop the parallel block and use the step directly)", s.ID)
 	}
 	for _, b := range p.Steps {
 		if b.Defer != nil {
@@ -452,6 +452,9 @@ func (v *validator) text(stepID, text string, visible map[string]bool, inLoop bo
 	}
 	for _, m := range stepRef.FindAllStringSubmatch(text, -1) {
 		if !visible[m[1]] {
+			if v.inParallel {
+				return fmt.Errorf("step %q: references %q which is not an earlier step (branches of a parallel block run concurrently and cannot read each other's results; read it after the block)", stepID, m[1])
+			}
 			return fmt.Errorf("step %q: references %q which is not an earlier step", stepID, m[1])
 		}
 	}

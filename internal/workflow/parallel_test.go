@@ -28,7 +28,8 @@ steps:
 func TestParseParallelErrors(t *testing.T) {
 	tests := []struct{ name, yaml, want string }{
 		{"no steps", "name: n\nsteps: [{id: p, parallel: {steps: []}}]", "at least two"},
-		{"one step", "name: n\nsteps: [{id: p, parallel: {steps: [{id: a, run: x}]}}]", "at least two"},
+		{"one step", "name: n\nsteps: [{id: p, parallel: {steps: [{id: a, run: x}]}}]", "use the step directly"},
+		{"sibling in nested loop", "name: n\nsteps: [{id: p, parallel: {steps: [{id: l, loop: {max: 1, steps: [{id: a, run: x}]}}, {id: b, run: '{{.steps.a.output}}'}]}}]", "cannot read each other's results"},
 		{"negative max", "name: n\nsteps: [{id: p, parallel: {max: -1, steps: [{id: a, run: x}, {id: b, run: y}]}}]", "must not be negative"},
 		{"combined kind", "name: n\nsteps: [{id: p, run: z, parallel: {steps: [{id: a, run: x}, {id: b, run: y}]}}]", "exactly one"},
 		{"sibling output", "name: n\nsteps: [{id: p, parallel: {steps: [{id: a, run: x}, {id: b, run: '{{.steps.a.output}}'}]}}]", "not an earlier step"},
