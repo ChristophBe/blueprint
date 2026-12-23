@@ -561,7 +561,9 @@ steps:
 
 	// an empty answer falls back to the default
 	ex2 := &scriptExec{fn: func(call, int) (string, error) { return "", nil }}
-	gateRun(t, ex2, newBox(), y, func(w store.StepResult, b *answerBox) { b.put(w.ID, store.Answer{}) })
+	if _, err := gateRun(t, ex2, newBox(), y, func(w store.StepResult, b *answerBox) { b.put(w.ID, store.Answer{}) }); err != nil {
+		t.Fatal(err)
+	}
 	if ex2.calls[0].command != "hello anon" {
 		t.Errorf("default not used: %+v", ex2.calls)
 	}

@@ -80,7 +80,15 @@ func (a App) RunWith(ctx context.Context, name string, params map[string]string,
 			ex = a.Exec
 		}
 		st := a.store()
-		return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, RunName: o.name, OnUpdate: onUpdate}.Run(ctx, w, resolved)
+		resolve := func(n string) (workflow.Workflow, bool) {
+			for _, c := range wfs {
+				if c.Name == n {
+					return c, true
+				}
+			}
+			return workflow.Workflow{}, false
+		}
+		return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, RunName: o.name, OnUpdate: onUpdate, Resolver: resolve}.Run(ctx, w, resolved)
 	}
 	return store.Run{}, fmt.Errorf("unknown workflow %q", name)
 }

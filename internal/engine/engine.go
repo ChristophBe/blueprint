@@ -66,10 +66,23 @@ type Engine struct {
 	Poll     time.Duration
 	RunName  string // overrides the workflow's run_name
 	OnUpdate func(store.Run)
+	// Sleep (optional) replaces the real sleep of wait steps; tests use it to
+	// avoid waiting. It returns early with ctx.Err() when ctx is cancelled.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// DeferTimeout bounds each deferred block that sets no timeout of its own
 	// (default 10 minutes).
 	DeferTimeout time.Duration
+	// Resolver finds the workflow of a call step by name. Without it call
+	// steps fail.
+	Resolver func(name string) (workflow.Workflow, bool)
+
+	depth  int         // nesting of call steps above this run
+	parent string      // run id of the calling run, if any
+	budget *callBudget // calls of the whole call tree; created by the root run
 }
+
+// maxCallDepth caps nested calls; static validation already rejects cycles.
+const maxCallDepth = 10
 
 // errRejected is the error of an approve step the human rejected.
 var errRejected = errors.New("rejected")
@@ -174,11 +187,23 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	run := store.Run{
 		ID: store.NewID(), Workflow: wf.Name, Params: params,
 		Status: store.Running, Started: time.Now().UTC(),
-		Steps: pending(wf.Steps),
+		Steps: pending(wf.Steps), Parent: e.parent,
+	}
+	if e.budget == nil {
+		e.budget = &callBudget{}
+	}
+	if len(wf.Vars) > 0 {
+		run.Vars = make(map[string]string, len(wf.Vars))
+		for k, v := range wf.Vars {
+			run.Vars[k] = v
+		}
 	}
 	r := &runner{Engine: e, run: &run, env: []string{
 		"DEV_FLOW_RUN_ID=" + run.ID, "DEV_FLOW_RUN_DIR=" + e.Store.Dir(run.ID),
 	}}
+	if e.parent != "" {
+		r.env = append(r.env, "DEV_FLOW_PARENT_RUN_ID="+e.parent)
+	}
 	// The name is rendered after run.ID is set (`.run.id` is available in run_name)
 	// and before the first r.save(), so the stored run carries it from the start.
 	// Keep it before r.save().
@@ -290,14 +315,59 @@ func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	if errors.As(err, &fatal) {
 		return err
 	}
-	r.mutate(func() { setResult(res, err, skipped) })
+	fail, err := r.settle(s, res, sc, skipped, err)
 	if uerr := r.update(); uerr != nil {
 		return uerr
 	}
-	if err == nil || s.AllowFailure {
+	if fail {
+		return wrapStep(s.ID, err)
+	}
+	return nil
+}
+
+// settle records the outcome of a finished step and applies its set. It
+// returns whether the error fails the run, and the step's error. Nothing is
+// persisted here: the caller saves once, so run.json never shows a successful
+// step whose set failed.
+func (r *runner) settle(s workflow.Step, res *store.StepResult, sc *scope, skipped bool, err error) (fail bool, out error) {
+	// Record the outcome in memory first: set templates read this step's
+	// output and status.
+	r.mutate(func() { setResult(res, err, skipped) })
+	if !skipped && (err == nil || s.AllowFailure) {
+		if serr := r.applySet(s, sc); serr != nil {
+			// A failed set is always fatal, even with allow_failure, and keeps
+			// the step's own error.
+			err = errors.Join(err, serr)
+			r.mutate(func() { res.Status, res.Error = store.Failed, err.Error() })
+			return true, err
+		}
+	}
+	return err != nil && !s.AllowFailure, err
+}
+
+// applySet renders every set value against the current vars, then assigns
+// them all at once.
+func (r *runner) applySet(s workflow.Step, sc *scope) error {
+	if len(s.Set) == 0 {
 		return nil
 	}
-	return wrapStep(s.ID, err)
+	vals := make(map[string]string, len(s.Set))
+	for _, k := range s.SetKeys() {
+		v, err := r.render(s.Set[k], sc)
+		if err != nil {
+			return fmt.Errorf("set %s: %w", k, err)
+		}
+		vals[k] = v
+	}
+	r.mutate(func() {
+		if r.run.Vars == nil {
+			r.run.Vars = map[string]string{}
+		}
+		for k, v := range vals {
+			r.run.Vars[k] = v
+		}
+	})
+	return nil
 }
 
 // joinedError is the interface of errors.Join's result.
@@ -359,9 +429,214 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 	if s.Loop != nil {
 		return false, r.loop(ctx, wf, s, res, sc)
 	}
+	if s.Wait != "" {
+		return false, r.wait(ctx, s, res, sc)
+	}
+	if s.Call != "" {
+		return false, r.call(ctx, s, res, sc)
+	}
 	out, err := r.exec(ctx, wf, s, sc, res)
 	r.mutate(func() { res.Output = out })
 	return false, err
+}
+
+// wait sleeps for the rendered duration of a wait step and records it as the
+// step's output.
+func (r *runner) wait(ctx context.Context, s workflow.Step, res *store.StepResult, sc *scope) error {
+	text, err := r.render(s.Wait, sc)
+	if err != nil {
+		return fmt.Errorf("wait: %w", err)
+	}
+	d, err := workflow.ParseWait(text)
+	if err != nil {
+		return err
+	}
+	// While sleeping the output is a live status line for the front ends; it
+	// becomes "waited <d>" only once the sleep completed.
+	r.mutate(func() { res.Output = "waiting " + d.String() })
+	if err := r.update(); err != nil {
+		return err
+	}
+	sleep := r.Sleep
+	if sleep == nil {
+		sleep = defaultSleep
+	}
+	if err := sleep(ctx, d); err != nil {
+		r.mutate(func() { res.Output = "interrupted" })
+		return err
+	}
+	r.mutate(func() { res.Output = "waited " + d.String() })
+	return nil
+}
+
+// defaultSleep waits for d or until ctx is cancelled (then it returns ctx.Err()).
+func defaultSleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// call runs another workflow as a separate run. The child's run id is
+// published on the step as soon as it exists; the step's output is the output
+// of the child's last executed step. The child gets no OnUpdate of the
+// caller: its snapshots belong to another run and would confuse a consumer
+// watching this one.
+func (r *runner) call(ctx context.Context, s workflow.Step, res *store.StepResult, sc *scope) error {
+	if r.depth >= maxCallDepth {
+		return fmt.Errorf("calls nested deeper than %d", maxCallDepth)
+	}
+	if r.Resolver == nil {
+		return errors.New("no way to resolve called workflows")
+	}
+	target, ok := r.Resolver(s.Call)
+	if !ok {
+		return fmt.Errorf("unknown workflow %q", s.Call)
+	}
+	in := map[string]string{}
+	for k, v := range s.With {
+		out, err := r.render(v, sc)
+		if err != nil {
+			return fmt.Errorf("with %s: %w", k, err)
+		}
+		in[k] = out
+	}
+	params, err := target.ResolveParams(in)
+	if err != nil {
+		return fmt.Errorf("call %q: %w", s.Call, err)
+	}
+	if err := r.countCall(); err != nil {
+		return err
+	}
+	// The child runs under a derived context so a store error while publishing
+	// its state can stop it instead of leaving it at a gate nobody watches.
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pub := &publisher{r: r, res: res, workflow: target.Name, cancel: cancel}
+	child := r.Engine
+	child.depth, child.parent = r.depth+1, r.run.ID
+	child.OnUpdate = pub.publish
+	cr, err := child.Run(cctx, target, params)
+	r.mutate(func() { res.CallWaiting, res.CallGate = "", nil; res.Output = lastOutput(cr) })
+	return callError(s.ID, target.Name, cr.ID, err, pub.failure())
+}
+
+// maxCallsPerTree caps the call steps executed by a run and everything it
+// calls (loops included): every call writes a full run directory. One counter
+// is shared by the whole call tree, so nesting cannot multiply the cap.
+const maxCallsPerTree = 100
+
+// callBudget counts the calls of one call tree.
+type callBudget struct {
+	mu sync.Mutex
+	n  int
+}
+
+// countCall counts a call against maxCallsPerTree.
+func (r *runner) countCall() error {
+	b := r.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.n++
+	if b.n > maxCallsPerTree {
+		return fmt.Errorf("more than %d calls in one call tree", maxCallsPerTree)
+	}
+	return nil
+}
+
+// publisher shows the state of a called child run on the calling step. publish
+// may be called from the goroutines that publish streamed command output, not
+// only from the run goroutine, so err is guarded.
+type publisher struct {
+	r        *runner
+	res      *store.StepResult
+	workflow string
+	cancel   context.CancelFunc // stops the child after a store error
+
+	mu  sync.Mutex
+	err error // first store error while publishing
+}
+
+func (p *publisher) publish(snap store.Run) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.err != nil {
+		return
+	}
+	// A gate in the child, or in a run the child calls, is shown on this step
+	// too; the step stays running because the answer goes to that run, not to
+	// this one.
+	var gate *store.Gate
+	waiting := ""
+	if g, ok := snap.Gate(); ok {
+		gate = &g
+		waiting = g.Step + ": " + g.Question
+	}
+	changed := false
+	p.r.mutate(func() {
+		// The first snapshot carries the child's id.
+		if p.res.Call != snap.ID || !sameGate(p.res.CallGate, gate) {
+			p.res.Call, p.res.CallWorkflow, p.res.CallWaiting, p.res.CallGate = snap.ID, p.workflow, waiting, gate
+			changed = true
+		}
+	})
+	if changed {
+		if p.err = p.r.update(); p.err != nil {
+			p.cancel()
+		}
+	}
+}
+
+func sameGate(a, b *store.Gate) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// failure is the store error that stopped publishing, if any.
+func (p *publisher) failure() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err
+}
+
+// callError maps the outcome of a child run to the error of the calling step.
+// childErr is the child's own failure, storeErr a store error while publishing
+// it; both are kept when both occurred.
+func callError(stepID, name, runID string, childErr, storeErr error) error {
+	if childErr != nil {
+		childErr = fmt.Errorf("called workflow %q (run %s) failed: %w", name, runID, childErr)
+	}
+	if storeErr != nil {
+		// storeErr is a fatalError, so the run aborts without touching step state.
+		return errors.Join(childErr, storeErr)
+	}
+	if childErr == nil {
+		return nil
+	}
+	var fatal fatalError
+	if errors.As(childErr, &fatal) {
+		return fatalError{childErr}
+	}
+	// %w keeps the chain (errors.Is on context errors); the outer stepError
+	// keeps wrapStep from reporting only the child's innermost step.
+	return &stepError{ID: stepID, Err: childErr}
+}
+
+// lastOutput is the output of the last step of run that was executed. A step
+// that failed under allow_failure counts: its (partial) output is returned.
+func lastOutput(run store.Run) string {
+	for i := len(run.Steps) - 1; i >= 0; i-- {
+		if st := run.Steps[i].Status; st != store.Pending && st != store.Skipped {
+			return run.Steps[i].Output
+		}
+	}
+	return ""
 }
 
 // gate asks a human (input or approve) and waits for the answer. A rejected
@@ -740,6 +1015,9 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	steps := map[string]map[string]any{}
 	r.mu.Lock()
 	latest := r.run.Latest()
+	// Steps run one at a time, so set never changes Vars while a template
+	// executes; no copy is needed (OnUpdate and the store only get clones).
+	vars := r.run.Vars
 	r.mu.Unlock()
 	for id, s := range latest {
 		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations)}
@@ -750,6 +1028,7 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	}
 	data := map[string]any{
 		"params": r.run.Params,
+		"vars":   vars,
 		"steps":  steps,
 		"run":    runInfo,
 	}

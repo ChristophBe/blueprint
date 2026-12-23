@@ -44,8 +44,8 @@ func TestGetErrors(t *testing.T) {
 	if _, err := s.Get("nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("err = %v, want ErrNotFound", err)
 	}
-	os.MkdirAll(s.Dir("bad"), 0o755)
-	os.WriteFile(filepath.Join(s.Dir("bad"), "run.json"), []byte("{"), 0o644)
+	must(t, os.MkdirAll(s.Dir("bad"), 0o755))
+	must(t, os.WriteFile(filepath.Join(s.Dir("bad"), "run.json"), []byte("{"), 0o644))
 	if _, err := s.Get("bad"); err == nil {
 		t.Error("expected corrupt JSON error")
 	}
@@ -56,15 +56,16 @@ func TestGetErrors(t *testing.T) {
 
 func TestSaveError(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "file")
-	os.WriteFile(f, nil, 0o644)
+	must(t, os.WriteFile(f, nil, 0o644))
 	if err := (Store{Root: f}).Save(Run{ID: "x"}); err == nil {
 		t.Error("expected error when root is a file")
 	}
 }
 
 func TestNewIDUnique(t *testing.T) {
-	if NewID() == NewID() {
-		t.Error("ids must differ")
+	first, second := NewID(), NewID()
+	if first == second {
+		t.Errorf("ids must differ, both are %q", first)
 	}
 }
 
@@ -148,8 +149,8 @@ func TestListOrdersBySubSecondStartTime(t *testing.T) {
 	s := Store{Root: t.TempDir()}
 	t0 := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	// same second, "zz" id sorts first by id but started earlier
-	s.Save(Run{ID: "20240101-000000-zz", Started: t0})
-	s.Save(Run{ID: "20240101-000000-aa", Started: t0.Add(500 * time.Millisecond)})
+	must(t, s.Save(Run{ID: "20240101-000000-zz", Started: t0}))
+	must(t, s.Save(Run{ID: "20240101-000000-aa", Started: t0.Add(500 * time.Millisecond)}))
 	runs, _ := s.List()
 	if runs[0].ID != "20240101-000000-aa" {
 		t.Errorf("order = %s, %s", runs[0].ID, runs[1].ID)
@@ -181,12 +182,12 @@ func TestAnswerClearAndOverwrite(t *testing.T) {
 	if err := s.ClearAnswer("r1", "gate"); err != nil {
 		t.Errorf("clearing nothing must be fine: %v", err)
 	}
-	s.PutAnswer("r1", "gate", Answer{Text: "old"})
-	s.PutAnswer("r1", "gate", Answer{Text: "new"})
+	must(t, s.PutAnswer("r1", "gate", Answer{Text: "old"}))
+	must(t, s.PutAnswer("r1", "gate", Answer{Text: "new"}))
 	if a, _, _ := s.TakeAnswer("r1", "gate"); a.Text != "new" {
 		t.Errorf("answer = %+v", a)
 	}
-	s.PutAnswer("r1", "gate", Answer{Text: "stale"})
+	must(t, s.PutAnswer("r1", "gate", Answer{Text: "stale"}))
 	if err := s.ClearAnswer("r1", "gate"); err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +210,8 @@ func TestAnswerErrors(t *testing.T) {
 		}
 	}
 	// corrupt answers are reported once and then removed
-	os.MkdirAll(filepath.Join(s.Dir("r"), "answers"), 0o755)
-	os.WriteFile(filepath.Join(s.Dir("r"), "answers", "g.json"), []byte("{"), 0o644)
+	must(t, os.MkdirAll(filepath.Join(s.Dir("r"), "answers"), 0o755))
+	must(t, os.WriteFile(filepath.Join(s.Dir("r"), "answers", "g.json"), []byte("{"), 0o644))
 	if _, _, err := s.TakeAnswer("r", "g"); err == nil {
 		t.Error("corrupt answer must be an error")
 	}
@@ -219,7 +220,7 @@ func TestAnswerErrors(t *testing.T) {
 	}
 	// run dir is a file: cannot create answers dir
 	f := filepath.Join(t.TempDir(), "file")
-	os.WriteFile(f, nil, 0o644)
+	must(t, os.WriteFile(f, nil, 0o644))
 	if err := (Store{Root: f}).PutAnswer("r", "g", Answer{}); err == nil {
 		t.Error("expected error when root is a file")
 	}
@@ -234,5 +235,57 @@ func TestRunWaiting(t *testing.T) {
 	w, ok := r.Waiting()
 	if !ok || w.ID != "verify" || w.Question != "ok?" {
 		t.Errorf("waiting = %+v %v", w, ok)
+	}
+}
+
+// Readers must never see a partially written run.json while it is saved over and over.
+func TestSaveIsAtomicForConcurrentReaders(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	big := Run{ID: "r", Status: Running}
+	for i := 0; i < 200; i++ {
+		big.Steps = append(big.Steps, StepResult{ID: "s", Output: strings.Repeat("x", 500)})
+	}
+	must(t, s.Save(big))
+	done := make(chan struct{})
+	errs := make(chan error, 1)
+	go func() {
+		defer close(done)
+		for i := 0; i < 300; i++ {
+			if err := s.Save(big); err != nil {
+				errs <- err
+				return
+			}
+		}
+	}()
+	for reading := true; reading; {
+		select {
+		case <-done:
+			reading = false
+		default:
+		}
+		if _, err := s.Get("r"); err != nil {
+			t.Fatalf("reader saw a broken run: %v", err)
+		}
+	}
+	select {
+	case err := <-errs:
+		t.Fatal(err)
+	default:
+	}
+	if entries, _ := os.ReadDir(s.Dir("r")); len(entries) != 1 {
+		t.Errorf("temp files left behind: %v", entries)
+	}
+}
+
+func TestListSkipsRunsWithoutRunJSON(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	must(t, os.MkdirAll(s.Dir("20260101-000000-aaaaaa"), 0o755)) // created, first Save pending
+	must(t, s.Save(Run{ID: "20260101-000000-bbbbbb", Workflow: "w", Status: Running}))
+	runs, err := s.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != "20260101-000000-bbbbbb" {
+		t.Fatalf("runs = %+v", runs)
 	}
 }

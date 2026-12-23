@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const valid = `
@@ -27,6 +28,33 @@ func TestParseValid(t *testing.T) {
 	}
 	if w.Agent != DefaultAgent || len(w.Steps) != 2 {
 		t.Errorf("unexpected workflow: %+v", w)
+	}
+}
+
+func TestParseWait(t *testing.T) {
+	for _, y := range []string{
+		"name: n\nsteps: [{id: a, wait: 30s}]",
+		"name: n\nsteps: [{id: a, wait: ' 30s '}]",
+		"name: n\nparams: {delay: {default: 5s}}\nsteps: [{id: a, wait: '{{.params.delay}}'}]",
+		"name: n\nparams: {delay: {}}\nsteps: [{id: a, wait: '{{.params.delay | default \"30s\"}}'}]",
+	} {
+		w, err := Parse([]byte(y))
+		if err != nil || w.Steps[0].Wait == "" {
+			t.Errorf("%q: %+v err = %v", y, w, err)
+		}
+	}
+}
+
+func TestParseWaitDuration(t *testing.T) {
+	for in, want := range map[string]time.Duration{"30s": 30 * time.Second, " 2m\n": 2 * time.Minute, "24h": MaxWait} {
+		if d, err := ParseWait(in); err != nil || d != want {
+			t.Errorf("ParseWait(%q) = %v, %v; want %v", in, d, err, want)
+		}
+	}
+	for _, in := range []string{"", "abc", "0s", "-1s", "3000h", "30"} {
+		if _, err := ParseWait(in); err == nil || !strings.Contains(err.Error(), "invalid wait duration") {
+			t.Errorf("ParseWait(%q) err = %v", in, err)
+		}
 	}
 }
 
@@ -54,6 +82,16 @@ func TestParseErrors(t *testing.T) {
 		{"agent on approve", "name: n\nsteps: [{id: a, approve: q, agent: x}]", "only applies to prompt"},
 		{"bad question template", "name: n\nsteps: [{id: a, input: '{{.nope'}]", "invalid template"},
 		{"question references later step", "name: n\nsteps: [{id: a, approve: '{{.steps.b.output}}'}, {id: b, run: x}]", "not an earlier step"},
+		{"wait and run", "name: n\nsteps: [{id: a, wait: 1s, run: x}]", "exactly one"},
+		{"wait not a duration", "name: n\nsteps: [{id: a, wait: abc}]", "invalid wait duration"},
+		{"wait zero", "name: n\nsteps: [{id: a, wait: 0s}]", "invalid wait duration"},
+		{"wait negative", "name: n\nsteps: [{id: a, wait: -1s}]", "invalid wait duration"},
+		{"wait too long", "name: n\nsteps: [{id: a, wait: 3000h}]", "at most"},
+		{"wait references undeclared step", "name: n\nsteps: [{id: a, wait: 1s, when: '{{eq .steps.zzz.status \"success\"}}'}]", "zzz"},
+		{"dir on wait", "name: n\nsteps: [{id: a, wait: 1s, dir: /tmp}]", "dir does not apply"},
+		{"agent on wait", "name: n\nsteps: [{id: a, wait: 1s, agent: x}]", "only applies to prompt"},
+		{"default on wait", "name: n\nsteps: [{id: a, wait: 1s, default: x}]", "default only applies to input"},
+		{"wait references later step", "name: n\nsteps: [{id: a, wait: '{{.steps.b.output}}'}, {id: b, run: x}]", "not an earlier step"},
 		{"undeclared param", "name: n\nsteps: [{id: a, run: '{{.params.x}}'}]", "undeclared param"},
 	}
 	for _, tt := range tests {
@@ -85,12 +123,12 @@ func TestLoad(t *testing.T) {
 	if ws, err := Load(filepath.Join(dir, "missing")); err != nil || len(ws) != 0 {
 		t.Fatalf("missing dir: %v %v", ws, err)
 	}
-	os.WriteFile(filepath.Join(dir, "a.yaml"), []byte(valid), 0o644)
+	must(t, os.WriteFile(filepath.Join(dir, "a.yaml"), []byte(valid), 0o644))
 	ws, err := Load(dir)
 	if err != nil || len(ws) != 1 || ws[0].Name != "fix" {
 		t.Fatalf("got %v, %v", ws, err)
 	}
-	os.WriteFile(filepath.Join(dir, "bad.yaml"), []byte("name: x"), 0o644)
+	must(t, os.WriteFile(filepath.Join(dir, "bad.yaml"), []byte("name: x"), 0o644))
 	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "bad.yaml") {
 		t.Errorf("expected error naming bad.yaml, got %v", err)
 	}

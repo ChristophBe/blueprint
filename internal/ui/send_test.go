@@ -43,7 +43,7 @@ func TestSecondGateIsAnswerableWhenSnapshotsBetweenWereDropped(t *testing.T) {
 	mm, _ = mm.Update(runMsg{key: 1, run: <-ch})
 
 	mm, _ = mm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
-	mm, _ = mm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	_, _ = mm.Update(tea.KeyMsg{Type: tea.KeyEnter}) // the answer is checked on the backend below
 	select {
 	case got := <-b.answers:
 		if got.step != "b" || got.ans.Text != "y" {

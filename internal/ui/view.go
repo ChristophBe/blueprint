@@ -132,6 +132,12 @@ func (m Model) mainPane(w, h int) []string {
 		if s.Max > 0 {
 			tail += fmt.Sprintf("  ↻ %d/%d", len(s.Iterations), s.Max)
 		}
+		if s.Call != "" {
+			line += dimStyle.Render("  → " + s.CallWorkflow + " " + s.Call)
+		}
+		if s.CallWaiting != "" {
+			line += errStyle.Render("  ⏸ waiting in " + s.Call + " (" + s.CallWaiting + ")")
+		}
 		if s.Status == store.Running && !s.Started.IsZero() {
 			tail += "  " + elapsed(s.Started)
 		}
@@ -155,10 +161,14 @@ func (m Model) mainPane(w, h int) []string {
 			out = rows[cursor].Step.Error
 		}
 		if avail := h - len(lines) - 2; avail > 0 && out != "" {
-			title := "─ " + rows[cursor].Step.ID + " ─"
+			title := "─ " + rows[cursor].Step.ID
 			if d := rows[cursor].Step.Description; d != "" {
-				title = "─ " + rows[cursor].Step.ID + ": " + d + " ─"
+				title += ": " + d
 			}
+			if c := rows[cursor].Step.Call; c != "" {
+				title += " (run " + c + ")"
+			}
+			title += " ─"
 			lines = append(lines, "", dimStyle.Render(ansi.Truncate(title, max(w, 1), "…")))
 			for _, l := range strings.Split(tail(clean(out), avail-1), "\n") {
 				lines = append(lines, dimStyle.Render(l))

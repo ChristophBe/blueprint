@@ -54,6 +54,26 @@ type StepResult struct {
 	// pending while registered, runs at scope exit and is skipped if it never
 	// registered or never got to run (e.g. after a store error).
 	Deferred []StepResult `json:"deferred,omitempty"`
+	// Call is the ID of the child run of a call step, and CallWorkflow its
+	// workflow name. Gates inside the child are answered on that run.
+	Call         string `json:"call,omitempty"`
+	CallWorkflow string `json:"call_workflow,omitempty"`
+	// CallWaiting is set while the child run waits for a human: "<step>: <question>".
+	// The step itself stays running; the answer goes to the child run (Call).
+	CallWaiting string `json:"call_waiting,omitempty"`
+	// CallGate is the gate the child run (or, through nested calls, a run
+	// further down) waits on, so a UI can answer it without opening the child.
+	CallGate *Gate `json:"call_gate,omitempty"`
+}
+
+// Gate is an input/approve step that waits for a human. The answer goes to
+// the step Step of the run Run, which may be a called run.
+type Gate struct {
+	Run      string `json:"run"`
+	Step     string `json:"step"`
+	Kind     string `json:"kind"`
+	Question string `json:"question"`
+	Default  string `json:"default,omitempty"`
 }
 
 // Answer is a human's response to a waiting input/approve step.
@@ -84,10 +104,15 @@ type Run struct {
 	Workflow string            `json:"workflow"`
 	Name     string            `json:"name,omitempty"` // per-run name: the workflow's run_name or the user's override
 	Params   map[string]string `json:"params"`
+	Vars     map[string]string `json:"vars,omitempty"`
 	Status   string            `json:"status"`
 	Error    string            `json:"error,omitempty"`
 	Started  time.Time         `json:"started"`
 	Steps    []StepResult      `json:"steps"`
+	// Parent is the id of the run that called this one. A run with a parent
+	// that is still "running" while the parent is not was orphaned (the
+	// parent's process died); nothing stops or cleans it up.
+	Parent string `json:"parent,omitempty"`
 	// Warnings are non-fatal problems, e.g. a run_name or description that
 	// failed to render.
 	Warnings []string `json:"warnings,omitempty"`
@@ -163,6 +188,21 @@ func (r Run) Waiting() (StepResult, bool) {
 	return StepResult{}, false
 }
 
+// Gate returns the gate the run is blocked on: its own waiting step, or one of
+// a called run, however deeply nested.
+func (r Run) Gate() (Gate, bool) {
+	for _, row := range r.Rows() {
+		s := row.Step
+		if s.Status == Waiting {
+			return Gate{Run: r.ID, Step: s.ID, Kind: s.Kind, Question: s.Question, Default: s.Default}, true
+		}
+		if s.Status == Running && s.CallGate != nil {
+			return *s.CallGate, true
+		}
+	}
+	return Gate{}, false
+}
+
 // Rows lists the steps in display order: a loop is followed by the steps of
 // its current (last) iteration.
 func (r Run) Rows() []Row {
@@ -186,6 +226,13 @@ func (r Run) Rows() []Row {
 func (r Run) Clone() Run {
 	r.Steps = cloneSteps(r.Steps)
 	r.Warnings = slices.Clone(r.Warnings)
+	if r.Vars != nil {
+		vars := make(map[string]string, len(r.Vars))
+		for k, v := range r.Vars {
+			vars[k] = v
+		}
+		r.Vars = vars
+	}
 	return r
 }
 
@@ -230,7 +277,25 @@ func (s Store) Save(r Run) error {
 	if err != nil {
 		return fmt.Errorf("save run: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(s.Dir(r.ID), "run.json"), data, 0o644); err != nil {
+	// Write to a temp file and rename it over run.json, so a concurrent Get (the
+	// TUI, `dev-flow answer`, MCP tools read runs of other goroutines/processes)
+	// never sees a half-written file.
+	tmp, err := os.CreateTemp(s.Dir(r.ID), "run-*.json.tmp")
+	if err != nil {
+		return fmt.Errorf("save run: %w", err)
+	}
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("save run: %w", err)
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("save run: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(s.Dir(r.ID), "run.json")); err != nil {
+		_ = os.Remove(tmp.Name())
 		return fmt.Errorf("save run: %w", err)
 	}
 	return nil
@@ -291,6 +356,9 @@ func (s Store) List() ([]Run, error) {
 			continue
 		}
 		r, err := s.Get(e.Name())
+		if errors.Is(err, ErrNotFound) {
+			continue // the run directory exists, its first Save has not landed yet
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -31,7 +31,14 @@ result so later steps, the user and AI tools can use it. Three front ends share 
 3. For each step: evaluate `when` (false → `skipped`) → mark `running` → render the template with
    params and earlier results → execute (`run` as the command, `prompt` as stdin of the `agent`
    command) → save the output and status.
-4. A `loop` step runs its inner steps (same code path, recursively) once per pass, records each
+4. A `wait` step renders and validates its duration (`workflow.ParseWait`, shared with load-time
+   validation), shows `waiting <duration>` as its output while it sleeps (a live status line; the
+   output is a plain string, and `StepResult.Kind` is only set for input/approve steps, so the TUI
+   and `app` need no per-kind case) and sleeps until the time is up or the
+   context ends (`defaultSleep`; `Engine.Sleep` replaces it in tests). On success the output becomes
+   `waited <duration>`; a cancelled or timed-out sleep fails the step with the context error and
+   the output `interrupted`.
+5. A `loop` step runs its inner steps (same code path, recursively) once per pass, records each
    pass in `iterations`, and checks `until` after every pass until `max` is reached.
    A `defer` step only registers itself in the current scope (the run, or one loop iteration).
    When the scope ends, the engine runs the registered defers in reverse order:
@@ -56,6 +63,18 @@ atomically by `app.Answer` (via `store.PutAnswer`) and consumed by the engine (`
 the TUI, `dev-flow answer` in another terminal and the MCP server all use the same path. A stale
 answer is cleared when the question is asked; cancelling the run ends the wait. A run whose
 process died cannot be resumed, its waiting step stays as stored.
+
+## Calling workflows (`call`)
+A `call` step runs the target through a fresh `Engine.Run` (the `Resolver` looks it up among the
+loaded workflows), so the child is a separate stored run. The child's id is published on the
+parent's `StepResult.Call` as soon as the child saves its first snapshot; the parent's `OnUpdate`
+is not passed down, so a consumer only sees snapshots of the run it started. The child's gates are
+listed by `App.Pending` like any running run, and copied to the call step as `CallGate` (nested
+calls pass it up level by level, see `store.Run.Gate`), so the TUI answers it on the child run.
+Static checks (`workflow.ValidateCalls`, run by `Load`) reject unknown targets and cycles;
+`maxCallDepth` and the call budget shared by the whole call tree (`maxCallsPerTree`) are the
+runtime backstops. A child records its caller in `Run.Parent`; if the parent's process dies the
+child is left as stored (nothing stops it).
 
 ## The TUI session
 Each started workflow runs in its own goroutine and streams run snapshots over a channel; every

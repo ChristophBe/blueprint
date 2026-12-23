@@ -4,9 +4,11 @@ package workflow
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -29,7 +31,11 @@ type Param struct {
 // question for a human: Input (free text, Default if left empty) or Approve
 // (approve, or reject with a comment). When is an optional condition;
 // AllowFailure lets the run continue after a failure.
+// Wait sleeps for a duration such as "30s" (templated), to pace polling loops.
 // Dir runs the step in another directory, Agent overrides the workflow's agent.
+// Call runs another project workflow as a separate run, passing With as its
+// params (templated); the step's output is the output of the child's last
+// executed step.
 type Step struct {
 	ID           string `yaml:"id" json:"id"`
 	Description  string `yaml:"description" json:"description,omitempty"` // templated summary shown next to the id and in the output pane title
@@ -44,7 +50,17 @@ type Step struct {
 	Approve      string `yaml:"approve" json:"approve,omitempty"` // question; reject = failed step
 	Default      string `yaml:"default" json:"default,omitempty"` // answer used when an input is left empty
 	Defer        *Defer `yaml:"defer" json:"defer,omitempty"`
+	Wait         string `yaml:"wait" json:"wait,omitempty"` // duration to sleep (templated)
+
+	Call string            `yaml:"call" json:"call,omitempty"` // name of the workflow to run
+	With map[string]string `yaml:"with" json:"with,omitempty"` // params of the called workflow (templated)
+
+	// Set assigns workflow vars from templates once the step has finished.
+	Set map[string]string `yaml:"set" json:"set,omitempty"`
 }
+
+// SetKeys returns the names in Set in sorted order.
+func (s Step) SetKeys() []string { return slices.Sorted(maps.Keys(s.Set)) }
 
 // Defer holds steps that run when the enclosing scope (the workflow or one loop
 // iteration) ends, in reverse order, whether or not the scope succeeded. A defer
@@ -64,12 +80,13 @@ type Loop struct {
 
 // Workflow is a project-defined template.
 type Workflow struct {
-	Name        string           `yaml:"name" json:"name"`
-	Description string           `yaml:"description" json:"description"`
-	Params      map[string]Param `yaml:"params" json:"params,omitempty"`
-	Agent       string           `yaml:"agent" json:"agent,omitempty"`
-	RunName     string           `yaml:"run_name" json:"run_name,omitempty"` // templated name of each run (.params.*, .run.id)
-	Steps       []Step           `yaml:"steps" json:"steps"`
+	Name        string            `yaml:"name" json:"name"`
+	Description string            `yaml:"description" json:"description"`
+	Params      map[string]Param  `yaml:"params" json:"params,omitempty"`
+	Agent       string            `yaml:"agent" json:"agent,omitempty"`
+	RunName     string            `yaml:"run_name" json:"run_name,omitempty"` // templated name of each run (.params.*, .run.id)
+	Vars        map[string]string `yaml:"vars" json:"vars,omitempty"`         // run-scoped variables with literal defaults
+	Steps       []Step            `yaml:"steps" json:"steps"`
 }
 
 var (
@@ -79,8 +96,16 @@ var (
 	// any use of .run; group 1 is set for the shell-safe .run.id/.dir/.status.
 	// This also catches {{.run | toJson}}, {{index .run "error"}} and {{with .run}}.
 	// The leading class skips .steps.run.x and .params.run.
-	runRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.run\b(\.(?:id|dir|status)\b)?`)
-	loopRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
+	runRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.run\b(\.(?:id|dir|status)\b)?`)
+	// The leading class skips .steps.vars.x and .params.vars. Dynamic access
+	// ({{index .vars "x"}}, {{.vars | toJson}}) is not checked. The match also
+	// fires inside string literals ({{ "a.vars.b" }}); that false positive is
+	// accepted and documented.
+	varRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.vars\.([A-Za-z0-9_]+)`)
+	// actionRe matches template actions. varRef and runRef are applied only to
+	// their bodies, so literal shell text such as "cat ./.vars.yaml" is not a reference.
+	actionRe = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
+	loopRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
 )
 
 // Funcs are the template functions available in steps: the Sprig library
@@ -118,7 +143,12 @@ func (w Workflow) validate() error {
 	if len(w.Steps) == 0 {
 		return errors.New("at least one step is required")
 	}
-	v := validator{params: w.Params, declared: map[string]bool{}}
+	for name := range w.Vars {
+		if !idRe.MatchString(name) {
+			return fmt.Errorf("invalid var name %q (use letters, digits, underscore)", name)
+		}
+	}
+	v := validator{params: w.Params, vars: w.Vars, declared: map[string]bool{}}
 	if err := v.text("run_name", w.RunName, map[string]bool{}, false); err != nil {
 		return err
 	}
@@ -129,6 +159,7 @@ func (w Workflow) validate() error {
 // may reference at the current position; declared holds every id seen so far.
 type validator struct {
 	params   map[string]Param
+	vars     map[string]string
 	declared map[string]bool
 	inDefer  bool
 }
@@ -150,15 +181,45 @@ func (v *validator) steps(steps []Step, visible map[string]bool, inLoop bool) er
 	return nil
 }
 
+// MaxWait is the longest duration a wait step accepts (a typo like 3000h
+// would otherwise block the run).
+const MaxWait = 24 * time.Hour
+
+// ParseWait parses the duration of a wait step (surrounding space is ignored).
+// It is used for static values at load time and for rendered templates at run
+// time, so both follow the same rules: positive and at most MaxWait.
+func ParseWait(text string) (time.Duration, error) {
+	text = strings.TrimSpace(text)
+	d, err := time.ParseDuration(text)
+	switch {
+	case err != nil:
+		return 0, fmt.Errorf("invalid wait duration %q (use a duration like 30s): %w", text, err)
+	case d <= 0:
+		return 0, fmt.Errorf("invalid wait duration %q: must be positive", text)
+	case d > MaxWait:
+		return 0, fmt.Errorf("invalid wait duration %q: must be at most %s", text, MaxWait)
+	}
+	return d, nil
+}
+
 func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	kinds := 0
-	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Defer != nil, s.Input != "", s.Approve != ""} {
+	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Defer != nil, s.Input != "", s.Approve != "", s.Wait != "", s.Call != ""} {
 		if set {
 			kinds++
 		}
 	}
 	if kinds != 1 {
-		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, defer, input or approve", s.ID)
+		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, defer, input, approve, wait or call", s.ID)
+	}
+	if s.With != nil && s.Call == "" {
+		return fmt.Errorf("step %q: with only applies to call steps", s.ID)
+	}
+	if strings.Contains(s.Call, "{{") {
+		return fmt.Errorf("step %q: call names a workflow and cannot be templated", s.ID)
+	}
+	if s.Call != "" && (s.Dir != "" || s.Agent != "") {
+		return fmt.Errorf("step %q: dir and agent do not apply to call steps", s.ID)
 	}
 	if s.Default != "" && s.Input == "" {
 		return fmt.Errorf("step %q: default only applies to input steps", s.ID)
@@ -166,13 +227,41 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.Dir != "" && (s.Input != "" || s.Approve != "") {
 		return fmt.Errorf("step %q: dir does not apply to input/approve steps", s.ID)
 	}
+	if s.Dir != "" && s.Wait != "" {
+		return fmt.Errorf("step %q: dir does not apply to wait steps", s.ID)
+	}
+	if s.Wait != "" && !strings.Contains(s.Wait, "{{") { // templated values are checked at run time
+		if _, err := ParseWait(s.Wait); err != nil {
+			return fmt.Errorf("step %q: %w", s.ID, err)
+		}
+	}
 	if s.Agent != "" && s.Prompt == "" {
 		return fmt.Errorf("step %q: agent only applies to prompt steps", s.ID)
 	}
 	if s.Dir != "" && s.Loop != nil {
 		return fmt.Errorf("step %q: dir does not apply to loops (set it on the inner steps)", s.ID)
 	}
-	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Description} {
+	if len(s.Set) > 0 {
+		if s.Loop != nil || s.Defer != nil {
+			return fmt.Errorf("step %q: set does not apply to loops or defers (set it on the inner steps)", s.ID)
+		}
+		own := map[string]bool{s.ID: true}
+		for id := range visible {
+			own[id] = true
+		}
+		for _, k := range s.SetKeys() {
+			if !idRe.MatchString(k) {
+				return fmt.Errorf("step %q: invalid var name %q in set (use letters, digits, underscore)", s.ID, k)
+			}
+			if _, ok := v.vars[k]; !ok {
+				return fmt.Errorf("step %q: sets undeclared var %q", s.ID, k)
+			}
+			if err := v.text(s.ID, s.Set[k], own, inLoop); err != nil {
+				return err
+			}
+		}
+	}
+	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Wait, s.Description} {
 		if err := v.text(s.ID, text, visible, inLoop); err != nil {
 			return err
 		}
@@ -181,6 +270,11 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	// output (which may hold secrets); status and iterations are fine.
 	if usesStepOutput(s.Description) {
 		return fmt.Errorf("step %q: description may only use .steps.<id>.status and .steps.<id>.iterations, not step outputs (descriptions are stored and shown unmasked)", s.ID)
+	}
+	for _, k := range sortedKeys(s.With) {
+		if err := v.text(s.ID, s.With[k], visible, inLoop); err != nil {
+			return err
+		}
 	}
 	if v.inDefer && (unsafeRunRef(s.Run) || unsafeRunRef(s.Dir)) {
 		return fmt.Errorf("step %q: do not use {{.run.error}} (or .run as a whole) in a shell command (it is not quoted and can inject code); use \"$DEV_FLOW_RUN_ERROR\"", s.ID)
@@ -204,9 +298,11 @@ func usesStepOutput(text string) bool {
 
 // unsafeRunRef reports whether text uses .run other than .run.id/.dir/.status.
 func unsafeRunRef(text string) bool {
-	for _, m := range runRef.FindAllStringSubmatch(text, -1) {
-		if m[1] == "" {
-			return true
+	for _, a := range actionRe.FindAllString(text, -1) {
+		for _, m := range runRef.FindAllStringSubmatch(a, -1) {
+			if m[1] == "" {
+				return true
+			}
 		}
 	}
 	return false
@@ -285,6 +381,13 @@ func (v *validator) text(stepID, text string, visible map[string]bool, inLoop bo
 			return fmt.Errorf("step %q: references undeclared param %q", stepID, m[1])
 		}
 	}
+	for _, a := range actionRe.FindAllString(text, -1) {
+		for _, m := range varRef.FindAllStringSubmatch(a, -1) {
+			if _, ok := v.vars[m[1]]; !ok {
+				return fmt.Errorf("step %q: references undeclared var %q", stepID, m[1])
+			}
+		}
+	}
 	if !inLoop && loopRef.MatchString(text) {
 		return fmt.Errorf("step %q: .loop is only available inside a loop", stepID)
 	}
@@ -330,6 +433,7 @@ func Load(dir string) ([]Workflow, error) {
 		return nil, err
 	}
 	var all []Workflow
+	fileOf := map[string]string{} // workflow name -> file
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
@@ -339,8 +443,15 @@ func Load(dir string) ([]Workflow, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", filepath.Base(f), err)
 		}
+		if other, dup := fileOf[w.Name]; dup {
+			return nil, fmt.Errorf("%s: workflow name %q is already used by %s", filepath.Base(f), w.Name, other)
+		}
+		fileOf[w.Name] = filepath.Base(f)
 		all = append(all, w)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
+	if err := ValidateCalls(all); err != nil {
+		return nil, err
+	}
 	return all, nil
 }

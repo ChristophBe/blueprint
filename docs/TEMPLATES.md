@@ -20,16 +20,17 @@ steps:                        # required, run in order
 
 ## Rules
 - Each step has exactly one of `run` (shell command, executed with `sh -c`), `prompt`
-  (text sent on stdin to `agent`), `loop`, `defer` (see below), `input` or `approve` (see [Human gates](#human-gates)).
+  (text sent on stdin to `agent`), `loop`, `defer` (see below), `input` or `approve` (see [Human gates](#human-gates)), `wait` (see [Wait](#wait)), or `call` (see [Calling workflows](#calling-workflows)).
 - Any step may have `when` (condition) and `allow_failure: true`.
 - `dir: '{{.run.dir}}/worktree'` runs a `run`/`prompt` step inside that directory (templated; a relative
   path is relative to the project).
+- `wait: 30s` sleeps for a duration (see [Wait](#wait); `dir`, `agent` and `default` are rejected).
 - `agent: claude -p --permission-mode plan` on a `prompt` step overrides the workflow's `agent` for that step.
 - `params`: `required: true` fails the run when empty; `default` fills in when not given.
   Passing an undeclared param is an error. All values are strings.
 - Step ids are unique across the whole workflow, including loop steps.
 - Everything is checked when the workflow is loaded: template syntax, unknown functions,
-  references to undeclared params or to steps that do not come earlier, loop settings.
+  references to undeclared params or to steps that do not come earlier, loop settings, `wait` durations (unless templated; those are checked when the step runs).
 
 ## Names and descriptions
 - `run_name: "fix {{.params.issue}}"` (workflow level, templated with `.params.*` and `.run.id`) names every
@@ -96,6 +97,32 @@ steps:                        # required, run in order
 - Inside a loop, inner steps may reference any step of the same block: you then see the result
   of the previous pass (empty/`pending` in the first pass, so use `default`).
 
+## Wait
+`wait` sleeps for a Go duration (`30s`, `2m`; templated, surrounding space ignored) so a loop can
+poll instead of spinning. The duration must be positive and at most 24h; static values are checked
+when the workflow is loaded, templated ones when the step runs. While sleeping the output is `waiting 30s`; afterwards `waited 30s` (Go duration formatting, so `2m` shows as `2m0s`), or `interrupted` if the sleep was cancelled.
+
+The sleep ends early when the context ends: ctrl+c, or the `timeout` of a `defer` block
+(default 10 minutes, so a long wait in a defer body is cut short). The wait step then
+has status `failed` with `context canceled` / `context deadline exceeded` as its error and the run
+fails like any other cancelled step; defers still run.
+```yaml
+- id: poll
+  loop:
+    max: 20
+    until: '{{ eq .steps.checks.status "success" }}'
+    steps:
+      - id: checks
+        run: gh pr checks
+        allow_failure: true
+      - id: pause
+        wait: '{{ .params.interval | default "30s" }}'
+        when: '{{ and (ne .steps.checks.status "success") (lt .loop.index .loop.max) }}'
+```
+Put `when` on the `wait`, or the loop sleeps once more after the last (successful) check.
+The `lt .loop.index .loop.max` part also skips the sleep after the final pass, so a loop that runs
+out of `max` fails right away instead of sleeping one more time first.
+
 ## Human gates
 ```yaml
 - id: approve_plan
@@ -116,6 +143,44 @@ steps:                        # required, run in order
   `kind` (`input`/`approve`), `question` and `default`.
 - Answer in the TUI, with `dev-flow answer <run> <step> [text] [--reject]` (list with `dev-flow pending`)
   or the MCP tool `answer_step`. No timeouts; cancelling the run ends the wait. `dir` and `agent` do not apply.
+
+## Calling workflows
+```yaml
+- id: build
+  call: build-image                    # name of another workflow in .dev-flow/workflows
+  with: {tag: "{{.params.version}}"}   # its params; values are templated
+```
+- The called workflow runs as a **separate run** with its own id (see `call` and `call_workflow` on
+  the step in `run.json`). Its gates show up in `dev-flow pending` and are answered on the child run id.
+- The step's output is the output of the child's last executed step. A failed child fails the
+  step; `when` and `allow_failure` work as usual. Cancelling the parent cancels the child.
+- `with` keys must be params of the target, and its required params (without default) must be
+  passed. An empty value counts as not passed: a required param without default fails the call
+  if its `with` value is empty or renders empty.
+- Targets, `with` keys and cycles (A→B→A) are checked when the workflows load.
+- Workflow names must be unique; a duplicate fails loading.
+- A broken `call` fails loading, like any other invalid workflow file: `dev-flow list` and
+  every other command report it and load no workflows.
+- The workflow name in `call` is literal (no templates). `dir` and `agent` do not apply.
+- Nesting is capped at 10 levels.
+- Every call creates a stored run. A run and everything it calls (at any depth) may execute at
+  most 100 calls together; a `call` in a `loop` counts per iteration. Beyond that the call step fails.
+- While the child waits at a gate, the call step stays `running` but shows the gate, also when
+  the gate is in a workflow the child calls (`call_waiting` and `call_gate` in `run.json`, "⏸ waiting
+  in <run>" in the TUI). In the TUI you answer it on the parent run like any other gate. Elsewhere
+  answer it on the run that holds the gate: `dev-flow answer <child-run> <step>` (see `call_gate.run`).
+- If the child's last executed step failed under `allow_failure`, the call step's output is that
+  step's output.
+- The child's steps see `DEV_FLOW_PARENT_RUN_ID`, and its `run.json` has `"parent": "<run id>"`.
+- If the parent's process dies, the child is not stopped or cleaned up: its run stays as stored
+  (`running`, possibly at a gate) and never finishes. It is recognizable by a `parent` whose run is
+  no longer running; answering its gate does nothing, as no process polls for the answer.
+  Cancelling (ctrl+c) a live parent cancels the child, which ends `failed`, and the call step fails.
+- **Security:** `with` values are templated like params and inserted into the child's shell
+  commands as-is. A value that comes from step output (`{{.steps.X.output}}`), especially of a
+  `prompt` step or a command that handles untrusted data, can inject shell code into the child
+  (a value like `x"; rm -rf ~ #` arrives unchanged). Pass only values you trust, or write the
+  data to a file and pass its path.
 
 ## Defer
 Like Go's `defer`: cleanup or notification steps that run when a scope ends, whether it
@@ -173,12 +238,56 @@ succeeded or failed.
   step), needs at least one step and cannot be nested. A `loop` inside a defer body is allowed
   unless the defer itself sits inside a loop body (loops cannot be nested).
 
+## Variables
+Run-scoped variables hold values that change during a run (a branch name, a counter, a last good
+commit). Declare them with literal string defaults in a top-level `vars:` map and update them
+with a templated `set:` map on a step; read them as `{{.vars.<name>}}`.
+
+```yaml
+vars: {attempt: "0", branch: ""}
+steps:
+  - id: pick
+    run: git rev-parse --abbrev-ref HEAD
+    set: {branch: "{{.steps.pick.output | trim}}"}
+  - id: loop
+    loop:
+      max: 3
+      steps:
+        - id: try
+          run: make test
+          set: {attempt: "{{ add1 (atoi .vars.attempt) }}"}
+```
+
+- Defaults are literal text, not templated. Values are always strings.
+- `set` values are rendered after the step finishes; they see the step's own `.steps.<id>.output`
+  and `.status` (for a step that failed under `allow_failure` this is `failed`) and the current
+  `.vars`. All values are rendered against the old variables and
+  assigned together (`set: {a: "{{.vars.b}}", b: "{{.vars.a}}"}` swaps them).
+- `set` applies when the step succeeds, or fails with `allow_failure`. A skipped step, or a failed
+  step without `allow_failure`, skips its `set` and leaves the variables unchanged. If a `set`
+  template fails to render, the step fails and the workflow aborts, even with `allow_failure`
+  (the step then reports both errors).
+- Scalars such as `0` or `true` in `vars` and `set` are read as strings.
+- A step can only set declared variables (checked when the workflow loads). `set` is not allowed
+  on `loop` or `defer` steps, but is on their inner steps.
+- Variables persist across loop iterations and into defers.
+- Variables are not exported as environment variables. Like params they are inserted into shell
+  commands unescaped.
+- Variables are written in plaintext to `run.json`, so do not put secrets in them (params have the
+  same property).
+- Only `.vars.<name>` references are checked at load time. Dynamic access such as
+  `{{index .vars "x"}}` or `{{.vars | toJson}}` is not checked; a misspelled name through `index`
+  renders as an empty string. The check also matches inside string literals in an action
+  (`{{ "x.vars.y" }}` is reported as an undeclared var); this false positive is accepted. It does
+  not look into `define` or `template` blocks.
+
 ## Template variables
 Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/sprig/) functions.
 
 | Variable | Value |
 |----------|-------|
 | `{{.params.<name>}}` | Param value (after defaults). |
+| `{{.vars.<name>}}` | Current value of a workflow variable (see [Variables](#variables)). |
 | `{{.steps.<id>.output}}` | Combined stdout+stderr of an earlier step. |
 | `{{.steps.<id>.status}}` | `success`, `failed` (only with `allow_failure`), `skipped`, or `pending` (not run yet, or a defer that registered and has not run yet). `waiting` only shows in the stored run. A `defer` step is `skipped` if it never registered or never got to run (store error). |
 | `{{.steps.<loop-id>.iterations}}` | Number of passes the loop has made. |
@@ -212,9 +321,12 @@ An agent can read earlier results from `$DEV_FLOW_RUN_DIR/run.json` or via
 ## Stored run (`run.json`)
 ```json
 { "id": "20261222-071139-930b39", "workflow": "fix-bug", "name": "fix TestFoo", "params": {"issue": "TestFoo"},
+  "vars": {"attempt": "2"},
   "status": "success|failed|running", "error": "",
   "steps": [ {"id": "reproduce", "description": "...", "status": "pending|running|success|failed|skipped", "output": "...", "error": "",
               "max": 3, "iterations": [ {"index": 1, "steps": [ /* inner step results */ ]} ] } ] }
 ```
+
+`vars` is omitted when the workflow declares no variables.
 
 Params are inserted into shell commands unescaped; they are your own input, not untrusted data.

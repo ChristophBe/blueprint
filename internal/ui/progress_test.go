@@ -325,6 +325,56 @@ func TestProgressViewKeepsSizeAndContent(t *testing.T) {
 	}
 }
 
+func TestCallStepShowsChildRun(t *testing.T) {
+	base := fixClock(t)
+	run := store.Run{ID: "r1", Workflow: "caller", Status: store.Running, Started: base,
+		Steps: []store.StepResult{
+			{ID: "build", Status: store.Running, Started: base, Call: "child-42", CallWorkflow: "callee", Output: "building"},
+		}}
+	m, _ := liveModel(t, run)
+	m.width, m.height = 100, 24
+	v := m.View()
+	for _, want := range []string{"→ callee child-42", "(run child-42)", "building"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view lacks %q:\n%s", want, v)
+		}
+	}
+}
+
+func callGateRun(base time.Time) store.Run {
+	return store.Run{ID: "r1", Workflow: "caller", Status: store.Running, Started: base,
+		Steps: []store.StepResult{
+			{ID: "build", Status: store.Running, Started: base, Call: "child-42", CallWorkflow: "callee", CallWaiting: "ask: Name?",
+				CallGate: &store.Gate{Run: "child-42", Step: "ask", Kind: "input", Question: "Name?"}},
+		}}
+}
+
+func TestCallStepShowsChildGate(t *testing.T) {
+	m, _ := liveModel(t, callGateRun(fixClock(t)))
+	m.width, m.height = 120, 24
+	v := m.View()
+	for _, want := range []string{"⏸ waiting in child-42 (ask: Name?)", "input ▸"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view lacks %q:\n%s", want, v)
+		}
+	}
+}
+
+func TestChildGateIsAnsweredOnTheChildRun(t *testing.T) {
+	m, _ := liveModel(t, callGateRun(fixClock(t)))
+	b := newBackend(nil)
+	m.backend = b
+	m.width, m.height = 120, 24
+	var tm tea.Model = m
+	for _, k := range []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("Ada")}, {Type: tea.KeyEnter}} {
+		tm, _ = tm.Update(k)
+	}
+	got := <-b.answers
+	if got.run != "child-42" || got.step != "ask" || got.ans.Text != "Ada" || !got.ans.Approved {
+		t.Errorf("answer = %+v", got)
+	}
+}
+
 func TestElapsed(t *testing.T) {
 	base := fixClock(t)
 	if got := elapsed(base.Add(-65 * time.Second)); got != "1m05s" {

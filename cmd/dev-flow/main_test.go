@@ -18,8 +18,8 @@ func project(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	wd := filepath.Join(dir, ".dev-flow", "workflows")
-	os.MkdirAll(wd, 0o755)
-	os.WriteFile(filepath.Join(wd, "ok.yaml"), []byte(`
+	must(t, os.MkdirAll(wd, 0o755))
+	must(t, os.WriteFile(filepath.Join(wd, "ok.yaml"), []byte(`
 name: ok
 description: works
 params: {who: {required: true}}
@@ -29,8 +29,8 @@ steps:
     run: echo hi {{.params.who}}
   - id: two
     prompt: "got {{.steps.one.output}}"
-`), 0o644)
-	os.WriteFile(filepath.Join(wd, "loopy.yaml"), []byte(`
+`), 0o644))
+	must(t, os.WriteFile(filepath.Join(wd, "loopy.yaml"), []byte(`
 name: loopy
 steps:
   - id: l
@@ -38,15 +38,15 @@ steps:
       max: 2
       steps: [{id: tick, run: echo tick}]
   - {id: skipme, when: 'false', run: echo no}
-`), 0o644)
-	os.WriteFile(filepath.Join(wd, "gate.yaml"), []byte(`
+`), 0o644))
+	must(t, os.WriteFile(filepath.Join(wd, "gate.yaml"), []byte(`
 name: gate
 steps:
   - {id: ask, input: "Name?"}
   - {id: ok, approve: "Proceed with {{.steps.ask.output}}?", allow_failure: true}
   - {id: done, run: 'echo {{.steps.ask.output}}/{{.steps.ok.status}}/{{.steps.ok.output}}'}
-`), 0o644)
-	os.WriteFile(filepath.Join(wd, "bad.yaml"), []byte("name: bad\nsteps: [{id: x, run: 'echo nope; exit 3'}, {id: y, run: echo never}]"), 0o644)
+`), 0o644))
+	must(t, os.WriteFile(filepath.Join(wd, "bad.yaml"), []byte("name: bad\nsteps: [{id: x, run: 'echo nope; exit 3'}, {id: y, run: echo never}]"), 0o644))
 	t.Chdir(dir)
 }
 
@@ -86,7 +86,7 @@ func TestList(t *testing.T) {
 
 func TestListBrokenWorkflow(t *testing.T) {
 	project(t)
-	os.WriteFile(filepath.Join(".dev-flow", "workflows", "broken.yaml"), []byte("name: x"), 0o644)
+	must(t, os.WriteFile(filepath.Join(".dev-flow", "workflows", "broken.yaml"), []byte("name: x"), 0o644))
 	if code, _, errOut := do("list"); code != 1 || !strings.Contains(errOut, "broken.yaml") {
 		t.Errorf("broken: %d %q", code, errOut)
 	}
@@ -171,7 +171,7 @@ func TestResultErrors(t *testing.T) {
 	}
 	_, out, _ := do("run", "ok", "-p", "who=a", "--json")
 	var r store.Run
-	json.Unmarshal([]byte(out), &r)
+	must(t, json.Unmarshal([]byte(out), &r))
 	if code, _, errOut := do("result", r.ID, "zzz"); code != 1 || !strings.Contains(errOut, "no step") {
 		t.Errorf("unknown step: %d %q", code, errOut)
 	}

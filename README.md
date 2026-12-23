@@ -25,13 +25,18 @@ steps:
     run: go test ./...
 ```
 
-- A step has exactly one of `run` (shell), `prompt` (agent), `loop` (repeat inner steps),
-  `input` (ask a human for text) or `approve` (ask a human to approve or reject, see [human gates](docs/TEMPLATES.md#human-gates)).
+- A step has exactly one of:
+  - `run` (shell), `prompt` (agent) or `loop` (repeat inner steps);
+  - `input` (ask a human for text) or `approve` (ask a human to approve or reject, see
+    [human gates](docs/TEMPLATES.md#human-gates));
+  - `wait` (sleep, to pace polling loops, see [wait](docs/TEMPLATES.md#wait)).
 - `when:` skips a step, `allow_failure: true` lets the run continue after a failure, and
   `loop: {max, until}` repeats steps until a result or counter condition is met
   (see [template reference](docs/TEMPLATES.md#loops)).
 - `defer: {steps}` registers cleanup steps that run LIFO when the workflow (or loop iteration)
   ends, even after a failure (see [template reference](docs/TEMPLATES.md#defer)).
+- `vars: {name: default}` declares run-scoped variables; a step's `set: {name: "{{...}}"}` updates them
+  after it succeeds, and templates read `{{.vars.name}}` (see [template reference](docs/TEMPLATES.md#variables)).
 - Templates are Go templates with the [Sprig](https://masterminds.github.io/sprig/) function library, as in Helm:
   `{{.params.x}}`, `{{.steps.<id>.output | trim}}`, `{{.params.mode | default "fast" | quote}}`,
   `{{required "issue is needed" .params.issue}}`, `{{- ... -}}` whitespace trimming. Template syntax is checked when the workflow loads.
@@ -39,6 +44,11 @@ steps:
   Step ids use letters, digits, `_`. Params are inserted as-is into shell commands: they are your own input.
 - Steps run in order; the first failure (without `allow_failure`) stops the run.
 - Steps get `DEV_FLOW_RUN_ID` and `DEV_FLOW_RUN_DIR` in their environment.
+- `call: other-workflow` (with `with: {param: value}`) runs another workflow as a separate run
+  and uses its last output; see [calling workflows](docs/TEMPLATES.md#calling-workflows).
+  A gate (`input`/`approve`) in a called workflow is answered in the TUI like any other.
+  **Security:** `with` values are inserted into the child's shell commands as-is, so step output
+  passed through `with` can inject shell code; see the docs.
 
 Results are stored in `.dev-flow/runs/<run-id>/run.json` (add `.dev-flow/runs/` to your `.gitignore`).
 
@@ -123,7 +133,7 @@ instruct it to relay the question to you instead.
 
 | Workflow | What it does |
 |----------|--------------|
-| `develop` | Takes a `prompt`, plans it, creates a feature branch in a separate git worktree, implements it, runs `make test` (fixing failures, 3 rounds), reviews the diff (fixing findings, 3 rounds), runs the tests again, pushes and opens a PR against `main` with `gh`, then removes the worktree. |
+| `develop` | Takes a `prompt`, plans it, creates a feature branch in a separate git worktree, implements it, runs `make test` (fixing failures, 3 rounds), reviews the diff (fixing findings, 3 rounds), runs the tests again, pushes and opens a PR against `main` with `gh`, waits for the GitHub Actions checks of the PR (fixing failures, 3 rounds, then asks for a hint), and removes the worktree when it is done (kept after a failure). |
 | `example`, `heal` | Small demos (an agent step; a retry loop). |
 
 `develop` needs `git`, `gh` (logged in) and `claude` on the `PATH`. The agent may edit files and run `git`, `go`
@@ -140,8 +150,11 @@ the worktree is kept and the failing step prints how to remove it. Base branch (
 ## Development
 
 ```
-make test    # gofmt, vet, unit + e2e tests
+make test    # gofmt, vet, unit + e2e tests (also run by GitHub Actions)
+make lint    # golangci-lint, default linters (also run by GitHub Actions)
 ```
+
+GitHub Actions (`.github/workflows/`) runs `make test` and `golangci-lint` on every push to `main` and every pull request.
 
 Layout (see [coding guide](docs/CODING_GUIDE.md)):
 
