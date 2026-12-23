@@ -89,6 +89,14 @@ func (f *form) focusField(i int) {
 	f.cur = i
 }
 
+// clearErr drops the validation errors, which describe the field just left.
+func (f *form) clearErr() {
+	for _, fd := range f.fields {
+		fd.err = ""
+	}
+	f.err = ""
+}
+
 func (f *form) step(d int) {
 	f.focusField((f.cur + d + len(f.fields)) % len(f.fields))
 }
@@ -99,17 +107,24 @@ func (f *form) update(m *Model, msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	fd := f.fields[f.cur]
-	switch k.String() {
+	switch s := k.String(); s {
 	case "esc":
 		m.pop() // back to the palette, if it opened the form
 		return nil
 	case "tab":
+		f.clearErr()
 		f.step(1)
 	case "shift+tab":
+		f.clearErr()
 		f.step(-1)
 	case "up", "down":
 		if !fd.long {
-			f.step(map[string]int{"up": -1, "down": 1}[k.String()])
+			f.clearErr()
+			d := 1
+			if s == "up" {
+				d = -1
+			}
+			f.step(d)
 			return nil
 		}
 		fd.ta, _ = fd.ta.Update(k)
@@ -123,6 +138,7 @@ func (f *form) update(m *Model, msg tea.Msg) tea.Cmd {
 		if f.cur == len(f.fields)-1 {
 			return f.submit(m)
 		}
+		f.clearErr()
 		f.step(1)
 	default:
 		fd.err, f.err = "", ""

@@ -7,11 +7,18 @@ import (
 
 func TestProgramOptionsMouseOptOut(t *testing.T) {
 	var out bytes.Buffer
-	env := func(v string) func(string) string {
-		return func(string) string { return v }
+	n := func(v string) int {
+		return len(programOptions(&out, func(string) string { return v }))
 	}
-	with, without := len(programOptions(&out, env(""))), len(programOptions(&out, env("1")))
-	if with != without+1 {
-		t.Errorf("options: %d by default, %d with DEV_FLOW_NO_MOUSE", with, without)
+	base := n("1")
+	for _, v := range []string{"", "0", "false", "FALSE"} {
+		if got := n(v); got != base+1 {
+			t.Errorf("DEV_FLOW_NO_MOUSE=%q: %d options, want %d (mouse on)", v, got, base+1)
+		}
+	}
+	for _, v := range []string{"1", "true", "yes"} {
+		if got := n(v); got != base {
+			t.Errorf("DEV_FLOW_NO_MOUSE=%q: %d options, want %d (mouse off)", v, got, base)
+		}
 	}
 }

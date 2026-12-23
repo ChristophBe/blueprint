@@ -3,7 +3,7 @@
 Keyboard-first, built with Bubble Tea and `bubbles` (viewport, textarea, textinput, help/key).
 Only the mouse wheel is used (to scroll). Bubble Tea has no wheel-only mouse mode, so the program
 captures the mouse: to select and copy text, hold `shift` (`option` in some macOS terminals) while
-dragging. Set `DEV_FLOW_NO_MOUSE=1` to not capture the mouse at all (no wheel scrolling, native
+dragging. Set `DEV_FLOW_NO_MOUSE=1` (`0`/`false` count as unset) to not capture the mouse at all (no wheel scrolling, native
 selection). Code: `internal/ui`.
 
 ## Layout
@@ -42,8 +42,7 @@ focused pane, or of the open overlay. Overlays are modal and get all keys; `esc`
    starts a workflow without params at once, otherwise opens the form.
 2. **Param form** – all params at once; `*` = required, defaults are shown as placeholder (empty = the
    default). Params with `multiline: true` (or a default containing a newline) are multi-line; the name does not matter.
-   Status filter (`s`): all → running → waiting → failed → success.
-   Keys in text fields (form, palette filter, gate answer) are typed, never commands; in the gate dock `alt+]`/`alt+[` jump between gates. `tab`/`shift+tab` (or ↑/↓ in one-line fields) move,
+   Keys in text fields (form, palette filter, gate answer) are typed, never commands. `tab`/`shift+tab` (or ↑/↓ in one-line fields) move,
    `ctrl+s` or `enter` on the last one-line field runs, `esc` goes back to the palette (its state is
    kept). Errors (`<param> is required`) are shown next to the field.
 3. **Watch a run** – the steps cursor follows the active step (`⇣ following`) until you move it; `f`
@@ -58,7 +57,7 @@ focused pane, or of the open overlay. Overlays are modal and get all keys; `esc`
      bar); `a` reopens it. A new question opens it again by itself.
    - A gate in a called workflow is answered on the child run.
 5. **Manage runs** – `x` cancel (asks first), `r` rerun (form prefilled with the run's params),
-   `/` (runs pane) filters by name/status, `s` cycles all → running → waiting → failed.
+   `/` (runs pane) filters by name, `s` cycles the status filter all → running → waiting → failed → success.
 6. **Quit** – `ctrl+c` or `q`; asks first while runs are live (`ctrl+c` again or `y` confirms) and
    then cancels them.
 
@@ -74,10 +73,10 @@ focused pane, or of the open overlay. Overlays are modal and get all keys; `esc`
 | `space` | steps | collapse / expand |
 | `f` | steps / output | follow the running step |
 | `n`, `/` | panes | workflow palette (`/` filters in the runs pane) |
-| `r`, `x`, `s` | panes | rerun, cancel, status filter |
+| `r`, `x` / `ctrl+x`, `s` | panes | rerun, cancel, status filter |
 | `a`, `]`, `[` | panes | reopen gate dock, next / previous waiting run |
 | `?` | panes | full help |
-| `q`, `ctrl+c` | everywhere | quit (confirm if runs are live) |
+| `q`, `ctrl+c` | everywhere (`q` is typed in text fields; `ctrl+c` always quits) | quit (confirm if runs are live) |
 | `ctrl+s` | form, gate | run / send |
 | `enter`, `alt+enter` | gate | send / newline |
 | `a`, `r` | approve gate | approve / reject with feedback |
