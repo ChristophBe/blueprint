@@ -55,3 +55,25 @@ steps:
 		t.Errorf("no run id: code = %d", code)
 	}
 }
+
+// A step that declared output_format but failed to parse has no data; the
+// message must not tell the author to set output_format.
+func TestResultJSONFailedStepMessage(t *testing.T) {
+	project(t)
+	y := `
+name: bad
+steps:
+  - id: j
+    run: echo not json
+    output_format: json
+    allow_failure: true
+`
+	must(t, os.WriteFile(filepath.Join(".dev-flow", "workflows", "bad.yaml"), []byte(y), 0o644))
+	_, out, _ := do("run", "bad", "--json")
+	var r store.Run
+	must(t, json.Unmarshal([]byte(out), &r))
+	code, _, errOut := do("result", r.ID, "j", "--json")
+	if code != 1 || !strings.Contains(errOut, "is failed") || strings.Contains(errOut, "set output_format") {
+		t.Errorf("%d %q", code, errOut)
+	}
+}

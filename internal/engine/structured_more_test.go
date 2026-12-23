@@ -24,7 +24,7 @@ steps:
 	}
 }
 
-func TestStructuredNoDataIsRuntimeError(t *testing.T) {
+func TestStructuredSkippedStepDataIsTemplateError(t *testing.T) {
 	// the step declares output_format but never ran, so there is no data
 	_, err := runWith(t, outByCmd(nil), `
 name: w
@@ -136,8 +136,10 @@ steps:
 	}
 }
 
-func TestVarsAlwaysMapOfAny(t *testing.T) {
-	// the same dynamic access renders the same before and after a set_json
+func TestVarsMissingKeyOnlyChangesAfterSetJSON(t *testing.T) {
+	// A workflow without set_json keeps the old behaviour: a missing key of
+	// .vars renders as the empty string. Once a set_json has run, .vars holds
+	// structured values and a missing key renders as "<no value>" (documented).
 	ex := outByCmd(nil)
 	_, err := runWith(t, ex, `
 name: w
@@ -151,7 +153,7 @@ steps:
   - id: c
     run: 'c [{{index .vars "zz"}}]'
 `, nil)
-	if err != nil || ex.calls[0].command != "a [<no value>]" || ex.calls[2].command != "c [<no value>]" {
+	if err != nil || ex.calls[0].command != "a []" || ex.calls[2].command != "c [<no value>]" {
 		t.Fatalf("err = %v calls = %v", err, ex.calls)
 	}
 }

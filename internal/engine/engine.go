@@ -337,7 +337,8 @@ func (r *runner) settle(s workflow.Step, res *store.StepResult, sc *scope, skipp
 	// Record the outcome in memory first: set templates read this step's
 	// output and status.
 	r.mutate(func() { setResult(res, err, skipped) })
-	if !skipped && (err == nil || s.AllowFailure) {
+	var perr parseError
+	if !skipped && (err == nil || s.AllowFailure) && !errors.As(err, &perr) {
 		if serr := r.applySet(s, sc); serr != nil {
 			// A failed set is always fatal, even with allow_failure, and keeps
 			// the step's own error.
@@ -498,11 +499,19 @@ func (r *runner) parseOutput(s workflow.Step, res *store.StepResult) error {
 	r.mutate(func() { out = res.Output })
 	v, perr := workflow.ParseStructured(out)
 	if perr != nil {
-		return fmt.Errorf("output_format: %w", perr)
+		return parseError{perr}
 	}
 	r.mutate(func() { res.Data = v })
 	return nil
 }
+
+// parseError is the failure of a step's output_format parsing. A step that
+// failed this way has no data, so its set and set_json are not applied (they
+// would read data that does not exist), even with allow_failure.
+type parseError struct{ err error }
+
+func (e parseError) Error() string { return "output_format: " + e.err.Error() }
+func (e parseError) Unwrap() error { return e.err }
 
 // wait sleeps for the rendered duration of a wait step and records it as the
 // step's output.
@@ -1237,39 +1246,50 @@ func (r *runner) evalBool(text string, sc *scope) (bool, error) {
 
 // render expands {{.params.x}}, {{.steps.id.output}}, {{.run.id}}, {{.run.dir}} and, in loops, {{.loop.index}}.
 func (r *runner) render(text string, sc *scope) (string, error) {
+	t, err := template.New("step").Funcs(workflow.Funcs()).Option("missingkey=error").Parse(text)
+	if err != nil {
+		return "", fmt.Errorf("template: %w", err)
+	}
+	refs := templateRefs(t)
 	steps := map[string]map[string]any{}
 	r.mu.Lock()
 	latest := r.run.Latest()
 	// Cloned because the template runs after the unlock: a parallel step's set
 	// may replace entries of r.run.Vars meanwhile, and a map read concurrent
-	// with a write is a data race. The map is always a map[string]any (so a
-	// template behaves the same whether or not a set_json ran); structured
-	// values are replaced, never mutated, and are deep-copied below.
-	vars := make(map[string]any, len(r.run.Vars)+len(r.run.VarData))
-	for k, v := range r.run.Vars {
-		vars[k] = v
-	}
-	for k, v := range r.run.VarData {
-		vars[k] = v
+	// with a write is a data race. Structured values are replaced, never
+	// mutated, and are deep-copied below.
+	var vars any
+	if len(r.run.VarData) == 0 {
+		// no set_json ran: plain strings, so a missing key renders as the
+		// empty string, as it always did
+		m := make(map[string]string, len(r.run.Vars))
+		for k, v := range r.run.Vars {
+			m[k] = v
+		}
+		vars = m
+	} else {
+		m := make(map[string]any, len(r.run.Vars)+len(r.run.VarData))
+		for _, k := range r.run.VarNames() {
+			m[k], _ = r.run.Var(k)
+		}
+		vars = m
 	}
 	r.mu.Unlock()
 	// Sprig's set, unset, append and merge modify maps and slices in place, so
 	// a template gets copies and can never change the stored values. Copying
-	// is O(size of the data), so it is skipped when the template cannot read
-	// them: text that never mentions "vars" or "json" gets no copies (see
-	// BenchmarkRenderLargeData).
-	if strings.Contains(text, "vars") {
-		for k, v := range vars {
-			vars[k] = store.CopyData(v)
+	// is O(size of the data), so only what the template can reach is copied
+	// (see templateRefs and BenchmarkRenderLargeData).
+	if m, ok := vars.(map[string]any); ok {
+		for k, v := range m {
+			if refs.allVars || refs.vars[k] {
+				m[k] = store.TemplateData(v)
+			}
 		}
-	} else {
-		clear(vars)
 	}
-	copyJSON := strings.Contains(text, "json")
 	for id, s := range latest {
 		var j any
-		if copyJSON {
-			j = store.CopyData(s.Data)
+		if refs.allJSON || refs.jsonStep[id] {
+			j = store.TemplateData(s.Data)
 		}
 		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations), "json": j}
 	}
@@ -1285,10 +1305,6 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	}
 	if sc.loop != nil {
 		data["loop"] = map[string]int{"index": sc.loop.Index, "max": sc.loop.Max}
-	}
-	t, err := template.New("step").Funcs(workflow.Funcs()).Option("missingkey=error").Parse(text)
-	if err != nil {
-		return "", fmt.Errorf("template: %w", err)
 	}
 	var buf bytes.Buffer
 	if err := t.Execute(&buf, data); err != nil {

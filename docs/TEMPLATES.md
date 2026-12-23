@@ -339,15 +339,21 @@ steps:
 ```
 
 - Parsing tries, in order: (1) the whole trimmed output is one JSON value, optionally inside a
-  Markdown code fence (a fence with prose before or after it is not stripped); (2) otherwise the
-  last JSON *object* in the text is used (an agent may add prose around its answer). An object
-  inside an unclosed `{` or `[` is not used, so a typo such as a missing closing brace is an
-  error instead of silently returning an inner object. The search reads at most about 1 MiB of
-  decoding work. Embedded arrays are not picked up, since brackets in log lines or footnotes
-  (`see [1]`) would be taken for data; an array must be the whole output. A top-level `null` is
-  an error.
-  Numbers keep their precision (big integers stay exact, also in `result --json` and after a run is
-  reloaded from the store).
+  Markdown code fence; (2) the last Markdown code fence in the text whose body is one JSON value
+  (an object or an array), so an agent's prose around a fenced answer is fine; (3) the last JSON
+  *object* in the text. When the output itself starts with `{` or `[`, an object inside an
+  unclosed bracket is not used, so a typo such as a missing closing brace is an error instead of
+  silently returning an inner object; in output that starts with prose this check is not made
+  (stray quotes and braces in prose would defeat it). The search reads at most about 1 MiB of
+  decoding work. Unfenced embedded arrays are not picked up, since brackets in log lines or
+  footnotes (`see [1]`) would be taken for data: an array must be the whole output or fenced
+  (`Result: [1, 2]` is an error). A top-level `null` is an error.
+  Numbers keep their precision in `result --json` and in the stored run (big integers stay exact,
+  also after a run is reloaded). In templates an integer that fits 64 bits is an `int64` and any
+  other number a `float64`, so `{{gt .steps.x.json.count 0}}`, `{{eq .steps.x.json.count 2}}` and
+  `{{add .steps.x.json.count 1}}` work in `when` and `until`. Comparing a fractional number needs
+  a fractional literal (`{{gt .steps.x.json.ratio 0.5}}`). An integer beyond 64 bits stays a
+  `json.Number` (a string type) to keep its digits.
 - Unparsable output fails the step (`output_format: invalid JSON: ...`); with `allow_failure` the
   run continues and the step has no data. The error does not quote the output, so secrets in it do
   not reach logs or stderr.
@@ -358,17 +364,22 @@ steps:
   must still be declared in `vars`. A name may not be in both `set` and `set_json`. The var's
   JSON text is also kept in the stored run's `vars`, as compact JSON with object keys sorted and
   without HTML escaping (`<` stays `<`); it can differ from the text the step printed. A later
-  `set` replaces the structured value.
-- With `allow_failure`, `set` and `set_json` still run after a failed step (including one whose
-  output failed to parse). A `set_json` that reads the failed step's missing `json` fails with its
-  own error, which is fatal for the run; guard such values with `when` on the status instead.
-- Templates only get copies of the data they mention (`json`, `vars`), so large parsed outputs
-  cost nothing in templates that do not read them.
-- `.vars` is always a map, so `{{index .vars "missing"}}` renders `<no value>` whether or not a
-  `set_json` ran.
+  `set` replaces the structured value. Used as a plain value, a structured var prints in Go's
+  notation (`{{.vars.cfg}}` gives `map[name:x]`); use `{{.vars.cfg | toJson}}` for JSON text.
+- A step whose output failed to parse (allowed by `allow_failure`) has no data, so its `set` and
+  `set_json` are not applied and the run continues. Other failed steps with `allow_failure` still
+  apply `set`. Reading a field of a step that has no data (skipped, or parsing failed) in a later
+  template is an error; guard it with `when` on the status.
+- Templates only get copies of the data they can reach (found by analysing the template,
+  including `define` blocks), so large parsed outputs cost nothing in templates that do not read
+  them.
+- Until a `set_json` has run, `.vars` holds plain strings and `{{index .vars "missing"}}` renders
+  an empty string, as in workflows that do not use `set_json`. After a `set_json` ran, a missing
+  key renders `<no value>`.
 - Templates get copies of structured values: functions that modify a map or list in place
   (Sprig's `set`, `unset`, `append`, `merge`) change only the copy, never the stored data.
-- Parsed data and structured vars are written in plaintext to `run.json`, like vars.
+- Parsed data and structured vars are written in plaintext to `run.json`, like vars, and are not
+  redacted. Do not use `output_format` on steps that print secrets.
 
 ## Template variables
 Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/sprig/) functions.

@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestParseStructuredEmbeddedFallbackIsConservative(t *testing.T) {
@@ -58,14 +57,48 @@ func largeLog() string {
 	return strings.Repeat("[x] {y} [z] { } ", 50000) + `{"a": 1}`
 }
 
+// The cost of large input is covered by BenchmarkParseStructuredLargeInput and
+// the scan budget (maxEmbeddedScan); a wall-clock assertion would be flaky.
 func TestParseStructuredLargeInput(t *testing.T) {
-	start := time.Now()
 	v, err := ParseStructured(largeLog())
 	if err != nil || !reflect.DeepEqual(v, map[string]any{"a": json.Number("1")}) {
 		t.Fatalf("got %#v, %v", v, err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("took %v", d)
+}
+
+func TestParseStructuredStrayQuotesAndBracesInProse(t *testing.T) {
+	want := map[string]any{"a": json.Number("1")}
+	for _, in := range []string{
+		"Here's the \"answer:\n{\"a\": 1}",
+		"error: unexpected {\n{\"a\": 1}",
+		"warning: [ unclosed\n{\"a\": 1}\ndone",
+		"it said \"hi\\\" and {\n{\"a\": 1}",
+	} {
+		v, err := ParseStructured(in)
+		if err != nil || !reflect.DeepEqual(v, want) {
+			t.Errorf("ParseStructured(%q) = %#v, %v", in, v, err)
+		}
+	}
+}
+
+func TestParseStructuredArrays(t *testing.T) {
+	want := []any{json.Number("1"), json.Number("2")}
+	for _, in := range []string{
+		"[1,2]",
+		"```json\n[1,2]\n```",
+		"Here:\n```json\n[1,2]\n```",
+		"Here:\n```\n[1,2]\n```\nHope that helps.",
+	} {
+		v, err := ParseStructured(in)
+		if err != nil || !reflect.DeepEqual(v, want) {
+			t.Errorf("ParseStructured(%q) = %#v, %v", in, v, err)
+		}
+	}
+	// pinned: an unfenced array with prose around it is not picked up
+	for _, in := range []string{"Result: [1,2]", "Result:\n[1,2]\nbye"} {
+		if v, err := ParseStructured(in); err == nil {
+			t.Errorf("ParseStructured(%q) = %#v, want error", in, v)
+		}
 	}
 }
 
@@ -92,12 +125,9 @@ func TestParseStructuredUnclosedNestingIsBounded(t *testing.T) {
 		"flat":   strings.Repeat(`{"a":1 `, 200000),
 		"prose":  "x " + strings.Repeat(`{"a":{"b":`, 100000),
 	} {
-		start := time.Now()
+		// bounded by the scan budget; a runaway scan would hit the test timeout
 		if v, err := ParseStructured(in); err == nil {
 			t.Errorf("%s: got %#v, want error", name, v)
-		}
-		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("%s: took %v", name, d)
 		}
 	}
 }

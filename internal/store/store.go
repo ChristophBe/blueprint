@@ -276,6 +276,65 @@ func (r Run) Clone() Run {
 	return r
 }
 
+// Var returns the value of a workflow var as templates see it: the structured
+// value of a set_json var, otherwise its string. Readers of a run's vars
+// should use this (and VarNames) instead of reading Vars and VarData
+// themselves, so the shadowing rule (VarData wins over Vars) lives in one place.
+func (r Run) Var(name string) (any, bool) {
+	if v, ok := r.VarData[name]; ok {
+		return v, true
+	}
+	v, ok := r.Vars[name]
+	return v, ok
+}
+
+// VarNames returns the names of all vars of the run, sorted.
+func (r Run) VarNames() []string {
+	names := make([]string, 0, len(r.Vars)+len(r.VarData))
+	for k := range r.Vars {
+		names = append(names, k)
+	}
+	for k := range r.VarData {
+		if _, dup := r.Vars[k]; !dup {
+			names = append(names, k)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// TemplateData returns a deep copy of a parsed value for use in a template.
+// Like CopyData, but numbers become int64 (integers that fit) or float64, so
+// that comparisons such as {{gt .n 0}} and arithmetic work. An integer too big
+// for int64 stays a json.Number, which keeps all its digits.
+func TemplateData(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		m := make(map[string]any, len(x))
+		for k, e := range x {
+			m[k] = TemplateData(e)
+		}
+		return m
+	case []any:
+		l := make([]any, len(x))
+		for i, e := range x {
+			l[i] = TemplateData(e)
+		}
+		return l
+	case json.Number:
+		if n, err := x.Int64(); err == nil {
+			return n
+		}
+		if !strings.ContainsAny(string(x), ".eE") {
+			return x // integer beyond int64
+		}
+		if f, err := x.Float64(); err == nil {
+			return f
+		}
+	}
+	return v
+}
+
 // CopyData returns a deep copy of a parsed value (objects, lists and scalars
 // as produced by encoding/json). Templates get copies, because functions such
 // as Sprig's set, unset, append and merge modify maps and slices in place.
