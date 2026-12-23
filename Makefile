@@ -1,8 +1,10 @@
-.PHONY: build test vet
+.PHONY: build test vet lint
 build:
 	go build -o bin/dev-flow ./cmd/dev-flow
 vet:
-	gofmt -l . && go vet ./...
+	test -z "$$(gofmt -l cmd internal test)" && go vet ./...
+lint:
+	golangci-lint run ./...
 # -race covers everything except the TUI end-to-end tests. Those drive a real
 # bubbletea program, and bubbletea v1.3.11 itself races when a program issues
 # tea.SetWindowTitle: Program.eventLoop -> standardRenderer.setWindowTitle

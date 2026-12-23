@@ -24,6 +24,7 @@ case "$prompt" in
       esac ;;
   *"short kebab-case"*) printf 'Add Greeting!!\nAdd greeting feature\n' ;;
   *"Implement this task"*) echo hello > greet.txt; echo implemented ;;
+  *"checks of the pull request"*) echo "ci fix" >> greet.txt; echo "fixed ci" ;;
   *"A human gave this hint"*) touch ok.txt; echo "applied the hint" ;;
   *"fails in the current directory"*)
       if [ "$FIX_TESTS" = "1" ]; then touch ok.txt; echo "fixed the tests"; else echo "could not fix"; fi ;;
@@ -37,6 +38,19 @@ esac
 
 const fakeGH = `#!/bin/sh
 echo "$@" >> "$FAKE_DIR/gh.log"
+case "$1 $2" in
+  "pr checks")
+    if [ "$CI_NONE" = 1 ]; then echo "no checks reported on the '$3' branch"; exit 1; fi
+    case "$*" in
+      *--watch*)
+        n=$(cat "$FAKE_DIR/ci-watch" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_DIR/ci-watch"
+        if [ "$n" -le "${CI_RED_UNTIL:-0}" ]; then echo "lint  fail  1m"; exit 1; fi
+        echo "all checks passed"; exit 0 ;;
+    esac
+    echo "checks registered"; exit 0 ;;
+  "run list") echo 4242; exit 0 ;;
+  "run view") echo "lint: errcheck: unchecked error in x.go"; exit 0 ;;
+esac
 while [ $# -gt 0 ]; do
   if [ "$1" = "--body-file" ]; then cp "$2" "$FAKE_DIR/pr-body.md"; fi
   shift
@@ -106,7 +120,7 @@ func newDevProject(t *testing.T, approveAt, fixTests string) *devProject {
 	git(t, p.dir, "push", "-u", "origin", "main")
 
 	p.env = append(os.Environ(), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"FAKE_DIR="+p.fake, "APPROVE_AT="+approveAt, "FIX_TESTS="+fixTests)
+		"FAKE_DIR="+p.fake, "DEV_FLOW_CI_POLL=0", "APPROVE_AT="+approveAt, "FIX_TESTS="+fixTests)
 	return p
 }
 
@@ -141,7 +155,10 @@ func (p *devProject) run(answers map[string][]answer) (int, store.Run) {
 			}
 			list := exec.Command(p.bin, "pending", "--json")
 			list.Dir, list.Env = p.dir, p.env
-			raw, _ := list.Output()
+			raw, err := list.Output()
+			if err != nil { // the run is finishing, nothing to answer anymore
+				continue
+			}
 			var ps []struct {
 				RunID string `json:"run_id"`
 				Step  string `json:"step"`
@@ -149,7 +166,9 @@ func (p *devProject) run(answers map[string][]answer) (int, store.Run) {
 				// a repeated step (loop) is a new question when its text changes
 				Question string `json:"question"`
 			}
-			json.Unmarshal(raw, &ps)
+			if err := json.Unmarshal(raw, &ps); err != nil {
+				p.t.Errorf("pending json: %v: %s", err, raw)
+			}
 			current := map[string]bool{}
 			for _, w := range ps {
 				key := w.Step + "\x00" + w.Question
@@ -409,5 +428,122 @@ func TestDevelopHintNotAskedWhenTestsPass(t *testing.T) {
 	_, r := p.run(nil)
 	if hint, _ := r.Step("test_hint"); hint.Status != store.Skipped {
 		t.Errorf("no question expected when tests pass: %+v", hint)
+	}
+}
+
+// withCI makes the fake gh report red checks for the first `red` watched check runs.
+func (p *devProject) withCI(env ...string) { p.env = append(p.env, env...) }
+
+func TestDevelopCIGreenSkipsFixes(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	_, r := p.run(nil)
+	if n := iterations(r, "ci_loop"); n != 1 {
+		t.Errorf("ci loop passes = %d, want 1", n)
+	}
+	if rc, _ := r.Step("ci_recheck"); rc.Status != store.Skipped {
+		t.Errorf("ci_recheck = %+v", rc)
+	}
+	if !strings.Contains(p.read("gh.log"), "pr checks feature/add-greeting --watch") {
+		t.Errorf("checks were not watched:\n%s", p.read("gh.log"))
+	}
+}
+
+func TestDevelopCIFailureIsFixed(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	p.withCI("CI_RED_UNTIL=1")
+	code, r := p.run(nil)
+	if code != 0 || r.Status != store.Success {
+		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	if n := iterations(r, "ci_loop"); n != 2 {
+		t.Errorf("ci loop passes = %d, want 2", n)
+	}
+	// the first pass was red: logs were fetched and the agent fixed it; the second pass skipped both
+	loop, _ := r.Step("ci_loop")
+	first, second := loop.Iterations[0].Steps, loop.Iterations[1].Steps
+	if first[2].ID != "fix_ci" || first[2].Status != store.Success || !strings.Contains(first[2].Output, "fixed ci") {
+		t.Errorf("fix_ci in pass 1 = %+v", first[2])
+	}
+	if first[1].ID != "ci_logs" || !strings.Contains(first[1].Output, "errcheck") {
+		t.Errorf("ci_logs in pass 1 = %+v", first[1])
+	}
+	if second[2].Status != store.Skipped {
+		t.Errorf("fix_ci in pass 2 = %+v", second[2])
+	}
+	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "Fix CI failures") {
+		t.Errorf("CI fix not pushed:\n%s", got)
+	}
+	if _, err := os.Stat(p.worktree(r)); !os.IsNotExist(err) {
+		t.Errorf("worktree must be removed by the cleanup defer (%v)", err)
+	}
+}
+
+func TestDevelopCIHintFixesStubbornFailure(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	p.withCI("CI_RED_UNTIL=4") // three rounds and the recheck are red, the check after the hint is green
+	code, r := p.run(map[string][]answer{"ci_hint": {{text: "mind the lint config"}}})
+	if code != 0 || r.Status != store.Success {
+		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	if n := iterations(r, "ci_loop"); n != 3 {
+		t.Errorf("ci loop passes = %d, want 3", n)
+	}
+	if hint, _ := r.Step("ci_hint"); hint.Output != "mind the lint config" || !strings.Contains(hint.Question, "still fail") {
+		t.Errorf("ci_hint = %+v", hint)
+	}
+	if final, _ := r.Step("ci_final"); final.Status != store.Success {
+		t.Errorf("ci_final = %+v", final)
+	}
+	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "Fix CI failures with human hint") {
+		t.Errorf("hint fix not pushed:\n%s", got)
+	}
+}
+
+func TestDevelopCIRedWithoutHintFailsAndKeepsWorktree(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	p.withCI("CI_RED_UNTIL=99")
+	code, r := p.run(nil) // the hint is answered empty
+	if code != 1 || r.Status != store.Failed {
+		t.Fatalf("code %d run %s", code, r.Status)
+	}
+	if give, _ := r.Step("ci_give_up"); give.Status != store.Failed {
+		t.Errorf("ci_give_up = %+v", give)
+	}
+	if !strings.Contains(p.read("gh.log"), "pr create") {
+		t.Error("the PR was opened before CI ran")
+	}
+	if _, err := os.Stat(p.worktree(r)); err != nil {
+		t.Errorf("worktree must be kept: %v", err)
+	}
+	cleanup, _ := r.Step("cleanup")
+	if len(cleanup.Deferred) != 2 || cleanup.Deferred[1].Status != store.Success || !strings.Contains(cleanup.Deferred[1].Output, "worktree is kept") {
+		t.Errorf("cleanup defer = %+v", cleanup.Deferred)
+	}
+	if cleanup.Deferred[0].Status != store.Skipped {
+		t.Errorf("remove_worktree must be skipped: %+v", cleanup.Deferred[0])
+	}
+}
+
+func TestDevelopWithoutCIChecksCountsAsGreen(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	p.withCI("CI_NONE=1")
+	code, r := p.run(nil)
+	if code != 0 || r.Status != store.Success {
+		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	if loop, _ := r.Step("ci_loop"); len(loop.Iterations) != 1 {
+		t.Errorf("ci_loop = %+v", loop)
+	}
+	if check, _ := r.Step("ci_check"); !strings.Contains(check.Output, "no CI checks reported") {
+		t.Errorf("ci_check = %+v", check)
+	}
+}
+
+func TestDevelopPlanNotApprovedCreatesNoCleanup(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	no := answer{text: "no", reject: true}
+	_, r := p.run(map[string][]answer{"approve_plan": {no, no, no}})
+	if cleanup, _ := r.Step("cleanup"); cleanup.Status != store.Skipped {
+		t.Errorf("the defer registers only after the worktree exists: %+v", cleanup)
 	}
 }

@@ -8,6 +8,28 @@ params:
 agent: 'claude -p --permission-mode acceptEdits --allowedTools "Bash(git:*) Bash(go:*) Bash(make:*)"'
 x-read-only-agent: &ro 'claude -p --permission-mode plan'
 
+# Waits for the GitHub Actions checks of the PR (exit code of `gh pr checks --watch`: 0 = green).
+# Right after the push no checks are registered yet, so it waits for them to show up; a repository
+# without CI reports "no checks" and counts as green. DEV_FLOW_CI_POLL is the poll interval in seconds.
+x-ci-check: &ci_check |
+  BR='{{ .steps.branch.output | trim }}'
+  POLL="${DEV_FLOW_CI_POLL:-10}"
+  n=0
+  while [ "$n" -lt 12 ]; do
+    out=$(gh pr checks "$BR" 2>&1)
+    case "$out" in *"no checks reported"*) n=$((n+1)); sleep "$POLL" ;; *) break ;; esac
+  done
+  case "$out" in *"no checks reported"*) echo "no CI checks reported for $BR"; exit 0 ;; esac
+  gh pr checks "$BR" --watch --interval "$POLL" 2>&1
+
+# Output of the failed Actions jobs of the current commit.
+x-ci-logs: &ci_logs |
+  BR='{{ .steps.branch.output | trim }}'
+  for id in $(gh run list --branch "$BR" --commit "$(git rev-parse HEAD)" --status failure --json databaseId --jq '.[].databaseId'); do
+    echo "=== failed run $id ==="
+    gh run view "$id" --log-failed 2>&1 | tail -c 6000
+  done
+
 steps:
   - id: plan_loop   # nothing is built before a human approves the plan; feedback goes to the next draft
     loop:
@@ -49,6 +71,18 @@ steps:
 
   - id: worktree
     run: git worktree add -b '{{ .steps.branch.output | trim }}' '{{ .run.dir }}/worktree' main
+
+  - id: cleanup   # runs when the workflow ends, also after a failure or ctrl+c; only registered once the worktree exists
+    defer:
+      steps:
+        - id: remove_worktree   # the branch stays: it is pushed and the PR points at it
+          when: '{{ eq .run.status "success" }}'
+          run: git worktree remove --force '{{ .run.dir }}/worktree' && git worktree prune
+        - id: keep_worktree   # for inspection
+          when: '{{ ne .run.status "success" }}'
+          run: |
+            echo "Run $DEV_FLOW_RUN_STATUS: $DEV_FLOW_RUN_ERROR"
+            echo "The worktree is kept: git worktree remove --force '{{ .run.dir }}/worktree'"
 
   - id: implement
     dir: '{{ .run.dir }}/worktree'
@@ -184,8 +218,93 @@ steps:
       )
       gh pr create --base main --head '{{ .steps.branch.output | trim }}' --title "$TITLE" --body-file "$DEV_FLOW_RUN_DIR/pr-body.md" 2>&1 || { echo; echo "gh failed. The worktree is kept: git worktree remove --force '{{ .run.dir }}/worktree'"; exit 1; }
 
-  - id: cleanup   # the branch stays: it is pushed and the PR points at it
-    run: git worktree remove --force '{{ .run.dir }}/worktree' && git worktree prune
+  - id: ci_loop   # wait for the GitHub Actions checks, let the agent fix failures, at most 3 rounds
+    allow_failure: true   # still red after the rounds: ci_recheck decides
+    loop:
+      max: 3
+      until: '{{ eq .steps.ci_check.status "success" }}'
+      steps:
+        - id: ci_check
+          dir: '{{ .run.dir }}/worktree'
+          allow_failure: true
+          run: *ci_check
+        - id: ci_logs
+          when: '{{ ne .steps.ci_check.status "success" }}'
+          dir: '{{ .run.dir }}/worktree'
+          allow_failure: true
+          run: *ci_logs
+        - id: fix_ci
+          when: '{{ ne .steps.ci_check.status "success" }}'
+          dir: '{{ .run.dir }}/worktree'
+          prompt: |
+            The GitHub Actions checks of the pull request fail. Fix the code so they pass, then run
+            `make test` (and `make lint` if the Makefile has that target). Do not commit and do not push.
+            Task: {{ .params.prompt }}
+            Checks:
+            {{ .steps.ci_check.output | trunc -3000 }}
+            Logs of the failed jobs:
+            {{ .steps.ci_logs.output | trunc -8000 }}
+        - id: commit_ci
+          when: '{{ ne .steps.ci_check.status "success" }}'
+          dir: '{{ .run.dir }}/worktree'
+          run: git add -A && { git diff --cached --quiet || git commit -m "Fix CI failures"; }
+        - id: push_ci
+          when: '{{ ne .steps.ci_check.status "success" }}'
+          dir: '{{ .run.dir }}/worktree'
+          run: git push 2>&1
+
+  - id: ci_recheck   # the last round pushed a fix: look at its result too
+    when: '{{ ne .steps.ci_check.status "success" }}'
+    dir: '{{ .run.dir }}/worktree'
+    allow_failure: true
+    run: *ci_check
+
+  - id: ci_logs_hint
+    when: '{{ eq .steps.ci_recheck.status "failed" }}'
+    dir: '{{ .run.dir }}/worktree'
+    allow_failure: true
+    run: *ci_logs
+
+  - id: ci_hint   # CI is still red after the automatic rounds: ask for a hint, empty = give up
+    when: '{{ eq .steps.ci_recheck.status "failed" }}'
+    input: |
+      The GitHub Actions checks still fail after {{ .steps.ci_loop.iterations }} fix rounds:
+      {{ .steps.ci_recheck.output | trunc -2000 }}
+      {{ .steps.ci_logs_hint.output | trunc -3000 }}
+
+      Give the agent a hint for one more try (empty = give up and keep the worktree):
+
+  - id: fix_ci_hint
+    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
+    dir: '{{ .run.dir }}/worktree'
+    prompt: |
+      The GitHub Actions checks of the pull request still fail. A human gave this hint:
+      {{ .steps.ci_hint.output }}
+      Task: {{ .params.prompt }}
+      Checks:
+      {{ .steps.ci_recheck.output | trunc -3000 }}
+      Logs of the failed jobs:
+      {{ .steps.ci_logs_hint.output | trunc -8000 }}
+      Fix the code so they pass, then run `make test`. Do not commit and do not push.
+
+  - id: commit_ci_hint
+    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
+    dir: '{{ .run.dir }}/worktree'
+    run: git add -A && { git diff --cached --quiet || git commit -m "Fix CI failures with human hint"; }
+
+  - id: push_ci_hint
+    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
+    dir: '{{ .run.dir }}/worktree'
+    run: git push 2>&1
+
+  - id: ci_final   # hard gate after a hint
+    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
+    dir: '{{ .run.dir }}/worktree'
+    run: *ci_check
+
+  - id: ci_give_up   # no hint: the run fails, the worktree is kept by the cleanup defer
+    when: '{{ and (eq .steps.ci_recheck.status "failed") (eq (.steps.ci_hint.output | trim) "") }}'
+    run: echo "CI is red and no hint was given."; exit 1
 
   - id: result   # `dev-flow result <run-id>` prints the PR URL
     run: |

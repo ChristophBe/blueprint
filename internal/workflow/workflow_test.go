@@ -85,12 +85,12 @@ func TestLoad(t *testing.T) {
 	if ws, err := Load(filepath.Join(dir, "missing")); err != nil || len(ws) != 0 {
 		t.Fatalf("missing dir: %v %v", ws, err)
 	}
-	os.WriteFile(filepath.Join(dir, "a.yaml"), []byte(valid), 0o644)
+	must(t, os.WriteFile(filepath.Join(dir, "a.yaml"), []byte(valid), 0o644))
 	ws, err := Load(dir)
 	if err != nil || len(ws) != 1 || ws[0].Name != "fix" {
 		t.Fatalf("got %v, %v", ws, err)
 	}
-	os.WriteFile(filepath.Join(dir, "bad.yaml"), []byte("name: x"), 0o644)
+	must(t, os.WriteFile(filepath.Join(dir, "bad.yaml"), []byte("name: x"), 0o644))
 	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "bad.yaml") {
 		t.Errorf("expected error naming bad.yaml, got %v", err)
 	}
