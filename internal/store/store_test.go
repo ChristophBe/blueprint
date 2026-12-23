@@ -230,3 +230,42 @@ func TestRunWaiting(t *testing.T) {
 		t.Errorf("waiting = %+v %v", w, ok)
 	}
 }
+
+// Readers must never see a partially written run.json while it is saved over and over.
+func TestSaveIsAtomicForConcurrentReaders(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	big := Run{ID: "r", Status: Running}
+	for i := 0; i < 200; i++ {
+		big.Steps = append(big.Steps, StepResult{ID: "s", Output: strings.Repeat("x", 500)})
+	}
+	must(t, s.Save(big))
+	done := make(chan struct{})
+	errs := make(chan error, 1)
+	go func() {
+		defer close(done)
+		for i := 0; i < 300; i++ {
+			if err := s.Save(big); err != nil {
+				errs <- err
+				return
+			}
+		}
+	}()
+	for reading := true; reading; {
+		select {
+		case <-done:
+			reading = false
+		default:
+		}
+		if _, err := s.Get("r"); err != nil {
+			t.Fatalf("reader saw a broken run: %v", err)
+		}
+	}
+	select {
+	case err := <-errs:
+		t.Fatal(err)
+	default:
+	}
+	if entries, _ := os.ReadDir(s.Dir("r")); len(entries) != 1 {
+		t.Errorf("temp files left behind: %v", entries)
+	}
+}
