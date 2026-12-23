@@ -334,8 +334,10 @@ steps:
 func TestParallelGateAnsweredWhileOtherBranchRuns(t *testing.T) {
 	box := newBox()
 	release := make(chan struct{})
+	started := make(chan struct{})
 	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
 		if c == "long" {
+			close(started)
 			select {
 			case <-release:
 			case <-ctx.Done():
@@ -351,10 +353,10 @@ func TestParallelGateAnsweredWhileOtherBranchRuns(t *testing.T) {
 	e.OnUpdate = func(r store.Run) {
 		if w, ok := r.Waiting(); ok {
 			once.Do(func() {
-				if long, _ := r.Step("l"); long.Status != store.Running {
-					t.Errorf("other branch = %s while gate waits", long.Status)
-				}
 				go func() {
+					// answer only once the other branch is running, so the gate
+					// is proven to wait while it runs
+					<-started
 					box.put(w.ID, store.Answer{Text: "yes"})
 					time.Sleep(20 * time.Millisecond)
 					close(release)
