@@ -296,7 +296,7 @@ steps:
 	}
 }
 
-// TestInvalidLoopTemplates:errors are found when the workflows load, naming the file.
+// TestInvalidLoopTemplates: errors are found when the workflows load, naming the file.
 func TestInvalidLoopTemplates(t *testing.T) {
 	bin := build(t)
 	for file, y := range badLoops {

@@ -32,6 +32,23 @@ steps:
 	}
 }
 
+// A step or param named "vars" is not a reference to a workflow var.
+func TestParseVarsRefIgnoresStepAndParamNamedVars(t *testing.T) {
+	_, err := Parse([]byte(`
+name: w
+vars: {a: x}
+params: {vars: {}}
+steps:
+  - id: vars
+    run: x
+  - id: s
+    run: 'echo {{.steps.vars.output}} {{.params.vars}} {{.vars.a}}'
+`))
+	if err != nil {
+		t.Fatalf("false positive: %v", err)
+	}
+}
+
 func TestParseVarsErrors(t *testing.T) {
 	cases := map[string]struct{ y, want string }{
 		"undeclared set": {"vars: {a: x}\nsteps: [{id: s, run: x, set: {b: y}}]", "undeclared var"},
@@ -40,6 +57,7 @@ func TestParseVarsErrors(t *testing.T) {
 		"set on defer":   {"vars: {a: x}\nsteps: [{id: s, set: {a: y}, defer: {steps: [{id: i, run: x}]}}]", "set does not apply"},
 		"bad template":   {"vars: {a: x}\nsteps: [{id: s, run: x, set: {a: '{{ .x '}}]", "invalid template"},
 		"later step":     {"vars: {a: x}\nsteps: [{id: s, run: x, set: {a: '{{.steps.t.output}}'}}, {id: t, run: y}]", "not an earlier step"},
+		"bad declared":   {"vars: {a-b: x}\nsteps: [{id: s, run: x}]", "invalid var name"},
 		"bad name":       {"vars: {a: x}\nsteps: [{id: s, run: x, set: {'a-b': y}}]", "invalid var name"},
 	}
 	for name, c := range cases {

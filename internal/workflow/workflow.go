@@ -89,8 +89,10 @@ var (
 	// any use of .run; group 1 is set for the shell-safe .run.id/.dir/.status.
 	// This also catches {{.run | toJson}}, {{index .run "error"}} and {{with .run}}.
 	// The leading class skips .steps.run.x and .params.run.
-	runRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.run\b(\.(?:id|dir|status)\b)?`)
-	varRef  = regexp.MustCompile(`\.vars\.([A-Za-z0-9_]+)`)
+	runRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.run\b(\.(?:id|dir|status)\b)?`)
+	// The leading class skips .steps.vars.x and .params.vars. Dynamic access
+	// ({{index .vars "x"}}, {{.vars | toJson}}) is not checked.
+	varRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.vars\.([A-Za-z0-9_]+)`)
 	loopRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
 )
 
@@ -128,6 +130,11 @@ func (w Workflow) validate() error {
 	}
 	if len(w.Steps) == 0 {
 		return errors.New("at least one step is required")
+	}
+	for name := range w.Vars {
+		if !idRe.MatchString(name) {
+			return fmt.Errorf("invalid var name %q (use letters, digits, underscore)", name)
+		}
 	}
 	v := validator{params: w.Params, vars: w.Vars, declared: map[string]bool{}}
 	return v.steps(w.Steps, map[string]bool{}, false)

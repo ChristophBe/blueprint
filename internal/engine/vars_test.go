@@ -52,9 +52,9 @@ steps:
 	}
 }
 
-func TestVarsSetNotAppliedOnFailureSkipOrApplyOnAllowFailure(t *testing.T) {
-	// hard failure: unchanged
-	run, err := runWith(t, outByCmd(nil, "a"), `
+func TestVarsSetConditions(t *testing.T) {
+	t.Run("failed step leaves vars unchanged", func(t *testing.T) {
+		run, err := runWith(t, outByCmd(nil, "a"), `
 name: w
 vars: {x: old}
 steps:
@@ -62,11 +62,12 @@ steps:
     run: a
     set: {x: new}
 `, nil)
-	if err == nil || run.Vars["x"] != "old" {
-		t.Errorf("failed step applied set: %+v err = %v", run.Vars, err)
-	}
-	// allow_failure: applied
-	run, err = runWith(t, outByCmd(nil, "a"), `
+		if err == nil || run.Vars["x"] != "old" {
+			t.Errorf("failed step applied set: %+v err = %v", run.Vars, err)
+		}
+	})
+	t.Run("allow_failure applies set", func(t *testing.T) {
+		run, err := runWith(t, outByCmd(nil, "a"), `
 name: w
 vars: {x: old}
 steps:
@@ -75,11 +76,12 @@ steps:
     allow_failure: true
     set: {x: "{{.steps.a.status}}"}
 `, nil)
-	if err != nil || run.Vars["x"] != "failed" {
-		t.Errorf("allow_failure set = %+v err = %v", run.Vars, err)
-	}
-	// skipped: unchanged
-	run, err = runWith(t, outByCmd(nil), `
+		if err != nil || run.Vars["x"] != "failed" {
+			t.Errorf("allow_failure set = %+v err = %v", run.Vars, err)
+		}
+	})
+	t.Run("skipped step leaves vars unchanged", func(t *testing.T) {
+		run, err := runWith(t, outByCmd(nil), `
 name: w
 vars: {x: old}
 steps:
@@ -88,8 +90,136 @@ steps:
     when: "false"
     set: {x: new}
 `, nil)
-	if err != nil || run.Vars["x"] != "old" {
-		t.Errorf("skipped step applied set: %+v err = %v", run.Vars, err)
+		if err != nil || run.Vars["x"] != "old" {
+			t.Errorf("skipped step applied set: %+v err = %v", run.Vars, err)
+		}
+	})
+}
+
+func TestVarsSetRenderErrorWithAllowFailureIsFatalAndKeepsOriginalError(t *testing.T) {
+	run, err := runWith(t, outByCmd(nil, "a"), `
+name: w
+vars: {x: old}
+steps:
+  - id: a
+    run: a
+    allow_failure: true
+    set: {x: '{{ required "nope" "" }}'}
+  - id: b
+    run: b
+`, nil)
+	if err == nil || !strings.Contains(err.Error(), "nope") || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v", err)
+	}
+	if run.Vars["x"] != "old" {
+		t.Errorf("vars = %+v", run.Vars)
+	}
+	st, ok := run.Step("a")
+	if !ok || st.Status != store.Failed {
+		t.Errorf("step a = %+v ok = %v", st, ok)
+	}
+	if b, _ := run.Step("b"); b.Status == store.Success {
+		t.Errorf("step b ran: %+v", b)
+	}
+}
+
+func TestVarsSetErrorIsDeterministic(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		_, err := runWith(t, outByCmd(nil), `
+name: w
+vars: {a: "", b: ""}
+steps:
+  - id: s
+    run: x
+    set: {b: '{{ required "bad-b" "" }}', a: '{{ required "bad-a" "" }}'}
+`, nil)
+		if err == nil || !strings.Contains(err.Error(), "bad-a") || strings.Contains(err.Error(), "bad-b") {
+			t.Fatalf("err = %v", err)
+		}
+	}
+}
+
+func TestVarsSetInDeferStepAtRuntime(t *testing.T) {
+	ex := outByCmd(nil, "boom")
+	run, _ := runWith(t, ex, `
+name: w
+vars: {x: old}
+steps:
+  - id: d
+    defer:
+      steps:
+        - id: c
+          run: cleanup
+          set: {x: cleaned}
+  - id: b
+    run: boom
+`, nil)
+	if run.Vars["x"] != "cleaned" {
+		t.Errorf("vars = %+v", run.Vars)
+	}
+}
+
+func TestVarsSetInLoopWithAllowFailure(t *testing.T) {
+	ex := outByCmd(nil, "try")
+	run, err := runWith(t, ex, `
+name: w
+vars: {n: "0"}
+steps:
+  - id: l
+    loop:
+      max: 3
+      steps:
+        - id: t
+          run: try
+          allow_failure: true
+          set: {n: "{{ add1 (atoi .vars.n) }}"}
+`, nil)
+	if err != nil || run.Vars["n"] != "3" {
+		t.Fatalf("vars = %+v err = %v", run.Vars, err)
+	}
+}
+
+func TestVarsInWhenAndUntil(t *testing.T) {
+	ex := outByCmd(nil)
+	run, err := runWith(t, ex, `
+name: w
+vars: {go: "no", n: "0"}
+steps:
+  - id: a
+    run: a
+    when: '{{ eq .vars.go "yes" }}'
+  - id: flip
+    run: flip
+    set: {go: "yes"}
+  - id: b
+    run: b
+    when: '{{ eq .vars.go "yes" }}'
+  - id: l
+    loop:
+      max: 5
+      until: '{{ eq .vars.n "2" }}'
+      steps:
+        - id: t
+          run: t
+          set: {n: "{{ add1 (atoi .vars.n) }}"}
+`, nil)
+	if err != nil || count(ex.calls, "a") != 0 || count(ex.calls, "b") != 1 || count(ex.calls, "t") != 2 {
+		t.Fatalf("vars = %+v err = %v calls = %v", run.Vars, err, ex.calls)
+	}
+}
+
+func TestVarsDynamicAccessNotChecked(t *testing.T) {
+	// documented: index on .vars is not validated and renders empty
+	ex := outByCmd(nil)
+	_, err := runWith(t, ex, `
+name: w
+vars: {x: hi}
+steps:
+  - id: a
+    run: 'echo [{{index .vars "zz"}}]'
+`, nil)
+	if err != nil || ex.calls[0].command != "echo []" {
+		t.Fatalf("err = %v calls = %v", err, ex.calls)
 	}
 }
 
@@ -162,8 +292,8 @@ steps:
 	if err == nil || !strings.Contains(err.Error(), "nope") || run.Vars["a"] != "one" {
 		t.Fatalf("vars = %+v err = %v", run.Vars, err)
 	}
-	if st, _ := run.Step("s"); st.Status != store.Failed {
-		t.Errorf("step = %+v", st)
+	if st, ok := run.Step("s"); !ok || st.Status != store.Failed {
+		t.Errorf("step = %+v ok = %v", st, ok)
 	}
 }
 

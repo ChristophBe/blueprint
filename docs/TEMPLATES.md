@@ -229,12 +229,20 @@ steps:
   and `.status` and the current `.vars`. All values are rendered against the old variables and
   assigned together (`set: {a: "{{.vars.b}}", b: "{{.vars.a}}"}` swaps them).
 - `set` only applies when the step succeeds, or fails with `allow_failure`. A skipped or failed
-  step leaves the variables unchanged. A `set` template that fails to render fails the step.
+  step leaves the variables unchanged. A `set` template that fails to render always fails the step (even with `allow_failure`).
 - A step can only set declared variables (checked when the workflow loads). `set` is not allowed
   on `loop` or `defer` steps, but is on their inner steps.
 - Variables persist across loop iterations and into defers.
 - Variables are not exported as environment variables. Like params they are inserted into shell
   commands unescaped.
+- Variables are written in plaintext to `run.json`, so do not put secrets in them (params have the
+  same property).
+- Only `.vars.<name>` references are checked at load time. Dynamic access such as
+  `{{index .vars "x"}}` or `{{.vars | toJson}}` is not checked; a misspelled name through `index`
+  renders as an empty string.
+- Steps run one after another, so there is no concurrent `set`. Defers run after the body.
+- If a step fails and its `set` also fails to render, the step fails with both errors, even with
+  `allow_failure`.
 
 ## Template variables
 Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/sprig/) functions.

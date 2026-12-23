@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"sync"
 	"text/template"
@@ -268,8 +269,14 @@ func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	r.mutate(func() { setResult(res, err, skipped) })
 	if !skipped && (err == nil || s.AllowFailure) {
 		if serr := r.applySet(s, sc); serr != nil {
-			err = serr
+			// A failed set is always fatal, even with allow_failure, and
+			// keeps the step's own error.
+			err = errors.Join(err, serr)
 			r.mutate(func() { setResult(res, err, false) })
+			if uerr := r.update(); uerr != nil {
+				return uerr
+			}
+			return wrapStep(s.ID, err)
 		}
 	}
 	if uerr := r.update(); uerr != nil {
@@ -288,8 +295,13 @@ func (r *runner) applySet(s workflow.Step, sc *scope) error {
 		return nil
 	}
 	vals := make(map[string]string, len(s.Set))
-	for k, text := range s.Set {
-		v, err := r.render(text, sc)
+	keys := make([]string, 0, len(s.Set))
+	for k := range s.Set {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v, err := r.render(s.Set[k], sc)
 		if err != nil {
 			return fmt.Errorf("set %s: %w", k, err)
 		}
@@ -951,16 +963,14 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	steps := map[string]map[string]any{}
 	r.mu.Lock()
 	latest := r.run.Latest()
-	r.mu.Unlock()
-	for id, s := range latest {
-		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations)}
-	}
-	r.mu.Lock()
 	vars := make(map[string]string, len(r.run.Vars))
 	for k, v := range r.run.Vars {
 		vars[k] = v
 	}
 	r.mu.Unlock()
+	for id, s := range latest {
+		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations)}
+	}
 	runInfo := map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID), "status": store.Running, "error": ""}
 	if o := sc.outcome; o != nil {
 		runInfo["status"], runInfo["error"] = o.status, o.err
