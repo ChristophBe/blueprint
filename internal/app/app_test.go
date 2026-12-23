@@ -156,6 +156,50 @@ func TestGatesAreAnsweredAcrossProcessBoundary(t *testing.T) {
 	}
 }
 
+// Two gates of one parallel block wait at once; the second one can be answered
+// before the first, although Waiting() only reports the first.
+func TestAnswerSecondOfTwoWaitingGates(t *testing.T) {
+	a := App{Dir: t.TempDir(), Poll: time.Millisecond}
+	wd := filepath.Join(a.Dir, ".dev-flow", "workflows")
+	must(t, os.MkdirAll(wd, 0o755))
+	must(t, os.WriteFile(filepath.Join(wd, "two.yaml"), []byte(`
+name: two
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: q1, input: "one?"}
+        - {id: q2, input: "two?"}
+`), 0o644))
+	done := make(chan store.Run, 1)
+	go func() { r, _ := a.Run(context.Background(), "two", nil, nil); done <- r }()
+
+	p := waitPending(t, a, "q1")
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		r, err := a.store().Get(p.RunID)
+		must(t, err)
+		n := 0
+		for _, row := range r.Rows() {
+			if row.Step.Status == store.Waiting {
+				n++
+			}
+		}
+		if n == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("both gates never waited")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	must(t, a.Answer(p.RunID, "q2", store.Answer{Text: "b", Approved: true}))
+	must(t, a.Answer(p.RunID, "q1", store.Answer{Text: "a", Approved: true}))
+	if r := <-done; r.Status != store.Success {
+		t.Fatalf("run = %+v", r)
+	}
+}
+
 func TestAnswerErrors(t *testing.T) {
 	a := gateProject(t)
 	done := make(chan store.Run, 1)

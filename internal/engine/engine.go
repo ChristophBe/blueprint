@@ -761,6 +761,8 @@ func (r *runner) parallel(ctx context.Context, wf workflow.Workflow, s workflow.
 	if err := r.update(); err != nil {
 		return err
 	}
+	// A limit above the number of branches changes nothing; clamping makes
+	// "0 = all" and "too large" the same case and keeps the semaphore small.
 	limit := p.Max
 	if limit <= 0 || limit > len(p.Steps) {
 		limit = len(p.Steps)
@@ -769,6 +771,10 @@ func (r *runner) parallel(ctx context.Context, wf workflow.Workflow, s workflow.
 	defer cancel()
 	sem := make(chan struct{}, limit)
 	errs := make([]error, len(p.Steps))
+	// cascade[i] is set when branch i ended after a sibling had already
+	// cancelled the block: its error is fallout, not a cause.
+	cascade := make([]bool, len(p.Steps))
+	var failMu sync.Mutex // makes "block already cancelled?" and cancel() one step
 	var wg sync.WaitGroup
 launch:
 	for i, bs := range p.Steps {
@@ -778,44 +784,59 @@ launch:
 		case <-gctx.Done():
 			break launch
 		}
+		// With both cases ready select picks at random, so check again.
 		if gctx.Err() != nil {
-			break
+			<-sem
+			break launch
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			// each branch has its own scope: loops and defers inside it unwind per
-			// branch, while the defer-body outcome is shared
+			// Each branch has its own scope: loops and defers inside it unwind per
+			// branch. The outcome pointer is shared, which is safe: an outcome is
+			// built once in runDefers before any defer body runs and is only read
+			// afterwards (render, env), never written. The output writer of a step
+			// (liveOutput) is per step and locks r.mu, so branches never share one.
 			bsc := &scope{loop: sc.loop, outcome: sc.outcome}
 			if err := r.step(gctx, wf, bs, &branches[i], bsc); err != nil {
+				failMu.Lock()
 				errs[i] = err
+				cascade[i] = gctx.Err() != nil && ctx.Err() == nil
 				cancel()
+				failMu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
 	r.mutate(func() { skipPending(p.Steps, branches, false) })
+	return joinBranchErrors(errs, cascade)
+}
 
+// joinBranchErrors aggregates the errors of the branches of a parallel block
+// (nil entries are branches that succeeded). A store failure outranks every
+// step error. Otherwise the errors are joined, but those flagged in cascade
+// (branches that stopped because a sibling had failed, whatever error their
+// executor reported for the kill) are dropped as noise, unless only cascade
+// errors remain.
+func joinBranchErrors(errs []error, cascade []bool) error {
 	var fatal fatalError
-	var failures []error
-	for _, err := range errs {
+	var causes, fallout []error
+	for i, err := range errs {
 		switch {
 		case err == nil:
 		case errors.As(err, &fatal):
-			return err // a store failure outranks ordinary step errors
+			return err
+		case cascade[i]:
+			fallout = append(fallout, err)
 		default:
-			failures = append(failures, err)
+			causes = append(causes, err)
 		}
 	}
-	if ctx.Err() == nil {
-		// Branches that stopped because a sibling failed report a cancellation;
-		// that is noise next to the failure that caused it.
-		if real := slices.DeleteFunc(slices.Clone(failures), func(e error) bool { return errors.Is(e, context.Canceled) }); len(real) > 0 {
-			failures = real
-		}
+	if len(causes) > 0 {
+		return errors.Join(causes...)
 	}
-	return errors.Join(failures...)
+	return errors.Join(fallout...)
 }
 
 // skipPending marks steps that never ran (never reached, or abandoned after a

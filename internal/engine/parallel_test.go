@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -155,19 +156,21 @@ steps:
 	}
 }
 
+// TestParallelMaxLimitsConcurrency is deterministic: the barrier proves that two
+// branches do run at the same time, and the counter proves that a third never does.
 func TestParallelMaxLimitsConcurrency(t *testing.T) {
 	var mu sync.Mutex
-	active, peak := 0, 0
+	active, over := 0, 0
+	wait := barrier(2)
 	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
 		mu.Lock()
 		active++
-		peak = max(peak, active)
+		if active > 2 {
+			over++
+		}
 		mu.Unlock()
-		time.Sleep(20 * time.Millisecond)
-		mu.Lock()
-		active--
-		mu.Unlock()
-		return "", nil
+		defer func() { mu.Lock(); active--; mu.Unlock() }()
+		return "", wait(ctx)
 	}}
 	_, err := runParallel(t, ex, `
 name: w
@@ -181,8 +184,8 @@ steps:
         - {id: c, run: three}
         - {id: d, run: four}
 `)
-	if err != nil || peak != 2 {
-		t.Fatalf("peak = %d err = %v", peak, err)
+	if err != nil || over != 0 {
+		t.Fatalf("over = %d err = %v", over, err)
 	}
 }
 
@@ -439,7 +442,10 @@ steps:
 
 func TestParallelStoreErrorOutranksStepErrors(t *testing.T) {
 	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) { return "", errors.New("x") }}
-	ms := &failingStore{failAfter: 2}
+	// fails as soon as a branch has ended, whatever the order of the saves
+	ms := &failingStore{failWhen: func(r store.Run) bool {
+		return len(r.Steps) > 0 && slices.ContainsFunc(r.Steps[0].Branches, func(b store.StepResult) bool { return b.Status == store.Failed })
+	}}
 	_, err := Engine{Exec: ex, Store: ms}.Run(context.Background(), wf(t, `
 name: w
 steps:
@@ -455,18 +461,13 @@ steps:
 	}
 }
 
-// failingStore fails every save after the first failAfter ones.
+// failingStore fails every save of a run for which failWhen holds.
 type failingStore struct {
-	mu        sync.Mutex
-	n         int
-	failAfter int
+	failWhen func(store.Run) bool
 }
 
-func (m *failingStore) Save(store.Run) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.n++
-	if m.n > m.failAfter {
+func (m *failingStore) Save(r store.Run) error {
+	if m.failWhen(r) {
 		return errors.New("disk full")
 	}
 	return nil

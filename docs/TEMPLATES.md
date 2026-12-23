@@ -112,7 +112,8 @@ also runs several workflows in parallel.
 ```
 
 - Every step of the block is one branch. For a sequence per branch use a `loop` with `max: 1`
-  (or a nested `parallel`). The block needs at least two steps; `max` of 0 means no limit.
+  (or a nested `parallel`). The block needs at least two steps (for one, use the step directly); `max` of 0 means no limit,
+  and a `max` above the number of steps is the same.
 - The block succeeds only if every branch succeeds; a branch with `allow_failure` does not count.
   When a branch fails, the others are cancelled and the block's error lists the failing branches.
   Branches that never started are `skipped`.
@@ -122,9 +123,15 @@ also runs several workflows in parallel.
   Put `set` on the `parallel` step itself: it is applied after all branches have finished.
   `dir` is rejected on the block; set it on the branches. A `defer` cannot be a branch itself;
   put it inside a `loop` branch to have it run when that branch ends.
-- `input`/`approve` steps work in branches; several can wait at once.
+- `input`/`approve` steps work in branches; several can wait at once and can be answered in any
+  order (`dev-flow answer <run> <step>` names the step; the CLI and TUI list the first waiting one).
 - `run.json` holds the results in `branches` of the parallel step, in declaration order.
   Their output streams interleave, but each step keeps its own.
+- `max` applies to each block on its own: a `parallel` nested in a branch has its own limit, so
+  nested blocks multiply the concurrency (`max: 3` around `max: 3` can run 9 steps at once).
+- Branches share the machine. Parallel `run`/`prompt` steps that use the same worktree or `dir`
+  can conflict (git operations, writes to the same files); give them separate directories or
+  keep such steps out of the same block.
 
 ## Wait
 `wait` sleeps for a Go duration (`30s`, `2m`; templated, surrounding space ignored) so a loop can
