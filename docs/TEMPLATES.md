@@ -20,16 +20,17 @@ steps:                        # required, run in order
 
 ## Rules
 - Each step has exactly one of `run` (shell command, executed with `sh -c`), `prompt`
-  (text sent on stdin to `agent`), `loop`, `defer` (see below), `input` or `approve` (see [Human gates](#human-gates)).
+  (text sent on stdin to `agent`), `loop`, `defer` (see below), `input` or `approve` (see [Human gates](#human-gates)), or `wait` (see [Wait](#wait)).
 - Any step may have `when` (condition) and `allow_failure: true`.
 - `dir: '{{.run.dir}}/worktree'` runs a `run`/`prompt` step inside that directory (templated; a relative
   path is relative to the project).
+- `wait: 30s` sleeps for a duration (`dir`, `agent` and `default` do not apply).
 - `agent: claude -p --permission-mode plan` on a `prompt` step overrides the workflow's `agent` for that step.
 - `params`: `required: true` fails the run when empty; `default` fills in when not given.
   Passing an undeclared param is an error. All values are strings.
 - Step ids are unique across the whole workflow, including loop steps.
 - Everything is checked when the workflow is loaded: template syntax, unknown functions,
-  references to undeclared params or to steps that do not come earlier, loop settings.
+  references to undeclared params or to steps that do not come earlier, loop settings, `wait` durations (unless templated; those are checked when the step runs).
 
 ## Conditions and failures
 - `when: '{{ eq .steps.reproduce.status "failed" }}'` – rendered, must give `true` or `false`.
@@ -61,6 +62,24 @@ steps:                        # required, run in order
 - A failing inner step without `allow_failure` fails the loop and the run.
 - Inside a loop, inner steps may reference any step of the same block: you then see the result
   of the previous pass (empty/`pending` in the first pass, so use `default`).
+
+## Wait
+`wait` sleeps for a Go duration (`30s`, `2m`; templated, must be positive) so a loop can poll
+instead of spinning. The output is empty; ctrl+c interrupts the sleep.
+```yaml
+- id: poll
+  loop:
+    max: 20
+    until: '{{ eq .steps.checks.status "success" }}'
+    steps:
+      - id: checks
+        run: gh pr checks
+        allow_failure: true
+      - id: pause
+        wait: '{{ .params.interval | default "30s" }}'
+        when: '{{ ne .steps.checks.status "success" }}'   # no sleep after the final pass
+```
+Put `when` on the `wait`, or the loop sleeps once more after the last (successful) check.
 
 ## Human gates
 ```yaml

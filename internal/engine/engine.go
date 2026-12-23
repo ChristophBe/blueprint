@@ -64,6 +64,9 @@ type Engine struct {
 	Answers  Answers
 	Poll     time.Duration
 	OnUpdate func(store.Run)
+	// Sleep (optional) replaces the real sleep of wait steps; tests use it to
+	// avoid waiting. It returns early with ctx.Err() when ctx is cancelled.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// DeferTimeout bounds each deferred block that sets no timeout of its own
 	// (default 10 minutes).
 	DeferTimeout time.Duration
@@ -309,9 +312,36 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 	if s.Loop != nil {
 		return false, r.loop(ctx, wf, s, res, sc)
 	}
+	if s.Wait != "" {
+		return false, r.wait(ctx, s, sc)
+	}
 	out, err := r.exec(ctx, wf, s, sc, res)
 	r.mutate(func() { res.Output = out })
 	return false, err
+}
+
+// wait sleeps for the rendered duration of a wait step.
+func (r *runner) wait(ctx context.Context, s workflow.Step, sc *scope) error {
+	text, err := r.render(s.Wait, sc)
+	if err != nil {
+		return fmt.Errorf("wait: %w", err)
+	}
+	text = strings.TrimSpace(text)
+	d, err := time.ParseDuration(text)
+	if err != nil || d <= 0 {
+		return fmt.Errorf("wait: %q is not a positive duration like 30s", text)
+	}
+	if r.Sleep != nil {
+		return r.Sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // gate asks a human (input or approve) and waits for the answer. A rejected
