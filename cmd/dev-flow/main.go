@@ -258,7 +258,7 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 		return 2
 	}
 	for _, w := range r.Warnings {
-		fmt.Fprintln(stderr, "warning:", clean(w))
+		sayln(stderr, "warning:", clean(w))
 	}
 	if *asJSON {
 		_ = printJSON(stdout, r)
