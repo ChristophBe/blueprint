@@ -335,6 +335,10 @@ func stepIDs(steps []Step) []string {
 	return ids
 }
 
+// parallel validates a parallel block. Like the other steps it adds to the
+// caller's visible map: once all branches are checked, their ids become
+// visible. Each branch is validated against its own copy of visible, so
+// siblings cannot see each other.
 func (v *validator) parallel(s Step, visible map[string]bool, inLoop bool) error {
 	p := s.Parallel
 	switch {

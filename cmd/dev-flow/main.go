@@ -514,17 +514,22 @@ func asyncUpdates(handle func(store.Run)) (push func(store.Run), wait func()) {
 
 // announceWaiting tells the user on stderr when a step starts waiting for an answer.
 func announceWaiting(stderr io.Writer) func(store.Run) {
-	waiting := false
+	announced := map[string]bool{} // step id + question of the gates already announced
 	return func(r store.Run) {
-		w, ok := r.Waiting()
-		if ok && !waiting {
+		now := map[string]bool{}
+		for _, w := range r.WaitingSteps() {
+			key := w.ID + "\x00" + w.Question
+			now[key] = true
+			if announced[key] {
+				continue
+			}
 			hint := fmt.Sprintf("dev-flow answer %s %s <text>", r.ID, w.ID)
 			if w.Kind == "approve" {
 				hint = fmt.Sprintf("dev-flow answer %s %s [comment]   (add --reject to reject)", r.ID, w.ID)
 			}
 			sayf(stderr, "waiting for %s in step %q:\n%s\nanswer with: %s\n", w.Kind, clean(w.ID), clean(w.Question), hint)
 		}
-		waiting = ok
+		announced = now
 	}
 }
 
