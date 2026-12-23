@@ -186,7 +186,25 @@ func (s Store) Save(r Run) error {
 	if err != nil {
 		return fmt.Errorf("save run: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(s.Dir(r.ID), "run.json"), data, 0o644); err != nil {
+	// Write to a temp file and rename it over run.json, so a concurrent Get (the
+	// TUI, `dev-flow answer`, MCP tools read runs of other goroutines/processes)
+	// never sees a half-written file.
+	tmp, err := os.CreateTemp(s.Dir(r.ID), "run-*.json.tmp")
+	if err != nil {
+		return fmt.Errorf("save run: %w", err)
+	}
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("save run: %w", err)
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("save run: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(s.Dir(r.ID), "run.json")); err != nil {
+		_ = os.Remove(tmp.Name())
 		return fmt.Errorf("save run: %w", err)
 	}
 	return nil
@@ -223,6 +241,9 @@ func (s Store) List() ([]Run, error) {
 			continue
 		}
 		r, err := s.Get(e.Name())
+		if errors.Is(err, ErrNotFound) {
+			continue // the run directory exists, its first Save has not landed yet
+		}
 		if err != nil {
 			return nil, err
 		}
