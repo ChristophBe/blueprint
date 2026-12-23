@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ func TestSecondGateIsAnswerableWhenSnapshotsBetweenWereDropped(t *testing.T) {
 	rv := &runView{key: 1, events: ch, live: true, run: gateRun("a", "A?", store.Waiting)}
 	m.runs = []*runView{rv}
 
-	var mm tea.Model = m
+	var mm tea.Model = open(m) // the dock for gate A opens
 	mm, _ = mm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
 	mm, _ = mm.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if got := <-b.answers; got.step != "a" {
@@ -62,10 +63,16 @@ func TestSameGateIsNotAnsweredTwice(t *testing.T) {
 	}
 	rv := &runView{key: 1, live: true, run: gateRun("a", "A?", store.Waiting)}
 	m.runs = []*runView{rv}
-	var mm tea.Model = m
+	var mm tea.Model = open(m)
 	for i := 0; i < 2; i++ {
-		mm, _ = mm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+		// the second time the dock is closed and does not open again: the
+		// question is answered and the engine has not moved on yet
+		mm, _ = mm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+		mm, _ = mm.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("z")})
 		mm, _ = mm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	}
+	if v := mm.View(); strings.Contains(v, "answer:") {
+		t.Errorf("answered question must not reopen the dock:\n%s", v)
 	}
 	if n := len(b.answers); n != 1 {
 		t.Errorf("answers = %d, want 1", n)

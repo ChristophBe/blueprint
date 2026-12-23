@@ -142,7 +142,7 @@ func report(stderr io.Writer, err error) int {
 
 func runTUI(a app.App, stdout io.Writer) error {
 	return runTUIWith(a, stdout, isTerminal(stdout), func(m tea.Model) error {
-		_, err := tea.NewProgram(m, tea.WithOutput(stdout), tea.WithAltScreen()).Run()
+		_, err := tea.NewProgram(m, tea.WithOutput(stdout), tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 		return err
 	})
 }

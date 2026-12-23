@@ -210,8 +210,8 @@ func cmdSize(cmd tea.Cmd) int {
 
 func startRun(t *testing.T, m Model) (Model, tea.Cmd) {
 	t.Helper()
-	next, cmd := m.start(startReq{workflow: "w", params: map[string]string{}})
-	nm := next.(Model)
+	cmd := m.startRun(startReq{workflow: "w", params: map[string]string{}})
+	nm := m
 	t.Cleanup(func() {
 		for _, rv := range nm.runs {
 			rv.stop()
@@ -273,6 +273,7 @@ func TestRunEndingAndStartingAgainKeepsOneTickChain(t *testing.T) {
 func TestFollowStopsWhenCursorLeavesAndResumesOnReturn(t *testing.T) {
 	base := fixClock(t)
 	m, rv := liveModel(t, runningRun(base))
+	m.focus = focusSteps // j/k act in the focused pane
 	update := func(msg tea.Msg) {
 		next, _ := m.Update(msg)
 		m = next.(Model)
@@ -319,7 +320,7 @@ func TestProgressViewKeepsSizeAndContent(t *testing.T) {
 	// stored (not live) runs have no now line and no blank line in its place
 	m.runs[0].live = false
 	m.runs[0].run.Status = store.Success
-	pane := m.mainPane(60, 20)
+	pane := m.stepsPane(60, 20)
 	if strings.Contains(strings.Join(pane, "\n"), "now:") || len(pane) < 3 || pane[1] != "" {
 		t.Errorf("stored run pane = %q", pane)
 	}
@@ -352,10 +353,16 @@ func callGateRun(base time.Time) store.Run {
 func TestCallStepShowsChildGate(t *testing.T) {
 	m, _ := liveModel(t, callGateRun(fixClock(t)))
 	m.width, m.height = 120, 24
-	v := m.View()
-	for _, want := range []string{"⏸ waiting in child-42 (ask: Name?)", "input ▸"} {
+	v := strings.Join(m.stepsPane(100, 20), "\n") // before the dock opened
+	for _, want := range []string{"⏸ waiting in child-42 (ask: Name?)", "press a"} {
 		if !strings.Contains(v, want) {
-			t.Errorf("view lacks %q:\n%s", want, v)
+			t.Errorf("steps pane lacks %q:\n%s", want, v)
+		}
+	}
+	v = open(m).View()
+	for _, want := range []string{"Name?", "answer:", "1 of 1 waiting", "step ask"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("dock lacks %q:\n%s", want, v)
 		}
 	}
 }
@@ -365,7 +372,7 @@ func TestChildGateIsAnsweredOnTheChildRun(t *testing.T) {
 	b := newBackend(nil)
 	m.backend = b
 	m.width, m.height = 120, 24
-	var tm tea.Model = m
+	var tm tea.Model = open(m)
 	for _, k := range []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("Ada")}, {Type: tea.KeyEnter}} {
 		tm, _ = tm.Update(k)
 	}

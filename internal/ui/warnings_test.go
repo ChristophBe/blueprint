@@ -13,7 +13,7 @@ func TestWarningsAreShownInTheMainPane(t *testing.T) {
 	run.Warnings = []string{"run_name: boom\x1b[31m", "two", "three", "four", "five"}
 	run = run.Normalize() // the UI shows texts as loaded; the store sanitizes them
 	m, _ := liveModel(t, run)
-	lines := m.mainPane(60, 20)
+	lines := m.stepsPane(60, 20)
 	v := strings.Join(lines, "\n")
 	for _, s := range []string{"! run_name: boom", "! two", "! three", "2 more warnings"} {
 		if !strings.Contains(v, s) {
@@ -34,7 +34,7 @@ func TestLongDescriptionKeepsLoopCountAndDuration(t *testing.T) {
 	m, _ := liveModel(t, run)
 	for _, w := range []int{30, 50, 80} {
 		var line string
-		for _, l := range m.mainPane(w, 20) {
+		for _, l := range m.stepsPane(w, 20) {
 			if strings.Contains(ansi.Strip(l), "implement") {
 				line = ansi.Strip(l)
 			}
@@ -53,12 +53,12 @@ func TestLongNameKeepsHeaderStatusAndNarrowSidebar(t *testing.T) {
 	run := runningRun(base)
 	run.Name = strings.Repeat("very long name ", 20)
 	m, _ := liveModel(t, run)
-	head := ansi.Strip(m.mainPane(50, 20)[0])
+	head := ansi.Strip(m.stepsPane(50, 20)[0])
 	if !strings.Contains(head, "r1") || ansi.StringWidth(head) > 50 {
 		t.Errorf("header = %q (%d cells)", head, ansi.StringWidth(head))
 	}
-	for _, w := range []int{6, 8} { // View never gives the sidebar less than 6 cells
-		for _, l := range m.sidebar(w, 10)[1:] { // [0] is the heading
+	for _, w := range []int{6, 8} { // the runs pane is never narrower than the 20 cell terminal allows
+		for _, l := range m.sidebar(w, 10) {
 			if got := ansi.StringWidth(l); got > w {
 				t.Errorf("sidebar w=%d: %q is %d cells", w, l, got)
 			}

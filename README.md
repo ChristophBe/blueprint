@@ -100,27 +100,37 @@ last title dev-flow set after exit. Nothing is written when the output is not a
 terminal.
 
 ```
-runs                  │heal  running
-> ● heal  21:48       │> ● retry  ↻ 2/5
-  ✓ flow  20:48       │    ✓ attempt
-  ✗ failing  19:48    │    ● check
-                      │─ check ─ …output of the selected step…
-> /he▌
-/ workflow · tab runs · ↑/↓ steps · ctrl+x cancel run · ctrl+c quit
+▶ runs          │  steps · ⇣ following   │  output: check · ⇣ following
+> ● heal  21:48 │heal  running  r1       │…live output of the selected
+  ✓ flow  20:48 │> ● retry  ↻ 2/5        │  step, scrollable…
+  ✗ failing     │    ✓ attempt           │
+                │    ● check             │
+● running · 1/3 steps · 12s              ⚠ 1 run needs answer
+↑/k up • ↓/j down • / filter runs • s status • r rerun • x cancel • ? help
 ```
 
-- `/` opens the workflow picker (type to filter, `tab` completes, `enter` selects), then you are
-  asked for each input (param); empty = the default shown dimmed. `esc` aborts.
-- The run starts in the background and is selected. Start more workflows at any time; runs of
-  earlier sessions are listed too (read-only).
-- `tab` / `shift+tab` (or `ctrl+n` / `ctrl+p`) switch runs, `↑`/`↓` select a step to see its output,
-  `ctrl+x` cancels the selected run, `ctrl+c` cancels all live runs and quits.
+Three panes (runs, steps, output) and one focus: `tab` / `shift+tab` (or `h`/`l`, `←`/`→`) move
+it, the focused pane is marked `▶` and the help bar shows its keys. `?` lists every key.
+Overlays (workflow palette, param form, gate, help, confirmations) are modal; `esc` closes them.
+Narrow terminals show runs | detail below 100 columns and one pane at a time below 60.
 
-- When a run waits for an `input`/`approve` step it shows `?`, the main pane shows the question and the
-  input box becomes the answer line: `enter` sends the answer, `esc` clears it. For `approve`, empty
-  / `y` approves and any other text rejects with that text as feedback.
+- `n` (or `/` outside the runs pane) opens the workflow palette: type to filter, `enter` selects. A
+  workflow with params opens a form with all of them (`*` = required, defaults shown); `tab`
+  moves, `ctrl+s` runs, `esc` goes back to the palette.
+- The run starts in the background and is selected. Start more workflows at any time; runs of
+  earlier sessions are listed too (read-only). `r` reruns one with its params prefilled, `/` in the
+  runs pane filters by name or status, `s` cycles the status filter.
+- The output pane scrolls (`j`/`k`, `pgup`/`pgdn`, `g`/`G`, mouse wheel) and follows the live step;
+  `f` follows again, `enter` shows it full screen, `space` collapses a loop in the steps pane.
+- When a run waits for an `input`/`approve` step it shows `?` and a gate dock opens with the
+  question (scrollable) and an answer box: `enter`/`ctrl+s` sends, `alt+enter` adds a line, an empty
+  answer takes the default. For `approve` press `a` to approve or `r` to reject with feedback.
+  `esc` closes the dock (the run keeps waiting), `a` reopens it, `]`/`[` jump between waiting runs.
+- `x` cancels the selected run and `ctrl+c`/`q` quits, both after a confirmation while runs are live.
 - `dev-flow run` prints the question and the `dev-flow answer ...` command to stderr; answer from
-  another terminal (or let a script do it). There are no timeouts: cancel with `ctrl+x` / `ctrl+c`.
+  another terminal (or let a script do it). There are no timeouts: cancel with `x` / `ctrl+c`.
+
+See [docs/TUI.md](docs/TUI.md) for the flows and the full key table.
 
 ### Let Claude Code use it
 

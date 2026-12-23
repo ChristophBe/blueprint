@@ -385,15 +385,22 @@ func (s *session) typ(text string) {
 	s.tm.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text)})
 }
 
-// start types "/name", then confirms each input (empty = default).
+// start opens the palette with "n", picks the workflow and, if it has inputs,
+// fills the form (one value per field, empty = default) and runs it with ctrl+s.
 func (s *session) start(name string, inputs ...string) {
-	s.typ("/" + name)
-	s.keys(tea.KeyMsg{Type: tea.KeyEnter})
-	for _, in := range inputs {
+	s.typ("n")
+	s.typ(name)
+	s.keys(enterKey)
+	for i, in := range inputs {
 		if in != "" {
 			s.typ(in)
 		}
-		s.keys(tea.KeyMsg{Type: tea.KeyEnter})
+		if i < len(inputs)-1 {
+			s.keys(tabKey)
+		}
+	}
+	if len(inputs) > 0 {
+		s.keys(tea.KeyMsg{Type: tea.KeyCtrlS})
 	}
 }
 
@@ -419,8 +426,10 @@ func (s *session) quit() string {
 }
 
 var (
-	tabKey   = tea.KeyMsg{Type: tea.KeyTab}
-	enterKey = tea.KeyMsg{Type: tea.KeyEnter}
+	tabKey      = tea.KeyMsg{Type: tea.KeyTab}
+	shiftTabKey = tea.KeyMsg{Type: tea.KeyShiftTab}
+	downKey     = tea.KeyMsg{Type: tea.KeyDown}
+	enterKey    = tea.KeyMsg{Type: tea.KeyEnter}
 )
 
 // TestTUISession: start several workflows in one session and switch between the runs.
@@ -432,10 +441,11 @@ func TestTUISession(t *testing.T) {
 	s.start("failing") // second run, started while the first one is still shown
 	s.waitFor("failed", `step "boom" failed`, "bad news")
 
-	s.keys(tabKey) // to the first run
-	s.keys(tabKey) // and around again
+	s.keys(shiftTabKey) // focus the runs pane (starting a run focuses its steps)
+	s.keys(downKey)     // to the first run
+	s.keys(downKey)     // and around again
 	final := s.quit()
-	// two runs in the sidebar; after two tabs on two runs "failing" is selected again
+	// two runs in the sidebar; after two moves on two runs "failing" is selected again
 	for _, want := range []string{"flow", "failing", "bad news"} {
 		if !strings.Contains(final, want) {
 			t.Errorf("final screen missing %q:\n%s", want, final)
@@ -446,30 +456,32 @@ func TestTUISession(t *testing.T) {
 	}
 }
 
-// TestTUISwitchShowsEachRun: switching with tab shows the other run's own steps and output.
+// TestTUISwitchShowsEachRun: selecting the other run shows its own steps and output.
 func TestTUISwitchShowsEachRun(t *testing.T) {
 	s := newSession(t, project(t))
 	s.start("flow", "go")
 	s.waitFor("success")
 	s.start("failing")
 	s.waitFor("failed")
-	s.keys(tabKey)
+	s.keys(shiftTabKey, downKey)
 	final := s.quit()
 	if !strings.Contains(final, "about go") || strings.Contains(final, "bad news") {
-		t.Errorf("tab must show the flow run:\n%s", final)
+		t.Errorf("down in the runs pane must show the flow run:\n%s", final)
 	}
 }
 
-// TestTUIInputErrors: required inputs are enforced and esc aborts.
+// TestTUIInputErrors: required inputs are enforced and esc goes back.
 func TestTUIInputErrors(t *testing.T) {
 	s := newSession(t, project(t))
-	s.typ("/flow")
-	s.keys(enterKey, enterKey) // required "topic" left empty
+	s.typ("n")
+	s.typ("flow")
+	s.keys(enterKey, tea.KeyMsg{Type: tea.KeyCtrlS}) // required "topic" left empty
 	s.waitFor("topic is required")
-	s.keys(tea.KeyMsg{Type: tea.KeyEsc})
-	s.typ("/nope")
+	s.keys(tea.KeyMsg{Type: tea.KeyEsc}, tea.KeyMsg{Type: tea.KeyEsc}) // palette, then closed
+	s.typ("n")
+	s.typ("nope")
 	s.keys(enterKey)
-	s.waitFor("no workflow matches /nope")
+	s.waitFor("no workflow matches")
 	final := s.quit()
 	if strings.Contains(final, "success") {
 		t.Errorf("nothing should have run:\n%s", final)
@@ -488,11 +500,64 @@ func TestTUIHistory(t *testing.T) {
 	}
 	s := newSession(t, dir)
 	s.waitFor("runs", "flow", "failing", "bad news")
-	s.keys(tabKey)
+	s.keys(downKey)
 	final := s.quit()
 	if !strings.Contains(final, "about history") {
 		t.Errorf("past run output not shown:\n%s", final)
 	}
+}
+
+const gated = `
+name: gated
+steps:
+  - id: who
+    input: "Who are you?"
+    default: nobody
+  - id: ok
+    approve: "Let {{.steps.who.output}} in?"
+  - id: done
+    run: echo welcome {{.steps.who.output}}
+`
+
+// TestTUIGates: the dock opens for a question; input takes multi-line text,
+// approve needs a decision (reject asks for feedback).
+func TestTUIGates(t *testing.T) {
+	s := newSession(t, projectWith(t, map[string]string{"gated.yaml": gated}))
+	s.start("gated")
+	s.waitFor("Who are you?", "answer:")
+	s.typ("Ada")
+	s.keys(tea.KeyMsg{Type: tea.KeyEnter})
+	s.waitFor("Let Ada in?", "[a]pprove")
+	s.typ("a")
+	s.waitFor("welcome Ada", "success")
+	s.quit()
+
+	s = newSession(t, projectWith(t, map[string]string{"gated.yaml": gated}))
+	s.start("gated")
+	s.waitFor("Who are you?")
+	s.keys(tea.KeyMsg{Type: tea.KeyCtrlS}) // empty answer = the default
+	s.waitFor("Let nobody in?")
+	s.typ("r")
+	s.waitFor("feedback")
+	s.typ("not today")
+	s.keys(tea.KeyMsg{Type: tea.KeyEnter})
+	s.waitFor("failed")
+	s.quit()
+}
+
+// TestTUIGateDismissAndReopen: esc leaves the run waiting, a opens the dock again.
+func TestTUIGateDismissAndReopen(t *testing.T) {
+	s := newSession(t, projectWith(t, map[string]string{"gated.yaml": gated}))
+	s.start("gated")
+	s.waitFor("Who are you?")
+	s.keys(tea.KeyMsg{Type: tea.KeyEsc})
+	s.waitFor("press a", "1 run needs answer")
+	s.typ("a")
+	s.waitFor("answer:")
+	s.keys(tea.KeyMsg{Type: tea.KeyCtrlC}) // asks to quit: the run is live
+	s.waitFor("Quit dev-flow?")
+	s.keys(tea.KeyMsg{Type: tea.KeyCtrlC})
+	s.tm.WaitFinished(s.t, teatest.WithFinalTimeout(3*time.Second))
 }
 
 // TestTUILoop: loop iterations and skipped steps are visible in the TUI.
