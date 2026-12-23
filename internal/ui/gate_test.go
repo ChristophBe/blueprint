@@ -67,7 +67,7 @@ func TestTwoGatesAreAnsweredInTheirOwnRun(t *testing.T) {
 		t.Errorf("view:\n%s", v)
 	}
 	tm, _ = tm.Update(runes("ok"))
-	tm, _ = tm.Update(kCtrlS)
+	_, _ = tm.Update(kCtrlS)
 	got := nextAnswer(t, b)
 	if got.run != "r1" || got.step != "ga" || got.ans.Text != "ok" {
 		t.Errorf("answer = %+v", got)
