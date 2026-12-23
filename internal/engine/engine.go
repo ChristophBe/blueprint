@@ -406,32 +406,59 @@ func (r *runner) call(ctx context.Context, s workflow.Step, res *store.StepResul
 	}
 	child := r.Engine
 	child.depth, child.parent = r.depth+1, r.run.ID
-	var once sync.Once
-	var perr error
+	// OnUpdate may be called from the goroutines that publish streamed command
+	// output, not only from the run goroutine, so the state below is guarded.
+	var cmu sync.Mutex
+	var perr error // first store error while publishing the child's state
 	child.OnUpdate = func(snap store.Run) {
-		once.Do(func() { // the first snapshot carries the child's id
-			r.mutate(func() { res.Call, res.CallWorkflow = snap.ID, target.Name })
-			perr = r.update()
+		cmu.Lock()
+		defer cmu.Unlock()
+		if perr != nil {
+			return
+		}
+		waiting := ""
+		if w, ok := snap.Waiting(); ok {
+			waiting = w.ID + ": " + w.Question
+		}
+		changed := false
+		r.mutate(func() {
+			// The first snapshot carries the child's id. A gate in the child is
+			// shown on this step too; the step stays running because the answer
+			// goes to the child run, not to this one.
+			if res.Call != snap.ID || res.CallWaiting != waiting {
+				res.Call, res.CallWorkflow, res.CallWaiting = snap.ID, target.Name, waiting
+				changed = true
+			}
 		})
+		if changed {
+			perr = r.update()
+		}
 	}
 	cr, err := child.Run(ctx, target, params)
-	if perr != nil {
-		return perr
+	cmu.Lock()
+	pe := perr
+	cmu.Unlock()
+	r.mutate(func() { res.CallWaiting = "" })
+	if pe != nil {
+		return pe
 	}
 	r.mutate(func() { res.Output = lastOutput(cr) })
 	if err != nil {
 		var fatal fatalError
 		isFatal := errors.As(err, &fatal)
-		err = fmt.Errorf("called workflow %q (run %s) failed: %v", target.Name, cr.ID, err)
+		err = fmt.Errorf("called workflow %q (run %s) failed: %w", target.Name, cr.ID, err)
 		if isFatal {
 			return fatalError{err}
 		}
-		return err
+		// %w keeps the chain (errors.Is on context errors); the outer stepError
+		// keeps wrapStep from reporting only the child's innermost step.
+		return &stepError{ID: s.ID, Err: err}
 	}
 	return nil
 }
 
-// lastOutput is the output of the last step of run that was executed.
+// lastOutput is the output of the last step of run that was executed. A step
+// that failed under allow_failure counts: its (partial) output is returned.
 func lastOutput(run store.Run) string {
 	for i := len(run.Steps) - 1; i >= 0; i-- {
 		if st := run.Steps[i].Status; st != store.Pending && st != store.Skipped {

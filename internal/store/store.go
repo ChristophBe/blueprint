@@ -53,6 +53,9 @@ type StepResult struct {
 	// workflow name. Gates inside the child are answered on that run.
 	Call         string `json:"call,omitempty"`
 	CallWorkflow string `json:"call_workflow,omitempty"`
+	// CallWaiting is set while the child run waits for a human: "<step>: <question>".
+	// The step itself stays running; the answer goes to the child run (Call).
+	CallWaiting string `json:"call_waiting,omitempty"`
 }
 
 // Answer is a human's response to a waiting input/approve step.
