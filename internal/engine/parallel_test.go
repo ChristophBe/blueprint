@@ -1,0 +1,474 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ChristophBe/dev-flow/internal/store"
+)
+
+// syncExec is a goroutine-safe Executor; fn decides what a command does.
+type syncExec struct {
+	mu    sync.Mutex
+	cmds  []string
+	fn    func(ctx context.Context, command string) (string, error)
+	order []string // commands in the order they started
+}
+
+func (s *syncExec) Exec(ctx context.Context, command, _ string, _ []string) (string, error) {
+	s.mu.Lock()
+	s.cmds = append(s.cmds, command)
+	s.order = append(s.order, command)
+	s.mu.Unlock()
+	if s.fn == nil {
+		return "", nil
+	}
+	return s.fn(ctx, command)
+}
+
+func (s *syncExec) ran(command string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.cmds {
+		if c == command {
+			return true
+		}
+	}
+	return false
+}
+
+// syncStore is a goroutine-safe Saver (called runs save concurrently).
+type syncStore struct {
+	mu    sync.Mutex
+	saves []store.Run
+}
+
+func (m *syncStore) Save(r store.Run) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.saves = append(m.saves, r)
+	return nil
+}
+func (m *syncStore) Dir(id string) string { return "/runs/" + id }
+
+// barrier blocks each caller until n callers have arrived, or fails after a timeout.
+func barrier(n int) func(ctx context.Context) error {
+	var mu sync.Mutex
+	arrived := 0
+	all := make(chan struct{})
+	return func(ctx context.Context) error {
+		mu.Lock()
+		arrived++
+		if arrived == n {
+			close(all)
+		}
+		mu.Unlock()
+		select {
+		case <-all:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return errors.New("barrier timeout: branches do not run concurrently")
+		}
+	}
+}
+
+func runParallel(t *testing.T, ex Executor, yaml string) (store.Run, error) {
+	t.Helper()
+	return Engine{Exec: ex, Store: &syncStore{}}.Run(context.Background(), wf(t, yaml), nil)
+}
+
+func TestParallelRunsBranchesConcurrently(t *testing.T) {
+	wait := barrier(2)
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		if err := wait(ctx); err != nil {
+			return "", err
+		}
+		return "out-" + c, nil
+	}}
+	run, err := runParallel(t, ex, `
+name: w
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: a, run: one}
+        - {id: b, run: two}
+  - {id: after, run: 'done {{.steps.a.output}} {{.steps.b.output}}'}
+`)
+	if err != nil || run.Status != store.Success {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	p := run.Steps[0]
+	if p.Status != store.Success || len(p.Branches) != 2 {
+		t.Fatalf("parallel result = %+v", p)
+	}
+	if p.Branches[0].ID != "a" || p.Branches[0].Output != "out-one" || p.Branches[1].ID != "b" || p.Branches[1].Output != "out-two" {
+		t.Errorf("branches = %+v", p.Branches)
+	}
+	if !ex.ran("done out-one out-two") {
+		t.Errorf("later step did not see branch outputs: %v", ex.cmds)
+	}
+	if r, ok := run.Step("b"); !ok || r.Output != "out-two" {
+		t.Errorf("Step(b) = %+v %v", r, ok)
+	}
+	if len(run.Rows()) != 4 {
+		t.Errorf("rows = %d, want 4", len(run.Rows()))
+	}
+}
+
+func TestParallelMaxSerialisesBranches(t *testing.T) {
+	var mu sync.Mutex
+	active, peak := 0, 0
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		mu.Lock()
+		active++
+		peak = max(peak, active)
+		mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		mu.Lock()
+		active--
+		mu.Unlock()
+		return "", nil
+	}}
+	run, err := runParallel(t, ex, `
+name: w
+steps:
+  - id: p
+    parallel:
+      max: 1
+      steps:
+        - {id: a, run: one}
+        - {id: b, run: two}
+        - {id: c, run: three}
+`)
+	if err != nil || run.Status != store.Success {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	if peak != 1 || strings.Join(ex.order, ",") != "one,two,three" {
+		t.Errorf("peak = %d order = %v", peak, ex.order)
+	}
+}
+
+func TestParallelMaxLimitsConcurrency(t *testing.T) {
+	var mu sync.Mutex
+	active, peak := 0, 0
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		mu.Lock()
+		active++
+		peak = max(peak, active)
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		active--
+		mu.Unlock()
+		return "", nil
+	}}
+	_, err := runParallel(t, ex, `
+name: w
+steps:
+  - id: p
+    parallel:
+      max: 2
+      steps:
+        - {id: a, run: one}
+        - {id: b, run: two}
+        - {id: c, run: three}
+        - {id: d, run: four}
+`)
+	if err != nil || peak != 2 {
+		t.Fatalf("peak = %d err = %v", peak, err)
+	}
+}
+
+func TestParallelFailureCancelsSiblings(t *testing.T) {
+	started := make(chan struct{})
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		switch c {
+		case "slow":
+			close(started)
+			<-ctx.Done()
+			return "", ctx.Err()
+		case "boom":
+			<-started
+			return "", errors.New("exploded")
+		}
+		return "", nil
+	}}
+	run, err := runParallel(t, ex, `
+name: w
+steps:
+  - id: p
+    parallel:
+      max: 2
+      steps:
+        - {id: a, run: slow}
+        - {id: b, run: boom}
+        - {id: c, run: never}
+  - {id: after, run: after}
+`)
+	if err == nil || run.Status != store.Failed {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	if !strings.Contains(err.Error(), `"b"`) || !strings.Contains(err.Error(), "exploded") || strings.Contains(err.Error(), "canceled") {
+		t.Errorf("error = %v", err)
+	}
+	p := run.Steps[0]
+	got := []string{p.Branches[0].Status, p.Branches[1].Status, p.Branches[2].Status}
+	want := []string{store.Failed, store.Failed, store.Skipped}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Errorf("branch statuses = %v, want %v", got, want)
+			break
+		}
+	}
+	if p.Status != store.Failed || run.Steps[1].Status != store.Pending || ex.ran("never") || ex.ran("after") {
+		t.Errorf("p = %s after = %s cmds = %v", p.Status, run.Steps[1].Status, ex.cmds)
+	}
+}
+
+func TestParallelAllowFailureBranch(t *testing.T) {
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		if c == "bad" {
+			return "partial", errors.New("nope")
+		}
+		return "ok", nil
+	}}
+	run, err := runParallel(t, ex, `
+name: w
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: a, run: bad, allow_failure: true}
+        - {id: b, run: good}
+`)
+	if err != nil || run.Status != store.Success {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	p := run.Steps[0]
+	if p.Status != store.Success || p.Branches[0].Status != store.Failed || p.Branches[1].Status != store.Success || p.Branches[1].Output != "ok" {
+		t.Errorf("p = %+v", p)
+	}
+}
+
+func TestParallelContextCancellationStopsBranches(t *testing.T) {
+	arrived := make(chan struct{}, 2)
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		arrived <- struct{}{}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-arrived
+		<-arrived
+		cancel()
+	}()
+	run, err := Engine{Exec: ex, Store: &syncStore{}}.Run(ctx, wf(t, `
+name: w
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: a, run: one}
+        - {id: b, run: two}
+`), nil)
+	if !errors.Is(err, context.Canceled) || run.Status != store.Failed {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	for _, b := range run.Steps[0].Branches {
+		if b.Status != store.Failed {
+			t.Errorf("branch %s = %s", b.ID, b.Status)
+		}
+	}
+}
+
+func TestParallelDeferInLoopBranchRuns(t *testing.T) {
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		if c == "work" {
+			return "", errors.New("failed")
+		}
+		return "", nil
+	}}
+	run, err := runParallel(t, ex, `
+name: w
+steps:
+  - id: p
+    parallel:
+      steps:
+        - id: seq
+          loop:
+            max: 1
+            steps:
+              - id: cleanup
+                defer:
+                  steps: [{id: clean, run: cleanup}]
+              - {id: work, run: work}
+        - {id: other, run: other}
+`)
+	if err == nil || run.Status != store.Failed {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	if !ex.ran("cleanup") {
+		t.Errorf("deferred cleanup did not run: %v", ex.cmds)
+	}
+}
+
+func TestParallelGateAnsweredWhileOtherBranchRuns(t *testing.T) {
+	box := newBox()
+	release := make(chan struct{})
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		if c == "long" {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(5 * time.Second):
+				return "", errors.New("gate was never answered")
+			}
+		}
+		return "", nil
+	}}
+	var once sync.Once
+	e := Engine{Exec: ex, Store: &syncStore{}, Answers: box, Poll: time.Millisecond}
+	e.OnUpdate = func(r store.Run) {
+		if w, ok := r.Waiting(); ok {
+			once.Do(func() {
+				if long, _ := r.Step("l"); long.Status != store.Running {
+					t.Errorf("other branch = %s while gate waits", long.Status)
+				}
+				go func() {
+					box.put(w.ID, store.Answer{Text: "yes"})
+					time.Sleep(20 * time.Millisecond)
+					close(release)
+				}()
+			})
+		}
+	}
+	run, err := e.Run(context.Background(), wf(t, `
+name: w
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: l, run: long}
+        - {id: q, input: 'sure?'}
+`), nil)
+	if err != nil || run.Status != store.Success {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	if q, _ := run.Step("q"); q.Output != "yes" {
+		t.Errorf("answer = %+v", q)
+	}
+}
+
+func TestParallelCallsRunAsSeparateRuns(t *testing.T) {
+	callee := wf(t, `
+name: callee
+params: {tag: {required: true}}
+steps:
+  - {id: one, run: 'work {{.params.tag}}'}
+`)
+	wait := barrier(2)
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		if strings.HasPrefix(c, "work") {
+			if err := wait(ctx); err != nil {
+				return "", err
+			}
+		}
+		return "out " + c, nil
+	}}
+	st := &syncStore{}
+	run, err := Engine{Exec: ex, Store: st, Resolver: resolverOf(callee)}.Run(context.Background(), wf(t, `
+name: caller
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: x, call: callee, with: {tag: X}}
+        - {id: y, call: callee, with: {tag: Y}}
+`), nil)
+	if err != nil || run.Status != store.Success {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	b := run.Steps[0].Branches
+	if b[0].Call == "" || b[1].Call == "" || b[0].Call == b[1].Call {
+		t.Fatalf("child run ids = %q %q", b[0].Call, b[1].Call)
+	}
+	if b[0].Output != "out work X" || b[1].Output != "out work Y" {
+		t.Errorf("outputs = %q %q", b[0].Output, b[1].Output)
+	}
+	for _, id := range []string{b[0].Call, b[1].Call} {
+		st.mu.Lock()
+		var last store.Run
+		for _, s := range st.saves {
+			if s.ID == id {
+				last = s
+			}
+		}
+		st.mu.Unlock()
+		if last.Status != store.Success || last.Parent != run.ID {
+			t.Errorf("child %s = %+v", id, last)
+		}
+	}
+}
+
+func TestParallelSetOnBlockAppliesAfterJoin(t *testing.T) {
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) { return "v-" + c, nil }}
+	run, err := runParallel(t, ex, `
+name: w
+vars: {all: ""}
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: a, run: one}
+        - {id: b, run: two}
+    set: {all: '{{.steps.a.output}}+{{.steps.b.output}}'}
+`)
+	if err != nil || run.Vars["all"] != "v-one+v-two" {
+		t.Fatalf("vars = %v err = %v", run.Vars, err)
+	}
+}
+
+func TestParallelStoreErrorOutranksStepErrors(t *testing.T) {
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) { return "", errors.New("x") }}
+	ms := &failingStore{failAfter: 2}
+	_, err := Engine{Exec: ex, Store: ms}.Run(context.Background(), wf(t, `
+name: w
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: a, run: one}
+        - {id: b, run: two}
+`), nil)
+	var fatal fatalError
+	if !errors.As(err, &fatal) {
+		t.Fatalf("err = %v, want a store error", err)
+	}
+}
+
+// failingStore fails every save after the first failAfter ones.
+type failingStore struct {
+	mu        sync.Mutex
+	n         int
+	failAfter int
+}
+
+func (m *failingStore) Save(store.Run) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.n++
+	if m.n > m.failAfter {
+		return errors.New("disk full")
+	}
+	return nil
+}
+func (m *failingStore) Dir(id string) string { return "/runs/" + id }

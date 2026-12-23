@@ -51,6 +51,8 @@ type Step struct {
 	Default      string `yaml:"default" json:"default,omitempty"` // answer used when an input is left empty
 	Defer        *Defer `yaml:"defer" json:"defer,omitempty"`
 	Wait         string `yaml:"wait" json:"wait,omitempty"` // duration to sleep (templated)
+	// Parallel runs its steps concurrently; see Parallel.
+	Parallel *Parallel `yaml:"parallel" json:"parallel,omitempty"`
 
 	Call string            `yaml:"call" json:"call,omitempty"` // name of the workflow to run
 	With map[string]string `yaml:"with" json:"with,omitempty"` // params of the called workflow (templated)
@@ -75,6 +77,17 @@ type Defer struct {
 type Loop struct {
 	Max   int    `yaml:"max" json:"max"`
 	Until string `yaml:"until" json:"until,omitempty"`
+	Steps []Step `yaml:"steps" json:"steps"`
+}
+
+// Parallel runs Steps concurrently, each step as one branch (use a loop with
+// max 1 for a sequence per branch). Max caps the branches running at once
+// (0 = all). The block succeeds when every branch succeeds; the first failing
+// branch cancels the others. Branches cannot read each other's outputs and
+// cannot use set (it would race); the parallel step itself may use set, which
+// is applied after all branches have finished.
+type Parallel struct {
+	Max   int    `yaml:"max" json:"max,omitempty"`
 	Steps []Step `yaml:"steps" json:"steps"`
 }
 
@@ -162,6 +175,8 @@ type validator struct {
 	vars     map[string]string
 	declared map[string]bool
 	inDefer  bool
+	// inParallel is set inside a parallel block, where set is not allowed.
+	inParallel bool
 }
 
 func (v *validator) steps(steps []Step, visible map[string]bool, inLoop bool) error {
@@ -204,13 +219,13 @@ func ParseWait(text string) (time.Duration, error) {
 
 func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	kinds := 0
-	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Defer != nil, s.Input != "", s.Approve != "", s.Wait != "", s.Call != ""} {
+	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Defer != nil, s.Input != "", s.Approve != "", s.Wait != "", s.Call != "", s.Parallel != nil} {
 		if set {
 			kinds++
 		}
 	}
 	if kinds != 1 {
-		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, defer, input, approve, wait or call", s.ID)
+		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, defer, parallel, input, approve, wait or call", s.ID)
 	}
 	if s.With != nil && s.Call == "" {
 		return fmt.Errorf("step %q: with only applies to call steps", s.ID)
@@ -241,13 +256,24 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.Dir != "" && s.Loop != nil {
 		return fmt.Errorf("step %q: dir does not apply to loops (set it on the inner steps)", s.ID)
 	}
+	if s.Dir != "" && s.Parallel != nil {
+		return fmt.Errorf("step %q: dir does not apply to parallel blocks (set it on the branches)", s.ID)
+	}
 	if len(s.Set) > 0 {
 		if s.Loop != nil || s.Defer != nil {
 			return fmt.Errorf("step %q: set does not apply to loops or defers (set it on the inner steps)", s.ID)
 		}
+		if v.inParallel {
+			return fmt.Errorf("step %q: set cannot be used inside a parallel block (branches run concurrently); set it on the parallel step itself", s.ID)
+		}
 		own := map[string]bool{s.ID: true}
 		for id := range visible {
 			own[id] = true
+		}
+		if s.Parallel != nil { // applied after the join, so the branches' results are readable
+			for _, id := range stepIDs(s.Parallel.Steps) {
+				own[id] = true
+			}
 		}
 		for _, k := range s.SetKeys() {
 			if !idRe.MatchString(k) {
@@ -282,10 +308,63 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.Defer != nil {
 		return v.deferStep(s, visible, inLoop)
 	}
+	if s.Parallel != nil {
+		return v.parallel(s, visible, inLoop)
+	}
 	if s.Loop == nil {
 		return nil
 	}
 	return v.loop(s, visible, inLoop)
+}
+
+// stepIDs lists the ids of steps and of every step nested in them.
+func stepIDs(steps []Step) []string {
+	var ids []string
+	for _, s := range steps {
+		ids = append(ids, s.ID)
+		if s.Loop != nil {
+			ids = append(ids, stepIDs(s.Loop.Steps)...)
+		}
+		if s.Defer != nil {
+			ids = append(ids, stepIDs(s.Defer.Steps)...)
+		}
+		if s.Parallel != nil {
+			ids = append(ids, stepIDs(s.Parallel.Steps)...)
+		}
+	}
+	return ids
+}
+
+func (v *validator) parallel(s Step, visible map[string]bool, inLoop bool) error {
+	p := s.Parallel
+	switch {
+	case p.Max < 0:
+		return fmt.Errorf("step %q: parallel max must not be negative", s.ID)
+	case len(p.Steps) < 2:
+		return fmt.Errorf("step %q: parallel needs at least two steps", s.ID)
+	}
+	for _, b := range p.Steps {
+		if b.Defer != nil {
+			return fmt.Errorf("step %q: a defer cannot be a branch of a parallel block (put it in a loop with max 1, or before the block)", b.ID)
+		}
+	}
+	prev := v.inParallel
+	v.inParallel = true
+	defer func() { v.inParallel = prev }()
+	// every branch sees what finished before the block, not its siblings
+	for _, b := range p.Steps {
+		inner := map[string]bool{}
+		for id := range visible {
+			inner[id] = true
+		}
+		if err := v.steps([]Step{b}, inner, inLoop); err != nil {
+			return err
+		}
+	}
+	for _, id := range stepIDs(p.Steps) { // results stay readable after the block
+		visible[id] = true
+	}
+	return nil
 }
 
 // safeStepRef matches the .steps references a description may use.

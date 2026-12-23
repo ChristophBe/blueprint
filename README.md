@@ -29,7 +29,8 @@ steps:
   - `run` (shell), `prompt` (agent) or `loop` (repeat inner steps);
   - `input` (ask a human for text) or `approve` (ask a human to approve or reject, see
     [human gates](docs/TEMPLATES.md#human-gates));
-  - `wait` (sleep, to pace polling loops, see [wait](docs/TEMPLATES.md#wait)).
+  - `wait` (sleep, to pace polling loops, see [wait](docs/TEMPLATES.md#wait));
+  - `parallel` (run steps, or called workflows, concurrently, see [parallel](docs/TEMPLATES.md#parallel)).
 - `when:` skips a step, `allow_failure: true` lets the run continue after a failure, and
   `loop: {max, until}` repeats steps until a result or counter condition is met
   (see [template reference](docs/TEMPLATES.md#loops)).

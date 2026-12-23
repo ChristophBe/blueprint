@@ -54,6 +54,9 @@ type StepResult struct {
 	// pending while registered, runs at scope exit and is skipped if it never
 	// registered or never got to run (e.g. after a store error).
 	Deferred []StepResult `json:"deferred,omitempty"`
+	// Branches holds the results of a parallel step's branches, one per step of
+	// the block, in declaration order.
+	Branches []StepResult `json:"branches,omitempty"`
 	// Call is the ID of the child run of a call step, and CallWorkflow its
 	// workflow name. Gates inside the child are answered on that run.
 	Call         string `json:"call,omitempty"`
@@ -90,8 +93,9 @@ type Iteration struct {
 
 // Row is a step in display order; Depth is 1 for steps inside a loop.
 // Path identifies the step stably across snapshots: step ids joined by "/",
-// with the iteration number after a loop id ("l/2/c") and "defer" after a
-// defer id ("d/defer/c"). Ids alone are not unique across iterations.
+// with the iteration number after a loop id ("l/2/c"), "defer" after a defer
+// id ("d/defer/c") and "parallel" after a parallel id ("p/parallel/c").
+// Ids alone are not unique across iterations.
 type Row struct {
 	Step  StepResult
 	Depth int
@@ -169,6 +173,7 @@ func collect(m map[string]StepResult, steps []StepResult) {
 			collect(m, it.Steps)
 		}
 		collect(m, s.Deferred)
+		collect(m, s.Branches)
 	}
 }
 
@@ -216,6 +221,7 @@ func (r Run) Rows() []Row {
 				walk(s.Iterations[n-1].Steps, depth+1, fmt.Sprintf("%s/%d/", path, s.Iterations[n-1].Index))
 			}
 			walk(s.Deferred, depth+1, path+"/defer/")
+			walk(s.Branches, depth+1, path+"/parallel/")
 		}
 	}
 	walk(r.Steps, 0, "")
@@ -250,6 +256,7 @@ func cloneSteps(steps []StepResult) []StepResult {
 			s.Iterations = its
 		}
 		s.Deferred = cloneSteps(s.Deferred)
+		s.Branches = cloneSteps(s.Branches)
 		out[i] = s
 	}
 	return out

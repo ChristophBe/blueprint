@@ -28,6 +28,9 @@ func callSites(steps []Step) []Step {
 		if s.Defer != nil {
 			out = append(out, callSites(s.Defer.Steps)...)
 		}
+		if s.Parallel != nil {
+			out = append(out, callSites(s.Parallel.Steps)...)
+		}
 	}
 	return out
 }
