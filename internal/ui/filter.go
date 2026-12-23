@@ -27,6 +27,9 @@ func statusOf(rv *runView) string {
 
 // matches reports whether the run passes the status and the text filter.
 func (m Model) matches(rv *runView) bool {
+	if m.statusFilter == 0 && m.fq.Value() == "" { // no filter: the common, cheap case
+		return true
+	}
 	if f := statusFilters[m.statusFilter]; f != "all" && statusOf(rv) != f {
 		return false
 	}

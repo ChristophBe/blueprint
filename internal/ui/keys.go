@@ -1,6 +1,10 @@
 package ui
 
-import "github.com/charmbracelet/bubbles/key"
+import (
+	"strings"
+
+	"github.com/charmbracelet/bubbles/key"
+)
 
 // keyMap is the single source of truth for the keys: the handlers match
 // against these bindings, the help bar and the full-help overlay render them.
@@ -18,22 +22,9 @@ type keyMap struct {
 	Select, Accept, Send, Newline, Approve, Reject, Yes, No, Close key.Binding
 }
 
-func bind(keys, help, desc string) key.Binding {
-	return key.NewBinding(key.WithKeys(splitKeys(keys)...), key.WithHelp(help, desc))
-}
-
-func splitKeys(s string) []string {
-	var out []string
-	cur := ""
-	for _, r := range s {
-		if r == ' ' {
-			out = append(out, cur)
-			cur = ""
-			continue
-		}
-		cur += string(r)
-	}
-	return append(out, cur)
+// bind makes a binding of space-separated key names.
+func bind(names, help, desc string) key.Binding {
+	return key.NewBinding(key.WithKeys(strings.Fields(names)...), key.WithHelp(help, desc))
 }
 
 func newKeyMap() keyMap {
@@ -68,7 +59,7 @@ func newKeyMap() keyMap {
 		Newline:    bind("alt+enter", "alt+enter", "newline"),
 		Approve:    bind("a", "a", "approve"),
 		Reject:     bind("r", "r", "reject with feedback"),
-		Yes:        bind("y enter", "y", "yes"),
+		Yes:        bind("y", "y", "yes"),
 		No:         bind("n esc", "n/esc", "no"),
 		Close:      bind("esc", "esc", "close"),
 	}
@@ -129,6 +120,6 @@ func (m Model) helpKeys() ctxKeys {
 
 // hint is a binding that is only shown in the help (its keys are handled by
 // the component that owns them, e.g. a text input).
-func hint(keys, desc string) key.Binding {
-	return key.NewBinding(key.WithKeys(keys), key.WithHelp(keys, desc))
+func hint(name, desc string) key.Binding {
+	return key.NewBinding(key.WithKeys(name), key.WithHelp(name, desc))
 }

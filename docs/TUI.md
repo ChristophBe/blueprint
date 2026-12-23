@@ -1,7 +1,9 @@
 # The TUI
 
 Keyboard-first, built with Bubble Tea and `bubbles` (viewport, textarea, textinput, help/key).
-Only the mouse wheel is used (to scroll). Code: `internal/ui`.
+Only the mouse wheel is used (to scroll). Bubble Tea has no wheel-only mouse mode, so the program
+captures the mouse: to select and copy text, hold `shift` (`option` in some macOS terminals) while
+dragging. Code: `internal/ui`.
 
 ## Layout
 

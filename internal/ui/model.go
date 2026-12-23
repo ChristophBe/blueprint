@@ -94,6 +94,30 @@ func activeRow(rows []store.Row) int {
 	return -1
 }
 
+// activeVisible is the index in rows() of the active step; if collapsing hides
+// it, the nearest shown row above it (its collapsed parent). -1 if none.
+func (rv *runView) activeVisible() int {
+	all := rv.run.Rows()
+	i := activeRow(all)
+	if i < 0 {
+		return -1
+	}
+	rows := rv.rows()
+	for ; i >= 0; i-- {
+		for j, r := range rows {
+			if r.Path == all[i].Path {
+				return j
+			}
+		}
+	}
+	return -1
+}
+
+// clampCursor keeps the cursor on a shown row.
+func (rv *runView) clampCursor() {
+	rv.cursor = max(min(rv.cursor, len(rv.rows())-1), 0)
+}
+
 // rows are the step rows shown: all, minus the children of collapsed steps.
 func (rv *runView) rows() []store.Row {
 	all := rv.run.Rows()
@@ -309,13 +333,18 @@ func (m Model) Init() tea.Cmd { return tea.SetWindowTitle(baseTitle) }
 // the selected run; it is only sent when it changes.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	nm, cmd := m.update(msg)
-	nm.syncGate()
-	nm.syncOutput()
+	nm.sync()
 	if t := nm.windowTitle(); t != nm.title {
 		nm.title = t
 		cmd = tea.Batch(cmd, tea.SetWindowTitle(t))
 	}
 	return nm, cmd
+}
+
+// sync brings the gate dock and the output pane in step with the selection.
+func (m *Model) sync() {
+	m.syncGate()
+	m.syncOutput()
 }
 
 func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
@@ -332,14 +361,17 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	case runMsg:
 		if rv := m.find(msg.key); rv != nil {
 			rv.run = msg.run
-			if i := activeRow(rv.rows()); rv.follow && i >= 0 {
+			if i := rv.activeVisible(); rv.follow && i >= 0 {
 				rv.cursor = i
 			}
+			rv.clampCursor()
+			m.fixSel() // the new status may hide the run
 			return m, waitRun(rv.key, rv.events)
 		}
 	case doneMsg:
 		if rv := m.find(msg.key); rv != nil {
 			rv.finish()
+			m.fixSel()
 		}
 	case tea.KeyMsg:
 		return m.handleKey(msg)
@@ -593,7 +625,7 @@ func (m *Model) moveCursor(d int) {
 		rows := rv.rows()
 		rv.cursor = max(min(rv.cursor+d, len(rows)-1), 0)
 		// Follow the running step again once the cursor is back on it.
-		rv.follow = rv.live && rv.cursor == activeRow(rows)
+		rv.follow = rv.live && rv.cursor == rv.activeVisible()
 	}
 }
 
@@ -604,7 +636,7 @@ func (m *Model) followAgain() {
 		return
 	}
 	rv.follow = true
-	if i := activeRow(rv.rows()); i >= 0 {
+	if i := rv.activeVisible(); i >= 0 {
 		rv.cursor = i
 	}
 	m.syncOutput()
@@ -629,6 +661,12 @@ func (m *Model) toggleCollapse() {
 		rv.collapsed = map[string]bool{}
 	}
 	rv.collapsed[p] = !rv.collapsed[p]
+	rv.clampCursor()
+	if rv.follow {
+		if i := rv.activeVisible(); i >= 0 {
+			rv.cursor = i
+		}
+	}
 }
 
 // quitRequest quits, after a confirmation if runs are still live.

@@ -108,6 +108,10 @@ func (g *gateOverlay) update(m *Model, msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	if key.Matches(k, keys.Send) || k.String() == "enter" {
+		if g.kind == "approve" && strings.TrimSpace(g.ta.Value()) == "" {
+			g.err = "say what needs to change"
+			return nil
+		}
 		g.send(m, rv, store.Answer{Text: g.ta.Value(), Approved: g.kind != "approve"})
 		return nil
 	}
@@ -189,20 +193,32 @@ func (g *gateOverlay) view(m Model, w, h int) []string {
 	if g.err != "" {
 		ans = append(ans, errStyle.Render("✗ "+g.err))
 	}
-	qh := max(h-len(lines)-len(ans)-1, 1)
-	g.q.Width, g.q.Height = max(w-2, 1), qh
+	// The rows left for the question (after a blank line); a scrollable
+	// question gives one of them to the scroll indicator.
+	avail := max(h-len(lines)-len(ans)-1, 0)
+	g.q.Width = max(w-2, 1)
+	g.q.Height = max(avail, 1)
 	g.q.SetContent(ansi.Wrap(g.qText, g.q.Width, ""))
-	total := g.q.TotalLineCount()
+	qh, indicator := avail, false
+	if g.q.TotalLineCount() > avail && avail >= 3 {
+		qh, indicator = avail-1, true
+		g.q.Height = qh
+	}
 	qlines := strings.Split(g.q.View(), "\n")
-	lines = append(lines, "")
-	pad := "  "
+	if avail > 0 {
+		lines = append(lines, "")
+	}
 	for i := 0; i < qh; i++ {
-		lines = append(lines, pad+at(qlines, i))
+		lines = append(lines, "  "+at(qlines, i))
 	}
-	if total > qh && qh >= 3 {
-		lines[len(lines)-1] = dimStyle.Render(fmt.Sprintf("  ↕ %d%% · pgup/pgdn scroll", int(g.q.ScrollPercent()*100)))
+	if indicator {
+		lines = append(lines, dimStyle.Render(fmt.Sprintf("  ↕ %d%% · pgup/pgdn scroll", int(g.q.ScrollPercent()*100))))
 	}
-	return append(lines, ans...)
+	lines = append(lines, ans...)
+	if len(lines) > h { // a very short screen: never exceed the height
+		lines = lines[:max(h, 0)]
+	}
+	return lines
 }
 
 func (g *gateOverlay) help() ctxKeys {

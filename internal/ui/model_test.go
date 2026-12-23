@@ -483,7 +483,7 @@ func TestFormErrorShownAndEscGoesBack(t *testing.T) {
 	d.typ("n")
 	d.typ("flow")
 	d.keys(kEnter, kCtrlS)
-	if v := d.m.View(); !strings.Contains(v, "issue is required") {
+	if v := d.m.View(); !strings.Contains(v, "missing required param \"issue\"") {
 		t.Errorf("view:\n%s", v)
 	}
 	d.keys(kEsc)

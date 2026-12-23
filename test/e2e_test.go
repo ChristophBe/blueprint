@@ -476,7 +476,7 @@ func TestTUIInputErrors(t *testing.T) {
 	s.typ("n")
 	s.typ("flow")
 	s.keys(enterKey, tea.KeyMsg{Type: tea.KeyCtrlS}) // required "topic" left empty
-	s.waitFor("topic is required")
+	s.waitFor(`missing required param "topic"`)
 	s.keys(tea.KeyMsg{Type: tea.KeyEsc}, tea.KeyMsg{Type: tea.KeyEsc}) // palette, then closed
 	s.typ("n")
 	s.typ("nope")
