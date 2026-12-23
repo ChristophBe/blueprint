@@ -53,7 +53,9 @@ func TestParseStructuredErrorWrapsAndHidesOutput(t *testing.T) {
 }
 
 func largeLog() string {
-	return strings.Repeat("[x {y [ { ", 50000) + `{"a": 1}`
+	// noise that fails to decode fast; its brackets balance, because an object
+	// inside an unclosed bracket is deliberately not picked up
+	return strings.Repeat("[x] {y} [z] { } ", 50000) + `{"a": 1}`
 }
 
 func TestParseStructuredLargeInput(t *testing.T) {
@@ -64,6 +66,62 @@ func TestParseStructuredLargeInput(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("took %v", d)
+	}
+}
+
+func TestParseStructuredAlmostJSONIsError(t *testing.T) {
+	for _, in := range []string{
+		`{"a": 1, "b": {"c": 2}`,
+		`{"a": [1, {"c": 2}`,
+		"```json\n{\"a\": 1, \"b\": {\"c\": 2}\n```",
+	} {
+		if v, err := ParseStructured(in); err == nil {
+			t.Errorf("ParseStructured(%q) = %#v, want error (no inner object)", in, v)
+		}
+	}
+	// brackets inside strings do not count
+	v, err := ParseStructured("note {\"a\": \"}{[\"}")
+	if err != nil || !reflect.DeepEqual(v, map[string]any{"a": "}{["}) {
+		t.Errorf("got %#v, %v", v, err)
+	}
+}
+
+func TestParseStructuredUnclosedNestingIsBounded(t *testing.T) {
+	for name, in := range map[string]string{
+		"nested": strings.Repeat(`{"a":`, 200000),
+		"flat":   strings.Repeat(`{"a":1 `, 200000),
+		"prose":  "x " + strings.Repeat(`{"a":{"b":`, 100000),
+	} {
+		start := time.Now()
+		if v, err := ParseStructured(in); err == nil {
+			t.Errorf("%s: got %#v, want error", name, v)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s: took %v", name, d)
+		}
+	}
+}
+
+func TestParseStructuredFences(t *testing.T) {
+	obj := map[string]any{"a": json.Number("1")}
+	for name, in := range map[string]string{
+		"one line":            "```{\"a\":1}```",
+		"tag line":            "```json\n{\"a\":1}\n```",
+		"value on fence line": "```{\"a\":\n1}```",
+		"prose after":         "```json\n{\"a\":1}\n```\nHope that helps.",
+		"prose before":        "Here:\n```json\n{\"a\":1}\n```",
+	} {
+		v, err := ParseStructured(in)
+		if err != nil || !reflect.DeepEqual(v, obj) {
+			t.Errorf("%s: got %#v, %v", name, v, err)
+		}
+	}
+}
+
+func TestParseStructuredEmptyMessage(t *testing.T) {
+	_, err := ParseStructured(" \n")
+	if err == nil || !strings.Contains(err.Error(), "expected a JSON") {
+		t.Errorf("err = %v", err)
 	}
 }
 

@@ -377,11 +377,15 @@ func (r *runner) applySet(s workflow.Step, sc *scope) error {
 		if err != nil {
 			return fmt.Errorf("set_json %s: %w", k, err)
 		}
-		enc, err := json.Marshal(v)
-		if err != nil {
+		// The text in Vars is JSON with object keys sorted and no HTML
+		// escaping; templates see the structured value, not this text.
+		var enc strings.Builder
+		e := json.NewEncoder(&enc)
+		e.SetEscapeHTML(false)
+		if err := e.Encode(v); err != nil {
 			return fmt.Errorf("set_json %s: %w", k, err)
 		}
-		data[k], texts[k] = v, string(enc)
+		data[k], texts[k] = v, strings.TrimSuffix(enc.String(), "\n")
 	}
 	r.mutate(func() {
 		if r.run.Vars == nil {
@@ -1250,12 +1254,24 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	}
 	r.mu.Unlock()
 	// Sprig's set, unset, append and merge modify maps and slices in place, so
-	// a template gets copies and can never change the stored values.
-	for k, v := range vars {
-		vars[k] = store.CopyData(v)
+	// a template gets copies and can never change the stored values. Copying
+	// is O(size of the data), so it is skipped when the template cannot read
+	// them: text that never mentions "vars" or "json" gets no copies (see
+	// BenchmarkRenderLargeData).
+	if strings.Contains(text, "vars") {
+		for k, v := range vars {
+			vars[k] = store.CopyData(v)
+		}
+	} else {
+		clear(vars)
 	}
+	copyJSON := strings.Contains(text, "json")
 	for id, s := range latest {
-		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations), "json": store.CopyData(s.Data)}
+		var j any
+		if copyJSON {
+			j = store.CopyData(s.Data)
+		}
+		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations), "json": j}
 	}
 	runInfo := map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID), "status": store.Running, "error": ""}
 	if o := sc.outcome; o != nil {
