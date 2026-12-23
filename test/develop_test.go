@@ -23,12 +23,12 @@ case "$prompt" in
         *) echo "1. create greet.txt (draft $np)" ;;
       esac ;;
   *"short kebab-case"*) printf 'Add Greeting!!\nAdd greeting feature\n' ;;
-  *"Implement this task"*) echo hello > greet.txt; echo implemented ;;
+  *"Implement this task"*) echo hello > greet.txt; [ "$REVIEW_BREAKS" = 1 ] && touch ok.txt; echo implemented ;;
   *"checks of the pull request"*) echo "ci fix" >> greet.txt; echo "fixed ci" ;;
   *"A human gave this hint"*) touch ok.txt; echo "applied the hint" ;;
   *"fails in the current directory"*)
       if [ "$FIX_TESTS" = "1" ]; then touch ok.txt; echo "fixed the tests"; else echo "could not fix"; fi ;;
-  *"A code review found issues"*) echo "reviewed" >> greet.txt; echo addressed ;;
+  *"A code review found issues"*) echo "reviewed" >> greet.txt; [ "$REVIEW_BREAKS" = 1 ] && rm -f ok.txt; echo addressed ;;
   *"Review this change"*)
       n=$(cat "$FAKE_DIR/reviews" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_DIR/reviews"
       if [ "$n" -ge "$APPROVE_AT" ]; then echo APPROVED; else printf 'CHANGES_REQUESTED\n1. add docs\n'; fi ;;
@@ -545,5 +545,21 @@ func TestDevelopPlanNotApprovedCreatesNoCleanup(t *testing.T) {
 	_, r := p.run(map[string][]answer{"approve_plan": {no, no, no}})
 	if cleanup, _ := r.Step("cleanup"); cleanup.Status != store.Skipped {
 		t.Errorf("the defer registers only after the worktree exists: %+v", cleanup)
+	}
+}
+
+func TestDevelopReviewFixesAreTestedAndRepaired(t *testing.T) {
+	p := newDevProject(t, "2", "1") // the first review requests changes
+	p.withCI("REVIEW_BREAKS=1")     // the implementation passes, the review fix breaks the tests
+	code, r := p.run(nil)
+	if code != 0 || r.Status != store.Success {
+		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	// the tests ran after the review: red once (broken by the review fix), fixed, green
+	if n := iterations(r, "test_loop"); n != 2 {
+		t.Errorf("test loop passes = %d, want 2", n)
+	}
+	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "Fix failing tests") {
+		t.Errorf("the repair of the review change was not committed:\n%s", got)
 	}
 }
