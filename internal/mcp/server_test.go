@@ -88,6 +88,17 @@ func TestTools(t *testing.T) {
 	}
 }
 
+func TestRunWorkflowNameOverMCP(t *testing.T) {
+	cs := connect(t)
+	r := call(t, cs, "run_workflow", map[string]any{"workflow": "ok", "name": "my\tname", "params": map[string]string{"x": "hi"}})
+	if r.IsError || !strings.Contains(text(r), `"name":"my name"`) {
+		t.Fatalf("run_workflow name: %s", text(r))
+	}
+	if r := call(t, cs, "list_runs", map[string]any{}); !strings.Contains(text(r), `"name":"my name"`) {
+		t.Errorf("list_runs: %s", text(r))
+	}
+}
+
 func TestDeferWorkflowOverMCP(t *testing.T) {
 	cs := connect(t)
 	r := call(t, cs, "run_workflow", map[string]any{"workflow": "deferred"})

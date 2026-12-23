@@ -9,9 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Status values for runs and steps.
@@ -30,12 +34,13 @@ var ErrNotFound = errors.New("run not found")
 // StepResult is the stored outcome of one step. A loop step has no output of
 // its own: Max is its iteration limit and Iterations holds one entry per pass.
 type StepResult struct {
-	ID         string      `json:"id"`
-	Status     string      `json:"status"`
-	Output     string      `json:"output"`
-	Error      string      `json:"error,omitempty"`
-	Max        int         `json:"max,omitempty"`
-	Iterations []Iteration `json:"iterations,omitempty"`
+	ID          string      `json:"id"`
+	Description string      `json:"description,omitempty"` // rendered step description
+	Status      string      `json:"status"`
+	Output      string      `json:"output"`
+	Error       string      `json:"error,omitempty"`
+	Max         int         `json:"max,omitempty"`
+	Iterations  []Iteration `json:"iterations,omitempty"`
 	// Started and Ended bound the step's execution. Both are zero for steps that
 	// never ran, and for runs stored before these fields existed; readers must
 	// treat a zero value as "unknown" (no duration is shown) and never fail on it.
@@ -97,6 +102,7 @@ type Row struct {
 type Run struct {
 	ID       string            `json:"id"`
 	Workflow string            `json:"workflow"`
+	Name     string            `json:"name,omitempty"` // per-run name: the workflow's run_name or the user's override
 	Params   map[string]string `json:"params"`
 	Vars     map[string]string `json:"vars,omitempty"`
 	Status   string            `json:"status"`
@@ -107,6 +113,43 @@ type Run struct {
 	// that is still "running" while the parent is not was orphaned (the
 	// parent's process died); nothing stops or cleans it up.
 	Parent string `json:"parent,omitempty"`
+	// Warnings are non-fatal problems, e.g. a run_name or description that
+	// failed to render.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// Limits for the one-line texts stored on a run: its name and step descriptions.
+const (
+	MaxNameLen        = 120
+	MaxDescriptionLen = 200
+)
+
+// NoLimit as the max of OneLine means "do not cut". Any max <= 0 means the
+// same, so never pass a computed width without checking it first.
+const NoLimit = 0
+
+// OneLine normalizes user-controlled text into one safe line. It is the single
+// implementation used by the engine, the CLI and the UI. ANSI escape sequences
+// are removed as a whole, whitespace (tab, newline ...) collapses to one space,
+// other control characters vanish, the result is trimmed and cut to max runes
+// ("…" marks a cut; max <= NoLimit, i.e. 0 or less, means no limit). A cut is
+// trimmed again, so the result may be shorter than max.
+func OneLine(s string, max int) string {
+	s = ansi.Strip(s)
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r) || r == '\u2028' || r == '\u2029':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if rs := []rune(s); max > 0 && len(rs) > max {
+		s = strings.TrimSpace(string(rs[:max-1])) + "…"
+	}
+	return s
 }
 
 // Latest returns the most recent executed result of every step by id,
@@ -182,6 +225,7 @@ func (r Run) Rows() []Row {
 // Clone returns a copy that shares no step state with r.
 func (r Run) Clone() Run {
 	r.Steps = cloneSteps(r.Steps)
+	r.Warnings = slices.Clone(r.Warnings)
 	if r.Vars != nil {
 		vars := make(map[string]string, len(r.Vars))
 		for k, v := range r.Vars {
@@ -270,7 +314,31 @@ func (s Store) Get(id string) (Run, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return Run{}, fmt.Errorf("get run %s: %w", id, err)
 	}
-	return r, nil
+	return r.Normalize(), nil
+}
+
+// Normalize sanitizes the user-controlled texts of a run (name, step
+// descriptions, warnings). The engine already stores them sanitized; this
+// covers runs written by older versions or edited by hand, so everything that
+// reads a run from disk can show these texts without sanitizing them again.
+func (r Run) Normalize() Run {
+	r = r.Clone()
+	r.Name = OneLine(r.Name, MaxNameLen)
+	for i, w := range r.Warnings {
+		r.Warnings[i] = OneLine(w, MaxDescriptionLen)
+	}
+	var norm func([]StepResult)
+	norm = func(steps []StepResult) {
+		for i := range steps {
+			steps[i].Description = OneLine(steps[i].Description, MaxDescriptionLen)
+			for j := range steps[i].Iterations {
+				norm(steps[i].Iterations[j].Steps)
+			}
+			norm(steps[i].Deferred)
+		}
+	}
+	norm(r.Steps)
+	return r
 }
 
 // List returns all runs, newest (by start time) first.

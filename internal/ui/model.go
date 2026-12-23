@@ -178,7 +178,7 @@ func (m Model) windowTitle() string {
 		// A background run that needs an answer matters most, whatever is selected.
 		for _, o := range m.runs {
 			if step, ok := o.waiting(); ok {
-				return "? " + baseTitle + " · " + titlePart(o.run.Workflow) + " · waiting for answer (" + titlePart(step.ID) + ")"
+				return "? " + baseTitle + " · " + runLabel(o.run, titlePart) + " · waiting for answer (" + titlePart(step.ID) + ")"
 			}
 		}
 	}
@@ -186,7 +186,7 @@ func (m Model) windowTitle() string {
 		return baseTitle
 	}
 	r := rv.run
-	head := baseTitle + " · " + titlePart(r.Workflow)
+	head := baseTitle + " · " + runLabel(r, titlePart)
 	switch {
 	case rv.live:
 		if step, ok := rv.waiting(); ok {

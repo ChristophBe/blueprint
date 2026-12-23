@@ -24,6 +24,7 @@ type App struct {
 type Pending struct {
 	RunID    string `json:"run_id"`
 	Workflow string `json:"workflow"`
+	Name     string `json:"name,omitempty"`
 	Step     string `json:"step"`
 	Kind     string `json:"kind"` // "input" or "approve"
 	Question string `json:"question"`
@@ -36,9 +37,32 @@ func (a App) store() store.Store   { return store.Store{Root: filepath.Join(a.Di
 // Workflows lists the project's workflow templates.
 func (a App) Workflows() ([]workflow.Workflow, error) { return workflow.Load(a.workflowsDir()) }
 
-// Run executes the named workflow. onUpdate (optional) sees every state change.
-// The run is returned even when it failed.
+// Option tunes one Run.
+type Option func(*runOptions)
+
+type runOptions struct{ name string }
+
+// WithName names the run, replacing the workflow's run_name. The name is
+// normalized to one line (store.OneLine). An empty name is a no-op: the
+// workflow's run_name applies. A name that is blank after normalization is
+// ignored with a run warning.
+func WithName(name string) Option { return func(o *runOptions) { o.name = name } }
+
+// Run executes the named workflow, see RunWith. It uses the workflow's run_name.
 func (a App) Run(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run)) (store.Run, error) {
+	return a.RunWith(ctx, name, params, onUpdate)
+}
+
+// RunWith executes the named workflow. onUpdate (optional) sees every state
+// change and must not block. The run is returned even when it failed; a zero
+// run (empty ID) means it never started (unknown workflow, bad params).
+// Problems with the run's name or step descriptions never fail the run: they
+// are recorded in the run's Warnings.
+func (a App) RunWith(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run), opts ...Option) (store.Run, error) {
+	var o runOptions
+	for _, f := range opts {
+		f(&o)
+	}
 	wfs, err := a.Workflows()
 	if err != nil {
 		return store.Run{}, err
@@ -64,7 +88,7 @@ func (a App) Run(ctx context.Context, name string, params map[string]string, onU
 			}
 			return workflow.Workflow{}, false
 		}
-		return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, OnUpdate: onUpdate, Resolver: resolve}.Run(ctx, w, resolved)
+		return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, RunName: o.name, OnUpdate: onUpdate, Resolver: resolve}.Run(ctx, w, resolved)
 	}
 	return store.Run{}, fmt.Errorf("unknown workflow %q", name)
 }
@@ -106,7 +130,7 @@ func (a App) Pending() ([]Pending, error) {
 			continue
 		}
 		if w, ok := r.Waiting(); ok {
-			out = append(out, Pending{RunID: r.ID, Workflow: r.Workflow, Step: w.ID, Kind: w.Kind, Question: w.Question, Default: w.Default})
+			out = append(out, Pending{RunID: r.ID, Workflow: r.Workflow, Name: r.Name, Step: w.ID, Kind: w.Kind, Question: w.Question, Default: w.Default})
 		}
 	}
 	return out, nil

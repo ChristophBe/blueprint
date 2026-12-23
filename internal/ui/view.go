@@ -17,6 +17,7 @@ var (
 	dimStyle   = lipgloss.NewStyle().Faint(true)
 	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	errStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	warnStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 )
 
 const (
@@ -24,6 +25,9 @@ const (
 	minBody    = 3
 	maxPicker  = 5
 )
+
+// maxShownWarnings is how many run warnings the main pane shows.
+const maxShownWarnings = 3
 
 // View implements tea.Model. The result has exactly m.height lines of at most m.width cells.
 func (m Model) View() string {
@@ -57,13 +61,20 @@ func (m Model) sidebar(w, h int) []string {
 		if _, ok := m.runs[i].waiting(); ok {
 			icon = statusIcon(store.Waiting, -1)
 		}
-		label := icon + " " + r.Workflow
+		suffix := ""
 		switch {
 		case m.runs[i].live && !r.Started.IsZero():
-			label += dimStyle.Render("  " + elapsed(r.Started))
+			suffix = "  " + elapsed(r.Started)
 		case !r.Started.IsZero():
-			label += dimStyle.Render("  " + r.Started.Local().Format("15:04"))
+			suffix = "  " + r.Started.Local().Format("15:04")
 		}
+		// the cursor takes 2 cells; a long name is clipped, never the time
+		// on a very narrow sidebar the time is dropped before the label vanishes
+		if w-2-ansi.StringWidth(suffix) < 4 {
+			suffix = ""
+		}
+		room := max(w-2-ansi.StringWidth(suffix), 1)
+		label := ansi.Truncate(icon+" "+runLabel(r, nil), room, "…") + dimStyle.Render(suffix)
 		lines = append(lines, cursorLine(i == m.sel, label))
 	}
 	return lines
@@ -84,13 +95,30 @@ func (m Model) mainPane(w, h int) []string {
 	}
 	r := rv.run
 	rows := r.Rows()
-	head := titleStyle.Render(r.Workflow) + "  " + statusText(r.Status)
+	rest := "  " + statusText(r.Status)
 	if rv.live && !r.Started.IsZero() {
-		head += dimStyle.Render(" · " + elapsed(r.Started))
+		rest += dimStyle.Render(" · " + elapsed(r.Started))
 	}
-	lines := []string{head + dimStyle.Render("  "+r.ID)}
+	rest += dimStyle.Render("  " + r.ID)
+	head := titleStyle.Render(r.Workflow)
+	if n := r.Name; n != "" {
+		// the name is clipped so that status, time and id stay visible
+		room := w - ansi.StringWidth(r.Workflow) - 1 - ansi.StringWidth(rest)
+		if room >= 4 {
+			head += " " + titleStyle.Render(ansi.Truncate(n, room, "…"))
+		}
+	}
+	lines := []string{head + rest}
 	if nl := m.nowLine(rv, rows); nl != "" {
 		lines = append(lines, nl)
+	}
+	// warnings (e.g. a run_name that failed to render) stay visible under the header
+	for i, wn := range r.Warnings {
+		if i == maxShownWarnings {
+			lines = append(lines, dimStyle.Render(fmt.Sprintf("  … %d more warnings", len(r.Warnings)-i)))
+			break
+		}
+		lines = append(lines, warnStyle.Render(ansi.Truncate("! "+wn, max(w, 1), "…")))
 	}
 	lines = append(lines, "")
 
@@ -100,8 +128,9 @@ func (m Model) mainPane(w, h int) []string {
 	for i := start; i < len(rows) && i < start+rowsMax; i++ {
 		s := rows[i].Step
 		line := strings.Repeat("  ", rows[i].Depth) + statusIcon(s.Status, frameOf(rv.live, m.frame)) + " " + s.ID
+		tail := ""
 		if s.Max > 0 {
-			line += dimStyle.Render(fmt.Sprintf("  ↻ %d/%d", len(s.Iterations), s.Max))
+			tail += fmt.Sprintf("  ↻ %d/%d", len(s.Iterations), s.Max)
 		}
 		if s.Call != "" {
 			line += dimStyle.Render("  → " + s.CallWorkflow + " " + s.Call)
@@ -110,9 +139,15 @@ func (m Model) mainPane(w, h int) []string {
 			line += errStyle.Render("  ⏸ waiting in " + s.Call + " (" + s.CallWaiting + ")")
 		}
 		if s.Status == store.Running && !s.Started.IsZero() {
-			line += dimStyle.Render("  " + elapsed(s.Started))
+			tail += "  " + elapsed(s.Started)
 		}
-		lines = append(lines, cursorLine(i == cursor, line))
+		// the description is clipped so that the iteration count and the time stay visible
+		if d := s.Description; d != "" {
+			if room := w - 2 - ansi.StringWidth(line) - ansi.StringWidth(tail) - 2; room >= 2 {
+				line += dimStyle.Render("  " + ansi.Truncate(d, room, "…"))
+			}
+		}
+		lines = append(lines, cursorLine(i == cursor, line+dimStyle.Render(tail)))
 	}
 	if r.Error != "" {
 		lines = append(lines, "", errStyle.Render(r.Error))
@@ -126,11 +161,15 @@ func (m Model) mainPane(w, h int) []string {
 			out = rows[cursor].Step.Error
 		}
 		if avail := h - len(lines) - 2; avail > 0 && out != "" {
-			head := "─ " + rows[cursor].Step.ID
-			if c := rows[cursor].Step.Call; c != "" {
-				head += " (run " + c + ")"
+			title := "─ " + rows[cursor].Step.ID
+			if d := rows[cursor].Step.Description; d != "" {
+				title += ": " + d
 			}
-			lines = append(lines, "", dimStyle.Render(head+" ─"))
+			if c := rows[cursor].Step.Call; c != "" {
+				title += " (run " + c + ")"
+			}
+			title += " ─"
+			lines = append(lines, "", dimStyle.Render(ansi.Truncate(title, max(w, 1), "…")))
 			for _, l := range strings.Split(tail(clean(out), avail-1), "\n") {
 				lines = append(lines, dimStyle.Render(l))
 			}
@@ -326,6 +365,19 @@ func tail(s string, n int) string {
 // clean makes command output safe to draw: no escape codes, tabs or carriage returns.
 func clean(s string) string {
 	return ansi.Strip(strings.NewReplacer("\r", "", "\t", "    ").Replace(s))
+}
+
+// runLabel is the workflow name, followed by the run's own name when it has one.
+// The name was sanitized when it was stored or loaded (store.Run.Normalize).
+// clip (optional) is applied to both parts, e.g. titlePart for the window title.
+func runLabel(r store.Run, clip func(string) string) string {
+	if clip == nil {
+		clip = func(s string) string { return s }
+	}
+	if r.Name != "" {
+		return clip(r.Workflow) + ": " + clip(r.Name)
+	}
+	return clip(r.Workflow)
 }
 
 // fit clips s to n cells and pads it with spaces to exactly n cells.

@@ -38,6 +38,7 @@ type Param struct {
 // executed step.
 type Step struct {
 	ID           string `yaml:"id" json:"id"`
+	Description  string `yaml:"description" json:"description,omitempty"` // templated summary shown next to the id and in the output pane title
 	Run          string `yaml:"run" json:"run,omitempty"`
 	Prompt       string `yaml:"prompt" json:"prompt,omitempty"`
 	When         string `yaml:"when" json:"when,omitempty"`
@@ -83,7 +84,8 @@ type Workflow struct {
 	Description string            `yaml:"description" json:"description"`
 	Params      map[string]Param  `yaml:"params" json:"params,omitempty"`
 	Agent       string            `yaml:"agent" json:"agent,omitempty"`
-	Vars        map[string]string `yaml:"vars" json:"vars,omitempty"` // run-scoped variables with literal defaults
+	RunName     string            `yaml:"run_name" json:"run_name,omitempty"` // templated name of each run (.params.*, .run.id)
+	Vars        map[string]string `yaml:"vars" json:"vars,omitempty"`         // run-scoped variables with literal defaults
 	Steps       []Step            `yaml:"steps" json:"steps"`
 }
 
@@ -147,6 +149,9 @@ func (w Workflow) validate() error {
 		}
 	}
 	v := validator{params: w.Params, vars: w.Vars, declared: map[string]bool{}}
+	if err := v.text("run_name", w.RunName, map[string]bool{}, false); err != nil {
+		return err
+	}
 	return v.steps(w.Steps, map[string]bool{}, false)
 }
 
@@ -256,10 +261,15 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 			}
 		}
 	}
-	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Wait} {
+	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Wait, s.Description} {
 		if err := v.text(s.ID, text, visible, inLoop); err != nil {
 			return err
 		}
+	}
+	// A description is stored and shown unmasked, so it must not embed a step's
+	// output (which may hold secrets); status and iterations are fine.
+	if usesStepOutput(s.Description) {
+		return fmt.Errorf("step %q: description may only use .steps.<id>.status and .steps.<id>.iterations, not step outputs (descriptions are stored and shown unmasked)", s.ID)
 	}
 	for _, k := range sortedKeys(s.With) {
 		if err := v.text(s.ID, s.With[k], visible, inLoop); err != nil {
@@ -276,6 +286,14 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 		return nil
 	}
 	return v.loop(s, visible, inLoop)
+}
+
+// safeStepRef matches the .steps references a description may use.
+var safeStepRef = regexp.MustCompile(`\.steps\.[A-Za-z0-9_]+\.(?:status|iterations)\b`)
+
+// usesStepOutput reports whether text reads .steps other than status/iterations.
+func usesStepOutput(text string) bool {
+	return strings.Contains(safeStepRef.ReplaceAllString(text, ""), ".steps")
 }
 
 // unsafeRunRef reports whether text uses .run other than .run.id/.dir/.status.

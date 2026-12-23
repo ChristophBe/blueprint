@@ -239,22 +239,26 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 	fs.BoolVar(quiet, "q", false, "same as --quiet")
 	params := paramFlags{}
 	fs.Var(params, "p", "param key=value (repeatable)")
+	runName := fs.String("name", "", "name of this run (overrides the workflow's run_name)")
 	pos, code, done := parseInterspersed(fs, args, stderr)
 	if done {
 		return code
 	}
 	if len(pos) != 1 {
-		sayln(stderr, "usage: dev-flow run <workflow> [-p k=v]... [--json] [--quiet]")
+		sayln(stderr, "usage: dev-flow run <workflow> [-p k=v]... [--name n] [--json] [--quiet]")
 		return 2
 	}
 	name := pos[0]
 
 	push, wait := asyncUpdates(runUpdates(stderr, *asJSON || *quiet))
-	r, err := a.Run(ctx, name, params, push)
+	r, err := a.RunWith(ctx, name, params, push, app.WithName(*runName))
 	wait()          // all progress is printed before the result
 	if r.ID == "" { // never started: unknown workflow, bad params, load error
 		sayln(stderr, "error:", err)
 		return 2
+	}
+	for _, w := range r.Warnings {
+		sayln(stderr, "warning:", clean(w))
 	}
 	if *asJSON {
 		_ = printJSON(stdout, r)
@@ -270,6 +274,9 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 
 func printRun(w io.Writer, r store.Run) {
 	sayf(w, "run %s: %s\n", r.ID, r.Status)
+	if r.Name != "" {
+		sayf(w, "name: %s\n", clean(r.Name))
+	}
 	for _, row := range r.Rows() {
 		note := ""
 		if row.Step.Max > 0 {
@@ -282,6 +289,7 @@ func printRun(w io.Writer, r store.Run) {
 func cmdRuns(a app.App, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("runs", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print JSON")
+	names := fs.Bool("names", false, "add the run name as a trailing column")
 	if code, done := parseFlags(fs, args, stderr); done {
 		return code
 	}
@@ -293,7 +301,14 @@ func cmdRuns(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, printJSON(stdout, runs))
 	}
 	for _, r := range runs {
-		sayf(stdout, "%s\t%s\t%s\n", r.ID, r.Workflow, r.Status)
+		// three columns, as before; with --names a fourth, trailing one holds the
+		// name (always present, empty without a name, so rows are never ragged).
+		// Names are sanitized when a run is loaded (store.Run.Normalize).
+		if *names {
+			sayf(stdout, "%s\t%s\t%s\t%s\n", r.ID, r.Workflow, r.Status, r.Name)
+		} else {
+			sayf(stdout, "%s\t%s\t%s\n", r.ID, r.Workflow, r.Status)
+		}
 	}
 	return 0
 }
@@ -352,7 +367,7 @@ func progressPrinter(w io.Writer) func(store.Run) {
 				// they get no start marker (the question is announced separately)
 				// and no duration, only their end line.
 				if s.Kind == "" && (s.Status == store.Running || !s.Started.IsZero()) {
-					sayf(w, "▶ %s\n", clean(s.ID))
+					sayf(w, "▶ %s%s\n", clean(s.ID), describe(s))
 				}
 			}
 			out := s.Output
@@ -382,6 +397,14 @@ func progressPrinter(w io.Writer) func(store.Run) {
 			}
 		}
 	}
+}
+
+// describe is the step's rendered description as " — text", or "".
+func describe(s store.StepResult) string {
+	if s.Description == "" {
+		return ""
+	}
+	return " — " + clean(s.Description)
 }
 
 // clean drops control characters (ESC, BEL, CR, C1 ...) except newline and
@@ -508,6 +531,7 @@ func announceWaiting(stderr io.Writer) func(store.Run) {
 func cmdPending(a app.App, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("pending", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print JSON")
+	names := fs.Bool("names", false, "add the run name as a trailing column")
 	if code, done := parseFlags(fs, args, stderr); done {
 		return code
 	}
@@ -522,7 +546,13 @@ func cmdPending(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, printJSON(stdout, ps))
 	}
 	for _, p := range ps {
-		sayf(stdout, "%s\t%s\t%s\t%s\t%s\n", p.RunID, p.Step, p.Kind, p.Workflow, strings.ReplaceAll(strings.TrimSpace(p.Question), "\n", " ⏎ "))
+		// the five columns are unchanged; with --names the name is a sixth,
+		// trailing one (always present, empty without a name)
+		line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s", p.RunID, p.Step, p.Kind, p.Workflow, strings.ReplaceAll(strings.TrimSpace(p.Question), "\n", " ⏎ "))
+		if *names {
+			line += "\t" + p.Name // sanitized when the run was loaded
+		}
+		sayln(stdout, line)
 	}
 	return 0
 }

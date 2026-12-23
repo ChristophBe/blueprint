@@ -32,6 +32,40 @@ steps:                        # required, run in order
 - Everything is checked when the workflow is loaded: template syntax, unknown functions,
   references to undeclared params or to steps that do not come earlier, loop settings, `wait` durations (unless templated; those are checked when the step runs).
 
+## Names and descriptions
+- `run_name: "fix {{.params.issue}}"` (workflow level, templated with `.params.*` and `.run.id`) names every
+  run so you can tell runs of the same workflow apart in the TUI sidebar and header, in the window title of
+  runs started in the current TUI session (not of stored runs opened from disk), and in `dev-flow runs` and
+  `dev-flow pending`. It is stored as `name` in `run.json`. Only `.params.*` and `.run.id` are available
+  (no `.steps`, no `.loop`).
+- `dev-flow run <workflow> --name "my run"` (and the `name` input of the MCP `run_workflow` tool) replaces
+  `run_name` for that run. The TUI cannot set a name; it always uses `run_name`. An override that is empty
+  after normalization (only whitespace or control characters) is ignored with a warning.
+- Names are normalized when stored: ANSI escape sequences and control characters are removed, whitespace is
+  collapsed to single spaces, and the name is cut to 120 characters. Step descriptions get the same
+  treatment, cut to 200.
+- Names and descriptions are written to `run.json`, the window title and the terminal as they are: they are
+  never secret-masked. For that reason a description may not use step outputs: only `.steps.<id>.status` and
+  `.steps.<id>.iterations` are allowed, anything else under `.steps` is rejected when the workflow is
+  loaded. Params are stored in `run.json` anyway, but do not put params that hold secrets in names.
+- `dev-flow runs` and `dev-flow pending` keep their columns (id, workflow, status; and run, step, kind,
+  workflow, question). `--names` appends the name as one more, trailing tab-separated column (empty
+  without a name), so existing parsers keep working. `--json` always has `name`.
+- A step may have a `description` (templated like `prompt`, and checked when the workflow is loaded). It is
+  rendered when the step starts, so it can use params, `.loop` and the status of earlier steps, and is shown
+  next to the step id and in the title of its output pane in the TUI, and after the step id in the progress
+  of `dev-flow run` (`▶ id — description`). `dev-flow run` also prints `name: ...` in its text result.
+  It is rendered before `when` is evaluated, so a
+  skipped step has one too. Syntax, undeclared params and unknown functions are checked when the workflow
+  is loaded and fail the load. A failure that only happens when rendering (e.g. `required`) is deliberately
+  not fatal: a name or description is a label, so it stays empty and never fails the run. The problem is
+  stored in the run's `warnings` (duplicates are dropped, at most 10 are kept), shown in the TUI under the
+  run's header, printed by `dev-flow run` on stderr (also with `--quiet` and `--json`; only the progress is
+  silenced) and included in the JSON run, so a script can see that the run is unnamed.
+  A description of a loop step itself cannot use `.loop` (it is rejected when the workflow is loaded);
+  only the steps inside the loop can.
+  Pending steps have no description until they start.
+
 ## Conditions and failures
 - `when: '{{ eq .steps.reproduce.status "failed" }}'` – rendered, must give `true` or `false`.
   `false` marks the step `skipped` (not an error); any other text fails the step.
@@ -286,10 +320,10 @@ An agent can read earlier results from `$DEV_FLOW_RUN_DIR/run.json` or via
 
 ## Stored run (`run.json`)
 ```json
-{ "id": "20261222-071139-930b39", "workflow": "fix-bug", "params": {"issue": "TestFoo"},
+{ "id": "20261222-071139-930b39", "workflow": "fix-bug", "name": "fix TestFoo", "params": {"issue": "TestFoo"},
   "vars": {"attempt": "2"},
   "status": "success|failed|running", "error": "",
-  "steps": [ {"id": "reproduce", "status": "pending|running|success|failed|skipped", "output": "...", "error": "",
+  "steps": [ {"id": "reproduce", "description": "...", "status": "pending|running|success|failed|skipped", "output": "...", "error": "",
               "max": 3, "iterations": [ {"index": 1, "steps": [ /* inner step results */ ]} ] } ] }
 ```
 
