@@ -31,9 +31,12 @@ result so later steps, the user and AI tools can use it. Three front ends share 
 3. For each step: evaluate `when` (false → `skipped`) → mark `running` → render the template with
    params and earlier results → execute (`run` as the command, `prompt` as stdin of the `agent`
    command) → save the output and status.
-4. A `loop` step runs its inner steps (same code path, recursively) once per pass, records each
+4. A `wait` step renders and validates its duration (`workflow.ParseWait`, shared with load-time
+   validation), stores `waited <duration>` as its output and sleeps until the time is up or the
+   context ends (`defaultSleep`; `Engine.Sleep` replaces it in tests). A cancelled or timed-out
+   sleep fails the step with the context error.
+5. A `loop` step runs its inner steps (same code path, recursively) once per pass, records each
    pass in `iterations`, and checks `until` after every pass until `max` is reached.
-   A `wait` step sleeps for its rendered duration (ctx-aware; `Engine.Sleep` replaces the sleep in tests).
    A `defer` step only registers itself in the current scope (the run, or one loop iteration).
    When the scope ends, the engine runs the registered defers in reverse order:
    - on a context detached from cancellation;

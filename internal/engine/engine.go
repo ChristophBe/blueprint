@@ -313,27 +313,34 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 		return false, r.loop(ctx, wf, s, res, sc)
 	}
 	if s.Wait != "" {
-		return false, r.wait(ctx, s, sc)
+		return false, r.wait(ctx, s, res, sc)
 	}
 	out, err := r.exec(ctx, wf, s, sc, res)
 	r.mutate(func() { res.Output = out })
 	return false, err
 }
 
-// wait sleeps for the rendered duration of a wait step.
-func (r *runner) wait(ctx context.Context, s workflow.Step, sc *scope) error {
+// wait sleeps for the rendered duration of a wait step and records it as the
+// step's output.
+func (r *runner) wait(ctx context.Context, s workflow.Step, res *store.StepResult, sc *scope) error {
 	text, err := r.render(s.Wait, sc)
 	if err != nil {
 		return fmt.Errorf("wait: %w", err)
 	}
-	text = strings.TrimSpace(text)
-	d, err := time.ParseDuration(text)
-	if err != nil || d <= 0 {
-		return fmt.Errorf("wait: %q is not a positive duration like 30s", text)
+	d, err := workflow.ParseWait(text)
+	if err != nil {
+		return err
 	}
-	if r.Sleep != nil {
-		return r.Sleep(ctx, d)
+	r.mutate(func() { res.Output = "waited " + d.String() })
+	sleep := r.Sleep
+	if sleep == nil {
+		sleep = defaultSleep
 	}
+	return sleep(ctx, d)
+}
+
+// defaultSleep waits for d or until ctx is cancelled (then it returns ctx.Err()).
+func defaultSleep(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
