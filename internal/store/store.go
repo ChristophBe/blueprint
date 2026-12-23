@@ -34,13 +34,16 @@ var ErrNotFound = errors.New("run not found")
 // StepResult is the stored outcome of one step. A loop step has no output of
 // its own: Max is its iteration limit and Iterations holds one entry per pass.
 type StepResult struct {
-	ID          string      `json:"id"`
-	Description string      `json:"description,omitempty"` // rendered step description
-	Status      string      `json:"status"`
-	Output      string      `json:"output"`
-	Error       string      `json:"error,omitempty"`
-	Max         int         `json:"max,omitempty"`
-	Iterations  []Iteration `json:"iterations,omitempty"`
+	ID          string `json:"id"`
+	Description string `json:"description,omitempty"` // rendered step description
+	Status      string `json:"status"`
+	Output      string `json:"output"`
+	// Data is the parsed output of a step with output_format (json). Numbers
+	// are json.Number. Output keeps the raw text.
+	Data       any         `json:"data,omitempty"`
+	Error      string      `json:"error,omitempty"`
+	Max        int         `json:"max,omitempty"`
+	Iterations []Iteration `json:"iterations,omitempty"`
 	// Started and Ended bound the step's execution. Both are zero for steps that
 	// never ran, and for runs stored before these fields existed; readers must
 	// treat a zero value as "unknown" (no duration is shown) and never fail on it.
@@ -109,10 +112,12 @@ type Run struct {
 	Name     string            `json:"name,omitempty"` // per-run name: the workflow's run_name or the user's override
 	Params   map[string]string `json:"params"`
 	Vars     map[string]string `json:"vars,omitempty"`
-	Status   string            `json:"status"`
-	Error    string            `json:"error,omitempty"`
-	Started  time.Time         `json:"started"`
-	Steps    []StepResult      `json:"steps"`
+	// VarData holds vars assigned by set_json; it shadows Vars of the same name.
+	VarData map[string]any `json:"var_data,omitempty"`
+	Status  string         `json:"status"`
+	Error   string         `json:"error,omitempty"`
+	Started time.Time      `json:"started"`
+	Steps   []StepResult   `json:"steps"`
 	// Parent is the id of the run that called this one. A run with a parent
 	// that is still "running" while the parent is not was orphaned (the
 	// parent's process died); nothing stops or cleans it up.

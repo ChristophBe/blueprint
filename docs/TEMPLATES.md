@@ -322,6 +322,32 @@ steps:
   (`{{ "x.vars.y" }}` is reported as an undeclared var); this false positive is accepted. It does
   not look into `define` or `template` blocks.
 
+## Structured output
+`output_format: json` on a `run`, `prompt` or `call` step parses its output as JSON. The result is
+stored as `data` of the step in `run.json` (the raw `output` stays) and is readable as
+`.steps.<id>.json`; `dev-flow result <run> <step> --json` and the MCP `get_result` tool return it too.
+
+```yaml
+vars: {items: ""}
+steps:
+  - id: scan
+    run: ./scan.sh            # prints {"count": 2, "items": ["a", "b"]}
+    output_format: json
+    set_json: {items: "{{.steps.scan.json.items | toJson}}"}
+  - id: use
+    run: echo {{.steps.scan.json.count}} {{index .vars.items 0}}
+```
+
+- The output must be one JSON value, optionally inside a Markdown code fence. If it is not, the
+  last JSON object or array in the text is used (an agent may add prose around its answer).
+  Numbers keep their precision.
+- Unparsable output fails the step (`output_format: invalid JSON: ...`); with `allow_failure` the
+  run continues and the step has no data.
+- `set_json` is like `set`, but the rendered value must be JSON and the var holds the structured
+  value, so `{{index .vars.items 0}}` or `{{.vars.cfg.name}}` work without `fromJson`. The var
+  must still be declared in `vars`. A name may not be in both `set` and `set_json`.
+- Parsed data and structured vars are written in plaintext to `run.json`, like vars.
+
 ## Template variables
 Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/sprig/) functions.
 
@@ -330,6 +356,7 @@ Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/
 | `{{.params.<name>}}` | Param value (after defaults). |
 | `{{.vars.<name>}}` | Current value of a workflow variable (see [Variables](#variables)). |
 | `{{.steps.<id>.output}}` | Combined stdout+stderr of an earlier step. |
+| `{{.steps.<id>.json}}` | The parsed output of a step with `output_format: json` (see [Structured output](#structured-output)). Reading a field of a step without parsed data is an error. Like the output, it is not allowed in descriptions or `run_name`. |
 | `{{.steps.<id>.status}}` | `success`, `failed` (only with `allow_failure`), `skipped`, or `pending` (not run yet, or a defer that registered and has not run yet). `waiting` only shows in the stored run. A `defer` step is `skipped` if it never registered or never got to run (store error). |
 | `{{.steps.<loop-id>.iterations}}` | Number of passes the loop has made. |
 | `{{.run.id}}`, `{{.run.dir}}` | Id and absolute directory (`.dev-flow/runs/<id>`) of the current run. |

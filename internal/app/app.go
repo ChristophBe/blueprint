@@ -101,21 +101,33 @@ func (a App) Runs() ([]store.Run, error) { return a.store().List() }
 
 // Result returns the stored output of a step. An empty step means the last one.
 func (a App) Result(runID, step string) (string, error) {
+	s, err := a.stepResult(runID, step)
+	return s.Output, err
+}
+
+// ResultData returns the stored output of a step and, for a step with
+// output_format, its parsed data (nil otherwise).
+func (a App) ResultData(runID, step string) (string, any, error) {
+	s, err := a.stepResult(runID, step)
+	return s.Output, s.Data, err
+}
+
+func (a App) stepResult(runID, step string) (store.StepResult, error) {
 	r, err := a.store().Get(runID)
 	if err != nil {
-		return "", err
+		return store.StepResult{}, err
 	}
 	if step == "" {
 		if len(r.Steps) == 0 {
-			return "", fmt.Errorf("run %s has no steps", runID)
+			return store.StepResult{}, fmt.Errorf("run %s has no steps", runID)
 		}
-		return r.Steps[len(r.Steps)-1].Output, nil
+		return r.Steps[len(r.Steps)-1], nil
 	}
 	s, ok := r.Step(step)
 	if !ok {
-		return "", fmt.Errorf("run %s has no step %q", runID, step)
+		return store.StepResult{}, fmt.Errorf("run %s has no step %q", runID, step)
 	}
-	return s.Output, nil
+	return s, nil
 }
 
 // Pending lists the steps that wait for an answer, newest run first.

@@ -31,6 +31,8 @@ steps:
     [human gates](docs/TEMPLATES.md#human-gates));
   - `wait` (sleep, to pace polling loops, see [wait](docs/TEMPLATES.md#wait));
   - `parallel` (run steps, or called workflows, concurrently, see [parallel](docs/TEMPLATES.md#parallel)).
+  - `output_format: json` on a step parses its output into `{{.steps.<id>.json.<field>}}`, and
+    `set_json` stores structured vars (see [structured output](docs/TEMPLATES.md#structured-output)).
 - `when:` skips a step, `allow_failure: true` lets the run continue after a failure, and
   `loop: {max, until}` repeats steps until a result or counter condition is met
   (see [template reference](docs/TEMPLATES.md#loops)).

@@ -27,6 +27,7 @@ type (
 	}
 	resultOut struct {
 		Output string `json:"output"`
+		Data   any    `json:"data,omitempty"` // parsed output of a step with output_format
 	}
 	answerIn struct {
 		RunID  string `json:"run_id" jsonschema:"run id"`
@@ -74,8 +75,8 @@ func NewServer(ctx context.Context, a app.App) *sdk.Server {
 
 	sdk.AddTool(s, &sdk.Tool{Name: "get_result", Description: "Get the stored output of a step of a run"},
 		func(_ context.Context, _ *sdk.CallToolRequest, in resultIn) (*sdk.CallToolResult, resultOut, error) {
-			out, err := a.Result(in.RunID, in.Step)
-			return nil, resultOut{Output: out}, err
+			out, data, err := a.ResultData(in.RunID, in.Step)
+			return nil, resultOut{Output: out, Data: data}, err
 		})
 
 	sdk.AddTool(s, &sdk.Tool{Name: "list_pending", Description: "List steps that wait for a human answer (input or approve)"},

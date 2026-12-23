@@ -34,7 +34,8 @@ commands:
                                step progress goes to stderr (not stdout), also
                                when piped; --json and --quiet turn it off
   runs [--json]                list stored runs
-  result <run-id> [step]       print a step's stored output (default: last step)
+  result <run-id> [step] [--json]  print a step's stored output (default: last step);
+                               --json prints its parsed data (output_format: json)
   pending [--json]             list steps waiting for an answer
   answer <run-id> <step> [text...] [--reject]
                                answer a waiting input/approve step
@@ -314,19 +315,36 @@ func cmdRuns(a app.App, args []string, stdout, stderr io.Writer) int {
 }
 
 func cmdResult(a app.App, args []string, stdout, stderr io.Writer) int {
-	if len(args) < 1 || len(args) > 2 {
-		sayln(stderr, "usage: dev-flow result <run-id> [step]")
+	fs := flag.NewFlagSet("result", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print the parsed data (steps with output_format) as JSON")
+	pos, code, done := parseInterspersed(fs, args, stderr)
+	if done {
+		return code
+	}
+	if len(pos) < 1 || len(pos) > 2 {
+		sayln(stderr, "usage: dev-flow result <run-id> [step] [--json]")
 		return 2
 	}
 	step := ""
-	if len(args) == 2 {
-		step = args[1]
+	if len(pos) == 2 {
+		step = pos[1]
 	}
-	out, err := a.Result(args[0], step)
+	out, data, err := a.ResultData(pos[0], step)
 	if err != nil {
 		return report(stderr, err)
 	}
-	say(stdout, out)
+	if !*asJSON {
+		say(stdout, out)
+		return 0
+	}
+	if data == nil {
+		return report(stderr, errors.New("step has no parsed data (set output_format: json)"))
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		return report(stderr, err)
+	}
+	sayln(stdout, string(b))
 	return 0
 }
 
