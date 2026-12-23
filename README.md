@@ -42,6 +42,8 @@ steps:
   Step ids use letters, digits, `_`. Params are inserted as-is into shell commands: they are your own input.
 - Steps run in order; the first failure (without `allow_failure`) stops the run.
 - Steps get `DEV_FLOW_RUN_ID` and `DEV_FLOW_RUN_DIR` in their environment.
+- `call: other-workflow` (with `with: {param: value}`) runs another workflow as a separate run
+  and uses its last output; see [calling workflows](docs/TEMPLATES.md#calling-workflows).
 
 Results are stored in `.dev-flow/runs/<run-id>/run.json` (add `.dev-flow/runs/` to your `.gitignore`).
 

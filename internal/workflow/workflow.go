@@ -31,6 +31,9 @@ type Param struct {
 // AllowFailure lets the run continue after a failure.
 // Wait sleeps for a duration such as "30s" (templated), to pace polling loops.
 // Dir runs the step in another directory, Agent overrides the workflow's agent.
+// Call runs another project workflow as a separate run, passing With as its
+// params (templated); the step's output is the output of the child's last
+// executed step.
 type Step struct {
 	ID           string `yaml:"id" json:"id"`
 	Run          string `yaml:"run" json:"run,omitempty"`
@@ -45,6 +48,9 @@ type Step struct {
 	Default      string `yaml:"default" json:"default,omitempty"` // answer used when an input is left empty
 	Defer        *Defer `yaml:"defer" json:"defer,omitempty"`
 	Wait         string `yaml:"wait" json:"wait,omitempty"` // duration to sleep (templated)
+
+	Call string            `yaml:"call" json:"call,omitempty"` // name of the workflow to run
+	With map[string]string `yaml:"with" json:"with,omitempty"` // params of the called workflow (templated)
 }
 
 // Defer holds steps that run when the enclosing scope (the workflow or one loop
@@ -170,13 +176,19 @@ func ParseWait(text string) (time.Duration, error) {
 
 func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	kinds := 0
-	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Defer != nil, s.Input != "", s.Approve != "", s.Wait != ""} {
+	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Defer != nil, s.Input != "", s.Approve != "", s.Wait != "", s.Call != ""} {
 		if set {
 			kinds++
 		}
 	}
 	if kinds != 1 {
-		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, defer, input, approve or wait", s.ID)
+		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, defer, input, approve, wait or call", s.ID)
+	}
+	if s.With != nil && s.Call == "" {
+		return fmt.Errorf("step %q: with only applies to call steps", s.ID)
+	}
+	if s.Call != "" && (s.Dir != "" || s.Agent != "") {
+		return fmt.Errorf("step %q: dir and agent do not apply to call steps", s.ID)
 	}
 	if s.Default != "" && s.Input == "" {
 		return fmt.Errorf("step %q: default only applies to input steps", s.ID)
@@ -198,8 +210,13 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.Dir != "" && s.Loop != nil {
 		return fmt.Errorf("step %q: dir does not apply to loops (set it on the inner steps)", s.ID)
 	}
-	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Wait} {
+	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Wait, s.Call} {
 		if err := v.text(s.ID, text, visible, inLoop); err != nil {
+			return err
+		}
+	}
+	for _, k := range sortedKeys(s.With) {
+		if err := v.text(s.ID, s.With[k], visible, inLoop); err != nil {
 			return err
 		}
 	}
@@ -355,5 +372,8 @@ func Load(dir string) ([]Workflow, error) {
 		all = append(all, w)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })
+	if err := ValidateCalls(all); err != nil {
+		return nil, err
+	}
 	return all, nil
 }

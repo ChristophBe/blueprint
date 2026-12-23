@@ -103,6 +103,9 @@ func (m Model) mainPane(w, h int) []string {
 		if s.Max > 0 {
 			line += dimStyle.Render(fmt.Sprintf("  ↻ %d/%d", len(s.Iterations), s.Max))
 		}
+		if s.Call != "" {
+			line += dimStyle.Render("  → " + s.CallWorkflow + " " + s.Call)
+		}
 		if s.Status == store.Running && !s.Started.IsZero() {
 			line += dimStyle.Render("  " + elapsed(s.Started))
 		}
@@ -120,7 +123,11 @@ func (m Model) mainPane(w, h int) []string {
 			out = rows[cursor].Step.Error
 		}
 		if avail := h - len(lines) - 2; avail > 0 && out != "" {
-			lines = append(lines, "", dimStyle.Render("─ "+rows[cursor].Step.ID+" ─"))
+			head := "─ " + rows[cursor].Step.ID
+			if c := rows[cursor].Step.Call; c != "" {
+				head += " (run " + c + ")"
+			}
+			lines = append(lines, "", dimStyle.Render(head+" ─"))
 			for _, l := range strings.Split(tail(clean(out), avail-1), "\n") {
 				lines = append(lines, dimStyle.Render(l))
 			}

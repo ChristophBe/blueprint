@@ -70,7 +70,16 @@ type Engine struct {
 	// DeferTimeout bounds each deferred block that sets no timeout of its own
 	// (default 10 minutes).
 	DeferTimeout time.Duration
+	// Resolver finds the workflow of a call step by name. Without it call
+	// steps fail.
+	Resolver func(name string) (workflow.Workflow, bool)
+
+	depth  int    // nesting of call steps above this run
+	parent string // run id of the calling run, if any
 }
+
+// maxCallDepth caps nested calls; static validation already rejects cycles.
+const maxCallDepth = 10
 
 // errRejected is the error of an approve step the human rejected.
 var errRejected = errors.New("rejected")
@@ -161,6 +170,9 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	r := &runner{Engine: e, run: &run, env: []string{
 		"DEV_FLOW_RUN_ID=" + run.ID, "DEV_FLOW_RUN_DIR=" + e.Store.Dir(run.ID),
 	}}
+	if e.parent != "" {
+		r.env = append(r.env, "DEV_FLOW_PARENT_RUN_ID="+e.parent)
+	}
 	if err := r.save(); err != nil {
 		return run, err
 	}
@@ -315,6 +327,9 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 	if s.Wait != "" {
 		return false, r.wait(ctx, s, res, sc)
 	}
+	if s.Call != "" {
+		return false, r.call(ctx, s, res, sc)
+	}
 	out, err := r.exec(ctx, wf, s, sc, res)
 	r.mutate(func() { res.Output = out })
 	return false, err
@@ -359,6 +374,71 @@ func defaultSleep(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+// call runs another workflow as a separate run. The child's run id is
+// published on the step as soon as it exists; the step's output is the output
+// of the child's last executed step. The child gets no OnUpdate of the
+// caller: its snapshots belong to another run and would confuse a consumer
+// watching this one.
+func (r *runner) call(ctx context.Context, s workflow.Step, res *store.StepResult, sc *scope) error {
+	if r.depth >= maxCallDepth {
+		return fmt.Errorf("calls nested deeper than %d", maxCallDepth)
+	}
+	if r.Resolver == nil {
+		return errors.New("no way to resolve called workflows")
+	}
+	target, ok := r.Resolver(s.Call)
+	if !ok {
+		return fmt.Errorf("unknown workflow %q", s.Call)
+	}
+	in := map[string]string{}
+	for k, v := range s.With {
+		out, err := r.render(v, sc)
+		if err != nil {
+			return fmt.Errorf("with %s: %w", k, err)
+		}
+		in[k] = out
+	}
+	params, err := target.ResolveParams(in)
+	if err != nil {
+		return fmt.Errorf("call %q: %w", s.Call, err)
+	}
+	child := r.Engine
+	child.depth, child.parent = r.depth+1, r.run.ID
+	var once sync.Once
+	var perr error
+	child.OnUpdate = func(snap store.Run) {
+		once.Do(func() { // the first snapshot carries the child's id
+			r.mutate(func() { res.Call, res.CallWorkflow = snap.ID, target.Name })
+			perr = r.update()
+		})
+	}
+	cr, err := child.Run(ctx, target, params)
+	if perr != nil {
+		return perr
+	}
+	r.mutate(func() { res.Output = lastOutput(cr) })
+	if err != nil {
+		var fatal fatalError
+		isFatal := errors.As(err, &fatal)
+		err = fmt.Errorf("called workflow %q (run %s) failed: %v", target.Name, cr.ID, err)
+		if isFatal {
+			return fatalError{err}
+		}
+		return err
+	}
+	return nil
+}
+
+// lastOutput is the output of the last step of run that was executed.
+func lastOutput(run store.Run) string {
+	for i := len(run.Steps) - 1; i >= 0; i-- {
+		if st := run.Steps[i].Status; st != store.Pending && st != store.Skipped {
+			return run.Steps[i].Output
+		}
+	}
+	return ""
 }
 
 // gate asks a human (input or approve) and waits for the answer. A rejected

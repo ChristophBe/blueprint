@@ -325,6 +325,22 @@ func TestProgressViewKeepsSizeAndContent(t *testing.T) {
 	}
 }
 
+func TestCallStepShowsChildRun(t *testing.T) {
+	base := fixClock(t)
+	run := store.Run{ID: "r1", Workflow: "caller", Status: store.Running, Started: base,
+		Steps: []store.StepResult{
+			{ID: "build", Status: store.Running, Started: base, Call: "child-42", CallWorkflow: "callee", Output: "building"},
+		}}
+	m, _ := liveModel(t, run)
+	m.width, m.height = 100, 24
+	v := m.View()
+	for _, want := range []string{"→ callee child-42", "(run child-42)", "building"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view lacks %q:\n%s", want, v)
+		}
+	}
+}
+
 func TestElapsed(t *testing.T) {
 	base := fixClock(t)
 	if got := elapsed(base.Add(-65 * time.Second)); got != "1m05s" {
