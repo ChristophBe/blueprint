@@ -15,8 +15,8 @@ func callProject(t *testing.T) App {
 	t.Helper()
 	a := App{Dir: t.TempDir(), Poll: time.Millisecond}
 	wd := filepath.Join(a.Dir, ".dev-flow", "workflows")
-	os.MkdirAll(wd, 0o755)
-	os.WriteFile(filepath.Join(wd, "callee.yaml"), []byte(`
+	must(t, os.MkdirAll(wd, 0o755))
+	must(t, os.WriteFile(filepath.Join(wd, "callee.yaml"), []byte(`
 name: callee
 params: {tag: {required: true}}
 steps:
@@ -24,15 +24,15 @@ steps:
     input: "Confirm {{.params.tag}}?"
   - id: out
     run: echo built {{.params.tag}} {{.steps.ask.output}}
-`), 0o644)
-	os.WriteFile(filepath.Join(wd, "caller.yaml"), []byte(`
+`), 0o644))
+	must(t, os.WriteFile(filepath.Join(wd, "caller.yaml"), []byte(`
 name: caller
 params: {version: {default: "1.0"}}
 steps:
   - id: build
     call: callee
     with: {tag: "{{.params.version}}"}
-`), 0o644)
+`), 0o644))
 	return a
 }
 
