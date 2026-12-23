@@ -269,3 +269,16 @@ func TestSaveIsAtomicForConcurrentReaders(t *testing.T) {
 		t.Errorf("temp files left behind: %v", entries)
 	}
 }
+
+func TestListSkipsRunsWithoutRunJSON(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	must(t, os.MkdirAll(s.Dir("20260101-000000-aaaaaa"), 0o755)) // created, first Save pending
+	must(t, s.Save(Run{ID: "20260101-000000-bbbbbb", Workflow: "w", Status: Running}))
+	runs, err := s.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != "20260101-000000-bbbbbb" {
+		t.Fatalf("runs = %+v", runs)
+	}
+}

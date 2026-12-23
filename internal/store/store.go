@@ -241,6 +241,9 @@ func (s Store) List() ([]Run, error) {
 			continue
 		}
 		r, err := s.Get(e.Name())
+		if errors.Is(err, ErrNotFound) {
+			continue // the run directory exists, its first Save has not landed yet
+		}
 		if err != nil {
 			return nil, err
 		}
