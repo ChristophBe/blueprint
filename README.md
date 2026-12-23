@@ -139,8 +139,9 @@ instruct it to relay the question to you instead.
 `develop` needs `git`, `gh` (logged in) and `claude` on the `PATH`. The agent may edit files and run `git`, `go`
 and `make` in the worktree; planning, review and PR text use a read-only agent. Tests must pass before anything is
 pushed; an unapproved review does not block the PR but is stated in its description. If a run fails before the PR,
-the worktree is kept and the failing step prints how to remove it. Base branch (`main`) and test command
-(`make test`) are fixed in `.dev-flow/workflows/develop.yaml`, edit them for other projects.
+the worktree is kept and the failing step prints how to remove it. Base branch and test command are params (`-p base=main`, `-p test_cmd="make test"`, these are the defaults).
+A `preflight` step checks the tools, the `gh` login and the base branch first, runs are named after the prompt,
+and the branch is created from `origin/<base>`.
 
 ```
 ./bin/dev-flow run develop -p "prompt=Add a --version flag"     # or /develop in the TUI

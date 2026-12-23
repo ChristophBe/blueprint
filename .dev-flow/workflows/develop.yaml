@@ -1,18 +1,24 @@
 name: develop
 description: Plan, implement, test, review and open a PR for a task, in a separate git worktree
-# Needs: git, gh (logged in) and claude. The base branch is main and the test command is `make test`.
+# Needs: git, gh (logged in) and claude. Base branch and test command are params (defaults: main, make test).
+run_name: 'develop: {{ .params.prompt | trunc 50 }}'
 params:
   prompt: {required: true}   # what to build or fix
+  base: {default: main}      # branch the PR targets
+  test_cmd: {default: make test}   # must pass before anything is pushed
+
+# Run-scoped values set once and read everywhere (instead of repeating the templates).
+vars: {branch: "", wt: ""}
 
 # Agent for steps that change code in the worktree; read-only agent for everything else.
-agent: 'claude -p --permission-mode acceptEdits --allowedTools "Bash(git:*) Bash(go:*) Bash(make:*)"'
-x-read-only-agent: &ro 'claude -p --permission-mode plan'
+agent: 'claude -p --no-session-persistence --permission-mode acceptEdits --allowedTools "Bash(git:*) Bash(go:*) Bash(make:*)"'
+x-read-only-agent: &ro 'claude -p --no-session-persistence --permission-mode plan'
 
 # Waits for the GitHub Actions checks of the PR (exit code of `gh pr checks --watch`: 0 = green).
 # Right after the push no checks are registered yet, so it waits for them to show up; a repository
 # without CI reports "no checks" and counts as green. DEV_FLOW_CI_POLL is the poll interval in seconds.
 x-ci-check: &ci_check |
-  BR='{{ .steps.branch.output | trim }}'
+  BR='{{ .vars.branch }}'
   POLL="${DEV_FLOW_CI_POLL:-10}"
   n=0
   while [ "$n" -lt 12 ]; do
@@ -24,19 +30,28 @@ x-ci-check: &ci_check |
 
 # Output of the failed Actions jobs of the current commit.
 x-ci-logs: &ci_logs |
-  BR='{{ .steps.branch.output | trim }}'
+  BR='{{ .vars.branch }}'
   for id in $(gh run list --branch "$BR" --commit "$(git rev-parse HEAD)" --status failure --json databaseId --jq '.[].databaseId'); do
     echo "=== failed run $id ==="
     gh run view "$id" --log-failed 2>&1 | tail -c 6000
   done
 
 steps:
+  - id: preflight   # fail in seconds, not after the plan was approved and the code written
+    description: Check tools, GitHub login and the base branch
+    run: |
+      for t in git gh claude; do command -v "$t" >/dev/null || { echo "$t is not on the PATH"; exit 1; }; done
+      gh auth status >/dev/null 2>&1 || { echo "gh is not logged in: run gh auth login"; exit 1; }
+      git fetch origin '{{ .params.base }}' 2>&1 || { echo "cannot fetch origin/{{ .params.base }}"; exit 1; }
+      echo "base origin/{{ .params.base }} is $(git rev-parse --short 'origin/{{ .params.base }}')"
+
   - id: plan_loop   # nothing is built before a human approves the plan; feedback goes to the next draft
     loop:
       max: 3
       until: '{{ eq .steps.approve_plan.status "success" }}'
       steps:
         - id: plan
+          description: 'Plan, draft {{ .loop.index }}/{{ .loop.max }}'
           agent: *ro
           prompt: |
             You are planning a change to the repository in the current directory.
@@ -64,37 +79,47 @@ steps:
       Line 1: a short kebab-case branch name (at most 5 words, no prefix).
       Line 2: a commit title in the imperative mood (at most 60 characters).
 
-  - id: branch   # sanitised, so it is safe inside shell commands
+  - id: branch   # sanitised, so it is safe inside shell commands; refuses a name that is already taken
+    set: {branch: '{{ .steps.branch.output | trim }}'}
     run: |
       {{- $first := .steps.naming.output | trim | splitList "\n" | first | lower -}}
       printf 'feature/%s' '{{ regexReplaceAll "[^a-z0-9-]+" $first "-" | trimAll "-" | default "change" | trunc 40 | trimAll "-" }}'
 
+  - id: branch_free   # a taken name would fail at `git worktree add` or at the push, after the work is done
+    run: |
+      if git show-ref --verify --quiet 'refs/heads/{{ .vars.branch }}' || git ls-remote --exit-code --heads origin '{{ .vars.branch }}' >/dev/null 2>&1; then
+        echo "branch {{ .vars.branch }} already exists locally or on origin; rerun with a different prompt or delete it"; exit 1
+      fi
+      echo "branch {{ .vars.branch }} is free"
+
   - id: worktree
-    run: git worktree add -b '{{ .steps.branch.output | trim }}' '{{ .run.dir }}/worktree' main
+    set: {wt: '{{ .run.dir }}/worktree'}
+    run: git worktree add -b '{{ .vars.branch }}' '{{ .run.dir }}/worktree' 'origin/{{ .params.base }}'
 
   - id: cleanup   # runs when the workflow ends, also after a failure or ctrl+c; only registered once the worktree exists
     defer:
       steps:
         - id: remove_worktree   # the branch stays: it is pushed and the PR points at it
           when: '{{ eq .run.status "success" }}'
-          run: git worktree remove --force '{{ .run.dir }}/worktree' && git worktree prune
+          run: git worktree remove --force '{{ .vars.wt }}' && git worktree prune
         - id: keep_worktree   # for inspection
           when: '{{ ne .run.status "success" }}'
           run: |
             echo "Run $DEV_FLOW_RUN_STATUS: $DEV_FLOW_RUN_ERROR"
-            echo "The worktree is kept: git worktree remove --force '{{ .run.dir }}/worktree'"
+            echo "The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"
 
   - id: implement
-    dir: '{{ .run.dir }}/worktree'
+    description: Implement the approved plan
+    dir: '{{ .vars.wt }}'
     prompt: |
       Implement this task in the current directory (a git worktree on a feature branch).
       Task: {{ .params.prompt }}
       Plan:
       {{ .steps.plan.output }}
-      Add or update tests. Run `make test` and make it pass. Do not commit and do not push.
+      Add or update tests. Run `{{ .params.test_cmd }}` and make it pass. Do not commit and do not push.
 
   - id: commit_impl
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     run: |
       git add -A
       git commit -F - <<'DEVFLOW_EOF'
@@ -108,30 +133,31 @@ steps:
       until: '{{ hasPrefix "APPROVED" (.steps.review.output | trim) }}'
       steps:
         - id: diff
-          dir: '{{ .run.dir }}/worktree'
-          run: git diff main...HEAD
+          dir: '{{ .vars.wt }}'
+          run: git diff origin/{{ .params.base }}...HEAD
         - id: review
+          description: 'Review round {{ .loop.index }}/{{ .loop.max }}'
           agent: *ro
-          dir: '{{ .run.dir }}/worktree'
+          dir: '{{ .vars.wt }}'
           prompt: |
             Review this change as a strict senior engineer. Look for bugs, missing error handling,
             missing tests and unclear code. Task: {{ .params.prompt }}
             Reply with exactly APPROVED on the first line if it is good to merge.
             Otherwise reply with CHANGES_REQUESTED on the first line, followed by a numbered list of
             concrete issues.
-            Diff against main:
+            Diff against {{ .params.base }}:
             {{ .steps.diff.output | trunc 60000 }}
         - id: fix_review
           when: '{{ not (hasPrefix "APPROVED" (.steps.review.output | trim)) }}'
-          dir: '{{ .run.dir }}/worktree'
+          dir: '{{ .vars.wt }}'
           prompt: |
-            A code review found issues. Fix them in the current directory, then run `make test` and make
+            A code review found issues. Fix them in the current directory, then run `{{ .params.test_cmd }}` and make
             sure it passes. Do not commit and do not push.
             Review:
             {{ .steps.review.output }}
         - id: commit_review
           when: '{{ not (hasPrefix "APPROVED" (.steps.review.output | trim)) }}'
-          dir: '{{ .run.dir }}/worktree'
+          dir: '{{ .vars.wt }}'
           run: git add -A && { git diff --cached --quiet || git commit -m "Address review feedback"; }
 
   - id: test_loop   # tests run after the review fixes, so they cover the final code; the agent fixes failures, at most 3 rounds
@@ -141,21 +167,21 @@ steps:
       until: '{{ eq .steps.test.status "success" }}'
       steps:
         - id: test
-          dir: '{{ .run.dir }}/worktree'
+          dir: '{{ .vars.wt }}'
           allow_failure: true
-          run: make test 2>&1
+          run: "{{ .params.test_cmd }} 2>&1"
         - id: fix_tests
           when: '{{ eq .steps.test.status "failed" }}'
-          dir: '{{ .run.dir }}/worktree'
+          dir: '{{ .vars.wt }}'
           prompt: |
-            `make test` fails in the current directory. Fix the code (or the tests, if they are wrong)
+            `{{ .params.test_cmd }}` fails in the current directory. Fix the code (or the tests, if they are wrong)
             so that it passes. Do not commit and do not push.
             Task: {{ .params.prompt }}
-            Output of make test (tail):
+            Output of {{ .params.test_cmd }} (tail):
             {{ .steps.test.output | trunc -6000 }}
         - id: commit_fix
           when: '{{ eq .steps.test.status "failed" }}'
-          dir: '{{ .run.dir }}/worktree'
+          dir: '{{ .vars.wt }}'
           run: git add -A && { git diff --cached --quiet || git commit -m "Fix failing tests"; }
 
   - id: test_hint   # tests still fail after the automatic rounds: ask for a hint, empty = give up
@@ -168,34 +194,34 @@ steps:
 
   - id: fix_hint
     when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     prompt: |
-      `make test` still fails in the current directory. A human gave this hint:
+      `{{ .params.test_cmd }}` still fails in the current directory. A human gave this hint:
       {{ .steps.test_hint.output }}
       Task: {{ .params.prompt }}
-      Output of make test (tail):
+      Output of {{ .params.test_cmd }} (tail):
       {{ .steps.test.output | trunc -6000 }}
-      Fix the code (or the tests, if they are wrong) so that `make test` passes.
+      Fix the code (or the tests, if they are wrong) so that `{{ .params.test_cmd }}` passes.
       Do not commit and do not push.
 
   - id: commit_hint
     when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     run: git add -A && { git diff --cached --quiet || git commit -m "Fix failing tests with human hint"; }
 
   - id: final_test   # hard gate: nothing is pushed unless the tests pass (after a hint, this is the retry)
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     run: |
-      make test 2>&1 || { echo; echo "Tests fail. The worktree is kept: git worktree remove --force '{{ .run.dir }}/worktree'"; exit 1; }
+      {{ .params.test_cmd }} 2>&1 || { echo; echo "Tests fail. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
 
   - id: push
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     run: |
-      git push -u origin '{{ .steps.branch.output | trim }}' 2>&1 || { echo; echo "Push failed. The worktree is kept: git worktree remove --force '{{ .run.dir }}/worktree'"; exit 1; }
+      git push -u origin '{{ .vars.branch }}' 2>&1 || { echo; echo "Push failed. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
 
   - id: pr_body
     agent: *ro
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     prompt: |
       Write a pull request description in Markdown with the sections Summary, Changes, Testing and
       Review. Task: {{ .params.prompt }}
@@ -203,11 +229,11 @@ steps:
       {{ .steps.plan.output }}
       Final review verdict (mention it in the Review section, also if changes were still requested):
       {{ .steps.review.output | trim | default "no review" }}
-      Diff against main:
+      Diff against {{ .params.base }}:
       {{ .steps.diff.output | trunc 40000 }}
 
   - id: pr
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     run: |
       cat > "$DEV_FLOW_RUN_DIR/pr-body.md" <<'DEVFLOW_EOF'
       {{ .steps.pr_body.output | trim }}
@@ -216,7 +242,7 @@ steps:
       {{ .steps.naming.output | trim | splitList "\n" | last }}
       DEVFLOW_EOF
       )
-      gh pr create --base main --head '{{ .steps.branch.output | trim }}' --title "$TITLE" --body-file "$DEV_FLOW_RUN_DIR/pr-body.md" 2>&1 || { echo; echo "gh failed. The worktree is kept: git worktree remove --force '{{ .run.dir }}/worktree'"; exit 1; }
+      gh pr create --base {{ .params.base }} --head '{{ .vars.branch }}' --title "$TITLE" --body-file "$DEV_FLOW_RUN_DIR/pr-body.md" 2>&1 || { echo; echo "gh failed. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
 
   - id: ci_loop   # wait for the GitHub Actions checks, let the agent fix failures, at most 3 rounds
     allow_failure: true   # still red after the rounds: ci_recheck decides
@@ -225,20 +251,21 @@ steps:
       until: '{{ eq .steps.ci_check.status "success" }}'
       steps:
         - id: ci_check
-          dir: '{{ .run.dir }}/worktree'
+          description: 'CI round {{ .loop.index }}/{{ .loop.max }}'
+          dir: '{{ .vars.wt }}'
           allow_failure: true
           run: *ci_check
         - id: ci_logs
           when: '{{ ne .steps.ci_check.status "success" }}'
-          dir: '{{ .run.dir }}/worktree'
+          dir: '{{ .vars.wt }}'
           allow_failure: true
           run: *ci_logs
         - id: fix_ci
           when: '{{ ne .steps.ci_check.status "success" }}'
-          dir: '{{ .run.dir }}/worktree'
+          dir: '{{ .vars.wt }}'
           prompt: |
             The GitHub Actions checks of the pull request fail. Fix the code so they pass, then run
-            `make test` (and `make lint` if the Makefile has that target). Do not commit and do not push.
+            `{{ .params.test_cmd }}` (and `make lint` if the Makefile has that target). Do not commit and do not push.
             Task: {{ .params.prompt }}
             Checks:
             {{ .steps.ci_check.output | trunc -3000 }}
@@ -246,22 +273,22 @@ steps:
             {{ .steps.ci_logs.output | trunc -8000 }}
         - id: commit_ci
           when: '{{ ne .steps.ci_check.status "success" }}'
-          dir: '{{ .run.dir }}/worktree'
+          dir: '{{ .vars.wt }}'
           run: git add -A && { git diff --cached --quiet || git commit -m "Fix CI failures"; }
         - id: push_ci
           when: '{{ ne .steps.ci_check.status "success" }}'
-          dir: '{{ .run.dir }}/worktree'
+          dir: '{{ .vars.wt }}'
           run: git push 2>&1
 
   - id: ci_recheck   # the last round pushed a fix: look at its result too
     when: '{{ ne .steps.ci_check.status "success" }}'
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     allow_failure: true
     run: *ci_check
 
   - id: ci_logs_hint
     when: '{{ eq .steps.ci_recheck.status "failed" }}'
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     allow_failure: true
     run: *ci_logs
 
@@ -276,7 +303,7 @@ steps:
 
   - id: fix_ci_hint
     when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     prompt: |
       The GitHub Actions checks of the pull request still fail. A human gave this hint:
       {{ .steps.ci_hint.output }}
@@ -285,21 +312,21 @@ steps:
       {{ .steps.ci_recheck.output | trunc -3000 }}
       Logs of the failed jobs:
       {{ .steps.ci_logs_hint.output | trunc -8000 }}
-      Fix the code so they pass, then run `make test`. Do not commit and do not push.
+      Fix the code so they pass, then run `{{ .params.test_cmd }}`. Do not commit and do not push.
 
   - id: commit_ci_hint
     when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     run: git add -A && { git diff --cached --quiet || git commit -m "Fix CI failures with human hint"; }
 
   - id: push_ci_hint
     when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     run: git push 2>&1
 
   - id: ci_final   # hard gate after a hint
     when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
-    dir: '{{ .run.dir }}/worktree'
+    dir: '{{ .vars.wt }}'
     run: *ci_check
 
   - id: ci_give_up   # no hint: the run fails, the worktree is kept by the cleanup defer
