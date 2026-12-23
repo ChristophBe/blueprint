@@ -147,6 +147,27 @@ func (v *validator) steps(steps []Step, visible map[string]bool, inLoop bool) er
 	return nil
 }
 
+// MaxWait is the longest duration a wait step accepts (a typo like 3000h
+// would otherwise block the run).
+const MaxWait = 24 * time.Hour
+
+// ParseWait parses the duration of a wait step (surrounding space is ignored).
+// It is used for static values at load time and for rendered templates at run
+// time, so both follow the same rules: positive and at most MaxWait.
+func ParseWait(text string) (time.Duration, error) {
+	text = strings.TrimSpace(text)
+	d, err := time.ParseDuration(text)
+	switch {
+	case err != nil:
+		return 0, fmt.Errorf("invalid wait duration %q (use a duration like 30s): %w", text, err)
+	case d <= 0:
+		return 0, fmt.Errorf("invalid wait duration %q: must be positive", text)
+	case d > MaxWait:
+		return 0, fmt.Errorf("invalid wait duration %q: must be at most %s", text, MaxWait)
+	}
+	return d, nil
+}
+
 func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	kinds := 0
 	for _, set := range []bool{s.Run != "", s.Prompt != "", s.Loop != nil, s.Defer != nil, s.Input != "", s.Approve != "", s.Wait != ""} {
@@ -167,8 +188,8 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 		return fmt.Errorf("step %q: dir does not apply to wait steps", s.ID)
 	}
 	if s.Wait != "" && !strings.Contains(s.Wait, "{{") { // templated values are checked at run time
-		if d, err := time.ParseDuration(s.Wait); err != nil || d <= 0 {
-			return fmt.Errorf("step %q: wait %q must be a positive duration like 30s", s.ID, s.Wait)
+		if _, err := ParseWait(s.Wait); err != nil {
+			return fmt.Errorf("step %q: %w", s.ID, err)
 		}
 	}
 	if s.Agent != "" && s.Prompt == "" {

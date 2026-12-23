@@ -24,7 +24,7 @@ steps:                        # required, run in order
 - Any step may have `when` (condition) and `allow_failure: true`.
 - `dir: '{{.run.dir}}/worktree'` runs a `run`/`prompt` step inside that directory (templated; a relative
   path is relative to the project).
-- `wait: 30s` sleeps for a duration (`dir`, `agent` and `default` do not apply).
+- `wait: 30s` sleeps for a duration (see [Wait](#wait); `dir`, `agent` and `default` are rejected).
 - `agent: claude -p --permission-mode plan` on a `prompt` step overrides the workflow's `agent` for that step.
 - `params`: `required: true` fails the run when empty; `default` fills in when not given.
   Passing an undeclared param is an error. All values are strings.
@@ -64,8 +64,14 @@ steps:                        # required, run in order
   of the previous pass (empty/`pending` in the first pass, so use `default`).
 
 ## Wait
-`wait` sleeps for a Go duration (`30s`, `2m`; templated, must be positive) so a loop can poll
-instead of spinning. The output is empty; ctrl+c interrupts the sleep.
+`wait` sleeps for a Go duration (`30s`, `2m`; templated, surrounding space ignored) so a loop can
+poll instead of spinning. The duration must be positive and at most 24h; static values are checked
+when the workflow is loaded, templated ones when the step runs. The output is `waited 30s`.
+
+The sleep ends early when the context ends: ctrl+c, or the `timeout` of a `defer` block
+(default 10 minutes, so a long wait in a defer body is cut short). The wait step then
+has status `failed` with `context canceled` / `context deadline exceeded` as its error and the run
+fails like any other cancelled step; defers still run.
 ```yaml
 - id: poll
   loop:
@@ -77,9 +83,11 @@ instead of spinning. The output is empty; ctrl+c interrupts the sleep.
         allow_failure: true
       - id: pause
         wait: '{{ .params.interval | default "30s" }}'
-        when: '{{ ne .steps.checks.status "success" }}'   # no sleep after the final pass
+        when: '{{ and (ne .steps.checks.status "success") (lt .loop.index .loop.max) }}'
 ```
 Put `when` on the `wait`, or the loop sleeps once more after the last (successful) check.
+The `lt .loop.index .loop.max` part also skips the sleep after the final pass, so a loop that runs
+out of `max` fails right away instead of sleeping one more time first.
 
 ## Human gates
 ```yaml
