@@ -14,12 +14,11 @@ func TestAnswerPromptShowsMoreWaiting(t *testing.T) {
 			{ID: "b", Status: store.Waiting, Kind: "input", Question: "qb?"},
 		}},
 	}}
-	_, rv := liveModel(t, run)
-	step, ok := rv.waiting()
-	if !ok {
+	m, rv := liveModel(t, run)
+	if _, ok := rv.waiting(); !ok {
 		t.Fatal("no waiting step")
 	}
-	if got := answerPrompt(rv, step); !strings.Contains(got, "(+1 more waiting)") {
-		t.Errorf("prompt = %q", got)
+	if v := open(m).View(); !strings.Contains(v, "1 more in this run") {
+		t.Errorf("dock lacks the hint:\n%s", v)
 	}
 }

@@ -23,7 +23,7 @@ result so later steps, the user and AI tools can use it. Three front ends share 
 | `internal/executor` | Runs one command with `sh -c` (stdin, extra env, cancellation). |
 | `internal/store` | Reads/writes runs as JSON. |
 | `internal/mcp` | Exposes `list_workflows`, `run_workflow` (returns at the end or the first wait), `get_run`, `list_runs`, `get_result`, `list_pending`, `answer_step`. |
-| `internal/ui` | One Bubble Tea session: runs sidebar, live run view, input box (`/` picker → inputs). `input.go` is the pure input state machine, `model.go` the session and background runs, `view.go` the rendering. |
+| `internal/ui` | One Bubble Tea session: three focusable panes (runs, steps, output) and modal overlays. `model.go` is the session, focus and background runs, `keys.go` the key bindings (one set for the handlers, the help bar and the help overlay), `palette.go`/`form.go`/`gate.go`/`overlay.go` the overlays, `view*.go` the rendering. |
 
 ## Flow of a run
 1. `app.Run` loads and validates the workflow, resolves params (defaults, required, unknown keys).
@@ -79,7 +79,13 @@ child is left as stored (nothing stops it).
 ## The TUI session
 Each started workflow runs in its own goroutine and streams run snapshots over a channel; every
 snapshot is a message tagged with the run's key, so several runs can be live at once while one is
-shown. Stored runs of earlier sessions are loaded read-only. Quitting cancels all live runs.
+shown. Stored runs of earlier sessions are loaded read-only. Quitting cancels all live runs, after a
+confirmation. Snapshots are sent through `dropOldestSender`, so the engine never blocks on a slow UI.
+
+Keys go to the top overlay if there is one, else to the focused pane (see `docs/TUI.md`). Whether a
+question is answered is derived from its identity (`runView.gateID` vs `answered`), so it survives
+dropped snapshots; the gate dock opens and closes by itself from the selected run's state
+(`Model.syncGate`). `View()` is always exactly `height` lines of at most `width` cells.
 
 ## Design rules
 - `engine` depends only on small interfaces (`Executor`, `Saver`); `ui` only on `Backend`. Tests use fakes.

@@ -1,5 +1,9 @@
 // Package ui is the Bubble Tea front end: one interactive session in which
 // workflows are started and several runs (live or past) can be followed.
+//
+// The screen has three focusable panes (runs, steps, output) and modal
+// overlays (palette, param form, gate, help, confirm). Keys go to the open
+// overlay, otherwise to the focused pane; see docs/TUI.md.
 package ui
 
 import (
@@ -9,6 +13,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ChristophBe/dev-flow/internal/store"
@@ -45,18 +52,35 @@ func tick() tea.Cmd {
 	return tea.Tick(tickInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
+// startReq is returned once a workflow and all its inputs are chosen.
+type startReq struct {
+	workflow string
+	params   map[string]string
+}
+
+// focus is the pane that gets the keys when no overlay is open.
+type focus int
+
+const (
+	focusRuns focus = iota
+	focusSteps
+	focusOutput
+	numFocus
+)
+
 // runView is one entry of the sidebar: a live run of this session or a stored one.
 type runView struct {
 	key       int
 	run       store.Run
-	cursor    int // selected step row
+	cursor    int // selected (visible) step row
 	events    <-chan store.Run
 	cancel    context.CancelFunc
 	live      bool
 	cancelled bool
-	answer    string // text typed for the waiting step
-	answered  string // identity (gateID) of the last question answered here
-	follow    bool   // the cursor tracks the step that is running
+	answered  string          // identity (gateID) of the last question answered here
+	dismissed string          // identity (gateID) of the question whose dock was closed with esc
+	follow    bool            // the cursor tracks the step that is running
+	collapsed map[string]bool // step paths whose children are hidden
 }
 
 // activeRow is the index of the row of the step the run is working on: the
@@ -68,6 +92,39 @@ func activeRow(rows []store.Row) int {
 		}
 	}
 	return -1
+}
+
+// rows are the step rows shown: all, minus the children of collapsed steps.
+func (rv *runView) rows() []store.Row {
+	all := rv.run.Rows()
+	if len(rv.collapsed) == 0 {
+		return all
+	}
+	out := make([]store.Row, 0, len(all))
+	skip := -1 // depth of the collapsed row whose children are skipped
+	for _, r := range all {
+		if skip >= 0 && r.Depth > skip {
+			continue
+		}
+		skip = -1
+		out = append(out, r)
+		if rv.collapsed[r.Path] {
+			skip = r.Depth
+		}
+	}
+	return out
+}
+
+// hasChildren reports whether the row at path has nested rows (loop
+// iterations, branches, deferred steps).
+func (rv *runView) hasChildren(path string) bool {
+	all := rv.run.Rows()
+	for i, r := range all {
+		if r.Path == path {
+			return i+1 < len(all) && all[i+1].Depth > r.Depth
+		}
+	}
+	return false
 }
 
 // gateID identifies the question a run currently waits on: step path (which
@@ -115,19 +172,37 @@ func (rv *runView) waiting() (store.StepResult, bool) {
 	return store.StepResult{ID: g.Step, Status: store.Waiting, Kind: g.Kind, Question: g.Question, Default: g.Default}, true
 }
 
+// needsAnswer is true for a live run with a question that is not answered yet.
+func (rv *runView) needsAnswer() bool {
+	_, ok := rv.waiting()
+	return ok && !rv.sent()
+}
+
 // Model is the session state.
 type Model struct {
 	backend   Backend
 	workflows []workflow.Workflow
 	runs      []*runView // newest first
-	sel       int        // selected run
-	in        input
+	sel       int        // selected run (index into runs)
 	nextKey   int
 	width     int
 	height    int
 	frame     int    // spinner frame
 	ticking   bool   // a tick is scheduled
 	title     string // the window title last set
+
+	focus    focus
+	full     bool      // the output fills the screen
+	overlays []overlay // modal stack; the last one gets the keys
+	notice   string    // one-line message in the status bar
+
+	vp     viewport.Model // the selected step's output
+	vpKey  string         // run and step shown in vp
+	vpText string         // wrapped content of vp
+
+	fq           textinput.Model // run filter text
+	filtering    bool            // the filter text is being edited
+	statusFilter int             // index into statusFilters
 }
 
 // anyLive reports whether a run of this session is still going.
@@ -214,7 +289,12 @@ func New(b Backend) (Model, error) {
 	if err != nil {
 		return Model{}, err
 	}
-	m := Model{backend: b, workflows: ws, width: 100, height: 30, title: baseTitle}
+	m := Model{backend: b, workflows: ws, width: 100, height: 30, title: baseTitle, focus: focusRuns}
+	m.vp = viewport.New(10, 5)
+	m.vp.MouseWheelEnabled = true
+	m.fq = textinput.New()
+	m.fq.Prompt = ""
+	m.fq.Placeholder = "name or status"
 	for _, r := range past {
 		m.runs = append(m.runs, &runView{key: m.nextKey, run: r})
 		m.nextKey++
@@ -228,11 +308,9 @@ func (m Model) Init() tea.Cmd { return tea.SetWindowTitle(baseTitle) }
 // Update implements tea.Model. After every message the window title follows
 // the selected run; it is only sent when it changes.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	next, cmd := m.update(msg)
-	nm, ok := next.(Model)
-	if !ok {
-		return next, cmd
-	}
+	nm, cmd := m.update(msg)
+	nm.syncGate()
+	nm.syncOutput()
 	if t := nm.windowTitle(); t != nm.title {
 		nm.title = t
 		cmd = tea.Batch(cmd, tea.SetWindowTitle(t))
@@ -240,7 +318,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return nm, cmd
 }
 
-func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -254,7 +332,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case runMsg:
 		if rv := m.find(msg.key); rv != nil {
 			rv.run = msg.run
-			if i := activeRow(rv.run.Rows()); rv.follow && i >= 0 {
+			if i := activeRow(rv.rows()); rv.follow && i >= 0 {
 				rv.cursor = i
 			}
 			return m, waitRun(rv.key, rv.events)
@@ -265,6 +343,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.KeyMsg:
 		return m.handleKey(msg)
+	case tea.MouseMsg:
+		m.wheel(msg)
 	}
 	return m, nil
 }
@@ -278,129 +358,422 @@ func (m Model) find(key int) *runView {
 	return nil
 }
 
+// selected is the selected run; nil if there is none or the filter hides it.
 func (m Model) selected() *runView {
-	if m.sel < len(m.runs) {
+	if m.sel < len(m.runs) && m.matches(m.runs[m.sel]) {
 		return m.runs[m.sel]
 	}
 	return nil
 }
 
+// top is the overlay that gets the keys, nil if there is none.
+func (m Model) top() overlay {
+	if n := len(m.overlays); n > 0 {
+		return m.overlays[n-1]
+	}
+	return nil
+}
+
+func (m *Model) push(o overlay) { m.overlays = append(m.overlays, o) }
+
+func (m *Model) pop() {
+	if n := len(m.overlays); n > 0 {
+		m.overlays = m.overlays[:n-1]
+	}
+}
+
+// move selects the next (d=1) or previous run that the filter shows.
 func (m *Model) move(d int) {
-	if n := len(m.runs); n > 0 {
-		m.sel = (m.sel + d + n) % n
+	vis := m.visible()
+	if len(vis) == 0 {
+		return
 	}
+	pos := 0
+	for i, idx := range vis {
+		if idx == m.sel {
+			pos = i
+		}
+	}
+	m.sel = vis[(pos+d+len(vis))%len(vis)]
 }
 
-func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch k.String() {
-	case "ctrl+c":
-		for _, rv := range m.runs {
-			rv.stop()
+func (m *Model) moveFocus(d int) {
+	m.focus = focus((int(m.focus) + d + int(numFocus)) % int(numFocus))
+}
+
+func (m Model) handleKey(k tea.KeyMsg) (Model, tea.Cmd) {
+	m.notice = ""
+	if k.String() == "ctrl+c" {
+		if c, ok := m.top().(*confirm); !ok || !c.quit {
+			return m.quitRequest()
 		}
-		// the title is restored by RestoreTitle, which the caller of the program
-		// runs on every way out, not only this one
-		return m, tea.Quit
-	case "ctrl+x":
+	}
+	if o := m.top(); o != nil {
+		cmd := o.update(&m, k)
+		return m, cmd
+	}
+	if m.filtering {
+		m.filterKey(k)
+		return m, nil
+	}
+	if m.full {
+		m.fullKey(k)
+		return m, nil
+	}
+	switch {
+	case key.Matches(k, keys.Quit):
+		return m.quitRequest()
+	case key.Matches(k, keys.Help):
+		m.push(&helpOverlay{})
+		return m, nil
+	case key.Matches(k, keys.New):
+		m.openPalette()
+		return m, nil
+	case k.String() == "/":
+		if m.focus == focusRuns {
+			m.filtering = true
+			m.fq.Focus()
+		} else {
+			m.openPalette()
+		}
+		return m, nil
+	case key.Matches(k, keys.Cancel):
+		m.askCancel()
+		return m, nil
+	case key.Matches(k, keys.Rerun):
+		return m.rerun()
+	case key.Matches(k, keys.Reopen):
 		if rv := m.selected(); rv != nil {
-			rv.stop()
+			rv.dismissed = ""
 		}
 		return m, nil
-	case "ctrl+n":
-		m.move(1)
+	case key.Matches(k, keys.NextWait):
+		m.jumpWait(1)
 		return m, nil
-	case "ctrl+p":
-		m.move(-1)
+	case key.Matches(k, keys.PrevWait):
+		m.jumpWait(-1)
+		return m, nil
+	case key.Matches(k, keys.Status):
+		m.statusFilter = (m.statusFilter + 1) % len(statusFilters)
+		m.fixSel()
+		return m, nil
+	case key.Matches(k, keys.FocusNext):
+		m.moveFocus(1)
+		return m, nil
+	case key.Matches(k, keys.FocusPrev):
+		m.moveFocus(-1)
+		return m, nil
+	case key.Matches(k, keys.FocusLeft):
+		m.focus = max(m.focus-1, focusRuns)
+		return m, nil
+	case key.Matches(k, keys.FocusRight):
+		m.focus = min(m.focus+1, focusOutput)
 		return m, nil
 	}
-	if rv := m.selected(); rv != nil && m.in.mode == modeIdle {
-		if step, ok := rv.waiting(); ok {
-			return m.answerKey(rv, step, k)
-		}
-	}
-	if m.in.mode == modeIdle {
-		switch k.String() {
-		case "tab":
-			m.move(1)
-			return m, nil
-		case "shift+tab":
+	m.paneKey(k)
+	return m, nil
+}
+
+// paneKey handles the keys of the focused pane.
+func (m *Model) paneKey(k tea.KeyMsg) {
+	up, down := key.Matches(k, keys.Up), key.Matches(k, keys.Down)
+	switch m.focus {
+	case focusRuns:
+		switch {
+		case up:
 			m.move(-1)
-			return m, nil
-		case "up", "k":
-			m.moveCursor(-1)
-			return m, nil
-		case "down", "j":
-			m.moveCursor(1)
-			return m, nil
-		}
-	}
-	if req := m.in.key(k, m.workflows); req != nil {
-		return m.start(*req)
-	}
-	return m, nil
-}
-
-// answerKey edits the answer to the waiting step of the selected run; enter sends it.
-// Approve steps: empty, "y" or "yes" approves, any other text rejects with that text as comment.
-func (m Model) answerKey(rv *runView, step store.StepResult, k tea.KeyMsg) (tea.Model, tea.Cmd) {
-	m.in.err = ""
-	switch k.Type {
-	case tea.KeyTab:
-		m.move(1)
-	case tea.KeyShiftTab:
-		m.move(-1)
-	case tea.KeyUp:
-		m.moveCursor(-1)
-	case tea.KeyDown:
-		m.moveCursor(1)
-	case tea.KeyEsc:
-		rv.answer = ""
-	case tea.KeyBackspace:
-		rv.answer = dropLast(rv.answer)
-	case tea.KeyRunes:
-		rv.answer += string(k.Runes)
-	case tea.KeySpace:
-		rv.answer += " "
-	case tea.KeyEnter:
-		if rv.sent() {
-			return m, nil
-		}
-		ans := store.Answer{Text: rv.answer, Approved: true}
-		if step.Kind == "approve" {
-			switch strings.ToLower(strings.TrimSpace(rv.answer)) {
-			case "", "y", "yes":
-				ans.Text = ""
-			default:
-				ans.Approved = false
+		case down:
+			m.move(1)
+		case key.Matches(k, keys.Top), key.Matches(k, keys.Bottom):
+			if vis := m.visible(); len(vis) > 0 {
+				m.sel = vis[0]
+				if key.Matches(k, keys.Bottom) {
+					m.sel = vis[len(vis)-1]
+				}
 			}
+		case key.Matches(k, keys.Full):
+			m.focus = focusSteps
 		}
-		g, _ := rv.gate() // the run that holds the gate: the child for a call step
-		if err := m.backend.Answer(g.Run, g.Step, ans); err != nil {
-			m.in.err = err.Error()
-			return m, nil
+	case focusSteps:
+		rv := m.selected()
+		switch {
+		case up:
+			m.moveCursor(-1)
+		case down:
+			m.moveCursor(1)
+		case key.Matches(k, keys.Top):
+			m.moveCursor(-1 << 20)
+		case key.Matches(k, keys.Bottom):
+			m.moveCursor(1 << 20)
+		case key.Matches(k, keys.Full):
+			m.full = rv != nil
+		case key.Matches(k, keys.Toggle):
+			m.toggleCollapse()
+		case key.Matches(k, keys.Follow):
+			m.followAgain()
+		case key.Matches(k, keys.PageUp), key.Matches(k, keys.PageDown):
+			m.scrollKey(k)
 		}
-		rv.answer = ""
-		rv.answered, _ = rv.gateID()
+	default:
+		switch {
+		case key.Matches(k, keys.Full):
+			m.full = m.selected() != nil
+		case key.Matches(k, keys.Follow):
+			m.followAgain()
+		default:
+			m.scrollKey(k)
+		}
 	}
-	return m, nil
 }
 
-func (m Model) moveCursor(d int) {
+// scrollKey scrolls the output viewport.
+func (m *Model) scrollKey(k tea.KeyMsg) {
+	m.syncOutput()
+	switch {
+	case key.Matches(k, keys.Up):
+		m.vp.ScrollUp(1)
+	case key.Matches(k, keys.Down):
+		m.vp.ScrollDown(1)
+	case key.Matches(k, keys.PageUp):
+		m.vp.PageUp()
+	case key.Matches(k, keys.PageDown):
+		m.vp.PageDown()
+	case key.Matches(k, keys.Top):
+		m.vp.GotoTop()
+	case key.Matches(k, keys.Bottom):
+		m.vp.GotoBottom()
+	}
+}
+
+// fullKey handles the keys of the full-screen output.
+func (m *Model) fullKey(k tea.KeyMsg) {
+	switch {
+	case key.Matches(k, keys.Back), key.Matches(k, keys.Full), key.Matches(k, keys.Quit):
+		m.full = false
+	case key.Matches(k, keys.Help):
+		m.push(&helpOverlay{})
+	case key.Matches(k, keys.Follow):
+		m.followAgain()
+	default:
+		m.scrollKey(k)
+	}
+}
+
+// wheel scrolls the output with the mouse wheel; nothing else uses the mouse.
+func (m *Model) wheel(ev tea.MouseMsg) {
+	if ev.Action != tea.MouseActionPress {
+		return
+	}
+	d := 0
+	switch ev.Button {
+	case tea.MouseButtonWheelUp:
+		d = -3
+	case tea.MouseButtonWheelDown:
+		d = 3
+	default:
+		return
+	}
+	if g, ok := m.top().(*gateOverlay); ok {
+		g.scroll(d)
+		return
+	}
+	if m.top() != nil {
+		return
+	}
+	m.syncOutput()
+	if d < 0 {
+		m.vp.ScrollUp(-d)
+	} else {
+		m.vp.ScrollDown(d)
+	}
+}
+
+func (m *Model) moveCursor(d int) {
 	if rv := m.selected(); rv != nil {
-		rows := rv.run.Rows()
+		rows := rv.rows()
 		rv.cursor = max(min(rv.cursor+d, len(rows)-1), 0)
 		// Follow the running step again once the cursor is back on it.
 		rv.follow = rv.live && rv.cursor == activeRow(rows)
 	}
 }
 
+// followAgain puts the cursor on the running step and tails its output.
+func (m *Model) followAgain() {
+	rv := m.selected()
+	if rv == nil || !rv.live {
+		return
+	}
+	rv.follow = true
+	if i := activeRow(rv.rows()); i >= 0 {
+		rv.cursor = i
+	}
+	m.syncOutput()
+	m.vp.GotoBottom()
+}
+
+// toggleCollapse collapses or expands the loop or parallel step under the cursor.
+func (m *Model) toggleCollapse() {
+	rv := m.selected()
+	if rv == nil {
+		return
+	}
+	rows := rv.rows()
+	if rv.cursor >= len(rows) {
+		return
+	}
+	p := rows[rv.cursor].Path
+	if !rv.hasChildren(p) {
+		return
+	}
+	if rv.collapsed == nil {
+		rv.collapsed = map[string]bool{}
+	}
+	rv.collapsed[p] = !rv.collapsed[p]
+}
+
+// quitRequest quits, after a confirmation if runs are still live.
+func (m Model) quitRequest() (Model, tea.Cmd) {
+	n := 0
+	for _, rv := range m.runs {
+		if rv.live {
+			n++
+		}
+	}
+	if n == 0 {
+		return m, tea.Quit
+	}
+	m.overlays = nil
+	m.push(&confirm{
+		title: "Quit dev-flow?",
+		text:  plural(n, "run", "runs") + " still live. Quitting cancels them.",
+		quit:  true,
+		yes:   func(m *Model) tea.Cmd { return m.quitNow() },
+	})
+	return m, nil
+}
+
+// quitNow cancels every live run and quits. The title is restored by
+// RestoreTitle, which the caller of the program runs on every way out.
+func (m *Model) quitNow() tea.Cmd {
+	for _, rv := range m.runs {
+		rv.stop()
+	}
+	return tea.Quit
+}
+
+// askCancel asks before cancelling the selected live run.
+func (m *Model) askCancel() {
+	rv := m.selected()
+	if rv == nil || !rv.live {
+		m.notice = "no live run selected"
+		return
+	}
+	m.push(&confirm{
+		title: "Cancel run?",
+		text:  runLabel(rv.run, nil) + " is still running. Cancelling stops it.",
+		yes:   func(*Model) tea.Cmd { rv.stop(); return nil },
+	})
+}
+
+// rerun starts the selected run's workflow again, with its params prefilled in the form.
+func (m Model) rerun() (Model, tea.Cmd) {
+	rv := m.selected()
+	if rv == nil {
+		return m, nil
+	}
+	for _, wf := range m.workflows {
+		if wf.Name != rv.run.Workflow {
+			continue
+		}
+		if len(wf.ParamNames()) == 0 {
+			return m, m.startRun(startReq{workflow: wf.Name, params: map[string]string{}})
+		}
+		m.push(newForm(wf, rv.run.Params))
+		return m, nil
+	}
+	m.notice = "workflow " + rv.run.Workflow + " not found"
+	return m, nil
+}
+
+func (m *Model) openPalette() {
+	if len(m.workflows) == 0 {
+		m.notice = "no workflows found in .dev-flow/workflows/"
+		return
+	}
+	m.push(newPalette(m.workflows))
+}
+
+// waitingRuns are the indexes of the runs that need an answer, newest first.
+func (m Model) waitingRuns() []int {
+	var out []int
+	for i, rv := range m.runs {
+		if rv.needsAnswer() {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// jumpWait selects the next (d=1) or previous run that needs an answer and opens its gate.
+func (m *Model) jumpWait(d int) {
+	ws := m.waitingRuns()
+	if len(ws) == 0 {
+		m.notice = "no run is waiting for an answer"
+		return
+	}
+	pos := -1
+	for i, idx := range ws {
+		if idx == m.sel {
+			pos = i
+		}
+	}
+	next := ws[(max(pos, 0)+d+len(ws))%len(ws)]
+	if pos < 0 && d > 0 {
+		next = ws[0]
+	}
+	m.statusFilter, m.filtering = 0, false
+	m.fq.SetValue("")
+	m.sel = next
+	m.runs[next].dismissed = ""
+}
+
+// syncGate keeps the gate dock in step with the selected run: a dock whose
+// question is gone (answered, run switched) is closed, and a dock opens for a
+// waiting run unless the user dismissed this very question or another overlay is open.
+func (m *Model) syncGate() {
+	if g, ok := m.top().(*gateOverlay); ok {
+		rv := m.selected()
+		if rv == nil || rv.key != g.runKey || rv.sent() {
+			m.pop()
+		} else if id, ok := rv.gateID(); !ok || id != g.id {
+			m.pop()
+		}
+	}
+	if m.top() != nil {
+		return
+	}
+	rv := m.selected()
+	if rv == nil {
+		return
+	}
+	id, ok := rv.gateID()
+	if !ok || rv.sent() || rv.dismissed == id {
+		return
+	}
+	if step, ok := rv.waiting(); ok {
+		m.push(newGate(rv, id, step))
+	}
+}
+
 // start runs the workflow in the background and selects the new run.
-func (m Model) start(req startReq) (tea.Model, tea.Cmd) {
+func (m *Model) startRun(req startReq) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := make(chan store.Run, 64)
+	backend := m.backend
 	go func() {
 		defer close(ch)
 		send := dropOldestSender(ctx, ch)
-		if run, err := m.backend.Run(ctx, req.workflow, req.params, send); run.ID == "" && err != nil {
+		if run, err := backend.Run(ctx, req.workflow, req.params, send); run.ID == "" && err != nil {
 			send(store.Run{Workflow: req.workflow, Status: store.Failed, Error: err.Error()})
 		}
 	}()
@@ -411,11 +784,15 @@ func (m Model) start(req startReq) (tea.Model, tea.Cmd) {
 	m.nextKey++
 	m.runs = append([]*runView{rv}, m.runs...)
 	m.sel = 0
+	m.overlays = nil
+	m.statusFilter, m.filtering, m.full = 0, false, false
+	m.fq.SetValue("")
+	m.focus = focusSteps
 	if !m.ticking {
 		m.ticking = true
-		return m, tea.Batch(waitRun(rv.key, ch), tick())
+		return tea.Batch(waitRun(rv.key, ch), tick())
 	}
-	return m, waitRun(rv.key, ch)
+	return waitRun(rv.key, ch)
 }
 
 // dropOldestSender returns a send function that never blocks the engine (and

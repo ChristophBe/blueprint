@@ -200,32 +200,35 @@ func TestEmptyStates(t *testing.T) {
 	if v := d.m.View(); !strings.Contains(v, "No workflows found") {
 		t.Errorf("view:\n%s", v)
 	}
-	d = newDriver(t, newBackend(parse(t, wfPlain)))
-	if v := d.m.View(); !strings.Contains(v, "No runs yet") || !strings.Contains(v, "type / to start") {
+	d.typ("n") // nothing to start
+	if v := d.m.View(); len(d.model().overlays) != 0 || !strings.Contains(v, "no workflows found") {
 		t.Errorf("view:\n%s", v)
 	}
-	// keys with nothing selected must not panic
-	d.keys(kTab, kUp, kDown, tea.KeyMsg{Type: tea.KeyCtrlX}, tea.KeyMsg{Type: tea.KeyCtrlN}, tea.KeyMsg{Type: tea.KeyCtrlP})
+	d = newDriver(t, newBackend(parse(t, wfPlain)))
+	if v := d.m.View(); !strings.Contains(v, "No runs yet") || !strings.Contains(v, "Press n to start") || !strings.Contains(v, "plain") {
+		t.Errorf("view:\n%s", v)
+	}
+	// keys with nothing selected must not panic, in every pane
+	for i := 0; i < 3; i++ {
+		d.keys(kUp, kDown, kCtrlX, kEnter, kPgUp, kPgDown, runes("x"), runes("r"), runes("f"), runes(" "), runes("g"), runes("G"), runes("]"), runes("["), runes("a"), runes("s"))
+		d.keys(kEsc, kTab)
+	}
 }
 
 func TestStartRunFlow(t *testing.T) {
 	b := newBackend(parse(t, wfFlow))
 	d := newDriver(t, b)
-	d.typ("/")
-	if v := d.m.View(); !strings.Contains(v, "/flow") {
-		t.Errorf("picker not shown:\n%s", v)
+	d.typ("n")
+	if v := d.m.View(); !strings.Contains(v, "Start a workflow") || !strings.Contains(v, "flow") {
+		t.Errorf("palette not shown:\n%s", v)
 	}
 	d.typ("flow")
 	d.keys(kEnter)
-	if v := d.m.View(); !strings.Contains(v, "issue ▸") || !strings.Contains(v, "1/2") {
-		t.Errorf("params prompt missing:\n%s", v)
+	if v := d.m.View(); !strings.Contains(v, "issue *") || !strings.Contains(v, "mode") || !strings.Contains(v, "default: fast") {
+		t.Errorf("form missing:\n%s", v)
 	}
 	d.typ("TestFoo")
-	d.keys(kEnter)
-	if v := d.m.View(); !strings.Contains(v, "mode ▸") || !strings.Contains(v, "fast") {
-		t.Errorf("default placeholder missing:\n%s", v)
-	}
-	d.keys(kEnter) // use default, starts the run
+	d.keys(kCtrlS) // mode keeps its default
 	d.until(contains("step"))
 	b.release("flow")
 	v := d.until(contains("output of flow-1"))
@@ -234,6 +237,9 @@ func TestStartRunFlow(t *testing.T) {
 	}
 	if got := d.model().runs[0].run.Params; got["issue"] != "TestFoo" || got["mode"] != "fast" {
 		t.Errorf("params = %v", got)
+	}
+	if len(d.model().overlays) != 0 {
+		t.Error("overlays must be closed after the start")
 	}
 }
 
@@ -244,10 +250,7 @@ func TestDeferBodyRenderedNested(t *testing.T) {
 		{ID: "never", Status: store.Skipped},
 	}
 	d := newDriver(t, b)
-	d.typ("/flow")
-	d.keys(kEnter)
-	d.typ("T")
-	d.keys(kEnter, kEnter)
+	d.start("flow", "T")
 	d.until(contains("step"))
 	b.release("flow")
 	v := d.until(contains("inner"))
@@ -271,19 +274,22 @@ func TestDeferBodyRenderedNested(t *testing.T) {
 func TestConcurrentRunsAndSwitching(t *testing.T) {
 	b := newBackend(parse(t, wfPlain, wfFlaky))
 	d := newDriver(t, b)
-	start := func(name string) { d.typ("/" + name); d.keys(kEnter) }
 
-	start("plain")
-	d.until(contains("plain-1"))
-	start("flaky-flow")
-	d.until(contains("flaky-flow-2"))
+	d.start("plain")
+	d.untilRun("plain-1")
+	d.start("flaky-flow")
+	d.untilRun("flaky-flow-2")
 	if m := d.model(); len(m.runs) != 2 || m.runs[0].run.Workflow != "flaky-flow" || m.sel != 0 {
 		t.Fatalf("new run must be first and selected: %+v", m.runs)
 	}
 
-	d.keys(kTab) // to the older run
+	d.keys(kShiftTab) // steps -> runs (the focus ring is runs, steps, output)
+	if d.model().focus != focusRuns {
+		t.Fatalf("focus = %v", d.model().focus)
+	}
+	d.keys(kDown) // to the older run
 	if d.model().selected().run.Workflow != "plain" {
-		t.Fatal("tab must select the older run")
+		t.Fatal("down in the runs pane must select the older run")
 	}
 	b.release("plain") // finishes while the other is still running
 	v := d.until(contains("output of plain-1"))
@@ -293,23 +299,29 @@ func TestConcurrentRunsAndSwitching(t *testing.T) {
 	if d.model().runs[0].run.Status != store.Running {
 		t.Errorf("other run state = %s", d.model().runs[0].run.Status)
 	}
-	d.keys(tea.KeyMsg{Type: tea.KeyShiftTab}) // back
-	d.until(contains("flaky-flow-2"))
+	d.keys(kUp) // back
 	b.release("flaky-flow")
 	d.until(contains("output of flaky-flow-2"))
-	d.keys(tea.KeyMsg{Type: tea.KeyCtrlN}, tea.KeyMsg{Type: tea.KeyCtrlP})
 	if d.model().sel != 0 {
 		t.Errorf("sel = %d", d.model().sel)
 	}
 }
 
-func TestCancelSelectedRun(t *testing.T) {
+func TestCancelSelectedRunAsksFirst(t *testing.T) {
 	b := newBackend(parse(t, wfPlain))
 	d := newDriver(t, b)
-	d.typ("/plain")
-	d.keys(kEnter)
-	d.until(contains("plain-1"))
-	d.keys(tea.KeyMsg{Type: tea.KeyCtrlX})
+	d.start("plain")
+	d.untilRun("plain-1")
+	d.typ("x")
+	if v := d.m.View(); !strings.Contains(v, "Cancel run?") || d.model().runs[0].cancelled {
+		t.Fatalf("no confirmation:\n%s", v)
+	}
+	d.typ("n") // no
+	if d.model().runs[0].cancelled || len(d.model().overlays) != 0 {
+		t.Fatal("n must keep the run")
+	}
+	d.keys(kCtrlX)
+	d.typ("y")
 	v := d.until(contains("cancelled"))
 	if !d.model().runs[0].cancelled || d.model().runs[0].live {
 		t.Errorf("run = %+v", d.model().runs[0])
@@ -319,15 +331,20 @@ func TestCancelSelectedRun(t *testing.T) {
 	}
 }
 
-func TestQuitCancelsAllRuns(t *testing.T) {
+func TestQuitCancelsAllRunsAfterConfirmation(t *testing.T) {
 	b := newBackend(parse(t, wfPlain, wfFlaky))
 	d := newDriver(t, b)
 	for _, n := range []string{"plain", "flaky-flow"} {
-		d.typ("/" + n)
-		d.keys(kEnter)
-		d.until(contains(n + "-"))
+		d.start(n)
+		d.untilRun(n + "-" + fmt.Sprint(len(d.model().runs)))
 	}
-	cmd := d.send(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd := d.send(kCtrlC); cmd != nil {
+		t.Fatal("quit with live runs must ask first")
+	}
+	if v := d.m.View(); !strings.Contains(v, "Quit dev-flow?") || !strings.Contains(v, "2 runs") {
+		t.Errorf("view:\n%s", v)
+	}
+	cmd := d.send(kCtrlC) // ctrl+c again confirms
 	if cmd == nil {
 		t.Fatal("expected quit cmd")
 	}
@@ -343,12 +360,33 @@ func TestQuitCancelsAllRuns(t *testing.T) {
 	}
 }
 
+func TestQuitWithoutLiveRunsIsImmediate(t *testing.T) {
+	d := newDriver(t, newBackend(parse(t, wfPlain)))
+	if cmd := d.send(kCtrlC); cmd == nil {
+		t.Error("expected quit cmd")
+	}
+	d = newDriver(t, newBackend(parse(t, wfPlain)))
+	d.typ("n")
+	if cmd := d.send(kCtrlC); cmd == nil { // also out of an overlay
+		t.Error("expected quit cmd")
+	}
+	// "n" declines the confirmation and keeps everything
+	b := newBackend(parse(t, wfPlain))
+	d = newDriver(t, b)
+	d.start("plain")
+	d.untilRun("plain-1")
+	d.typ("q")
+	d.typ("n")
+	if len(d.model().overlays) != 0 || !d.model().runs[0].live {
+		t.Error("declined quit must change nothing")
+	}
+}
+
 func TestStartFailureShownAsFailedRun(t *testing.T) {
 	b := newBackend(parse(t, wfPlain))
 	b.runErr = errors.New("missing required param")
 	d := newDriver(t, b)
-	d.typ("/plain")
-	d.keys(kEnter)
+	d.start("plain")
 	d.until(contains("missing required param"))
 	if d.model().runs[0].run.Status != store.Failed {
 		t.Error("run must be failed")
@@ -374,22 +412,27 @@ func TestPastRunsAreReadOnly(t *testing.T) {
 			t.Errorf("view missing %q:\n%s", want, v)
 		}
 	}
-	d.keys(tea.KeyMsg{Type: tea.KeyCtrlX}) // nothing live: no-op
-	d.keys(kDown, kDown, kDown, kDown)     // rows: retry, check, extra -> clamped
-	if got := d.model().selected().cursor; got != 2 {
-		t.Errorf("cursor = %d, want 2", got)
+	d.keys(kCtrlX) // nothing live: no confirmation
+	if len(d.model().overlays) != 0 {
+		t.Error("a stored run cannot be cancelled")
+	}
+	rows := len(loop.Rows())
+	d.keys(kTab, kDown, kDown, kDown, kDown, kDown, kDown) // steps pane, clamped to the last row
+	if got := d.model().selected().cursor; got != rows-1 {
+		t.Errorf("cursor = %d, want %d", got, rows-1)
 	}
 	d.keys(kUp)
 	if v := d.m.View(); !strings.Contains(v, "all green") {
 		t.Errorf("inner step output not shown:\n%s", v)
 	}
-	d.keys(kTab)
+	cursor := d.model().selected().cursor
+	d.keys(kShiftTab, kDown) // to the second run
 	if v := d.m.View(); !strings.Contains(v, "boom") {
 		t.Errorf("failed run error not shown:\n%s", v)
 	}
 	// each run keeps its own step cursor
-	d.keys(kTab)
-	if got := d.model().selected().cursor; got != 1 {
+	d.keys(kUp)
+	if got := d.model().selected().cursor; got != cursor {
 		t.Errorf("cursor not kept per run: %d", got)
 	}
 }
@@ -400,47 +443,66 @@ func TestLayoutFitsTerminal(t *testing.T) {
 	b.past = []store.Run{{ID: "old", Workflow: "plain", Status: store.Success, Started: time.Now(),
 		Steps: []store.StepResult{{ID: "a", Status: store.Success, Output: strings.Repeat("line\n", 100) + long}}}}
 	d := newDriver(t, b)
-	d.typ("/")
 
-	for _, size := range [][2]int{{100, 30}, {60, 20}, {40, 12}, {20, 8}} {
+	for _, size := range [][2]int{{120, 30}, {100, 30}, {80, 24}, {60, 20}, {50, 16}, {40, 12}, {20, 8}} {
 		d.send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		lines := strings.Split(d.m.View(), "\n")
-		if len(lines) != size[1] {
-			t.Errorf("%v: %d lines, want %d", size, len(lines), size[1])
-		}
-		for i, l := range lines {
-			if w := ansi.StringWidth(l); w > size[0] {
-				t.Errorf("%v: line %d is %d cells wide: %q", size, i, w, l)
+		for _, name := range []string{"panes", "palette", "form", "help", "full"} {
+			switch name {
+			case "palette":
+				d.typ("n")
+			case "form":
+				d.typ("flow")
+				d.keys(kEnter)
+			case "help":
+				d.keys(kEsc, kEsc)
+				d.typ("?")
+			case "full":
+				d.keys(kEsc)
+				d.keys(kTab, kEnter)
+			}
+			lines := strings.Split(d.m.View(), "\n")
+			if len(lines) != size[1] {
+				t.Errorf("%v %s: %d lines, want %d", size, name, len(lines), size[1])
+			}
+			for i, l := range lines {
+				if w := ansi.StringWidth(l); w > size[0] {
+					t.Errorf("%v %s: line %d is %d cells wide: %q", size, name, i, w, l)
+				}
 			}
 		}
+		d.keys(kEsc) // leave full screen
+		d.keys(kShiftTab)
 	}
 	if v := d.m.View(); strings.Contains(v, "\x1b[31m") || strings.Contains(v, "\r") || strings.Contains(v, "\t") {
 		t.Error("command output must be sanitised")
 	}
 }
 
-func TestParamsErrorShownInLayout(t *testing.T) {
+func TestFormErrorShownAndEscGoesBack(t *testing.T) {
 	d := newDriver(t, newBackend(parse(t, wfFlow)))
-	d.typ("/flow")
-	d.keys(kEnter, kEnter)
+	d.typ("n")
+	d.typ("flow")
+	d.keys(kEnter, kCtrlS)
 	if v := d.m.View(); !strings.Contains(v, "issue is required") {
 		t.Errorf("view:\n%s", v)
 	}
 	d.keys(kEsc)
-	if v := d.m.View(); strings.Contains(v, "required") || !strings.Contains(v, "type / to start") {
-		t.Errorf("esc must return to idle:\n%s", v)
+	if v := d.m.View(); !strings.Contains(v, "Start a workflow") || !strings.Contains(v, "flow") {
+		t.Errorf("esc must return to the palette with its filter:\n%s", v)
+	}
+	d.keys(kEsc)
+	if v := d.m.View(); strings.Contains(v, "required") || !strings.Contains(v, "Press n to start") {
+		t.Errorf("second esc must close the palette:\n%s", v)
 	}
 }
 
-func TestTail(t *testing.T) {
-	if got := tail("a\nb\nc\nd\n", 3); got != "…\nc\nd" {
-		t.Errorf("tail = %q", got)
-	}
-	if got := tail("a\nb", 5); got != "a\nb" {
-		t.Errorf("tail = %q", got)
-	}
-	if got := tail("a\nb", 0); got != "…" {
-		t.Errorf("tail = %q", got)
+func TestPaletteNoMatch(t *testing.T) {
+	d := newDriver(t, newBackend(parse(t, wfFlow)))
+	d.typ("n")
+	d.typ("nope")
+	d.keys(kEnter)
+	if v := d.m.View(); !strings.Contains(v, "no workflow matches") || len(d.model().overlays) != 1 {
+		t.Errorf("view:\n%s", v)
 	}
 }
 
@@ -452,9 +514,8 @@ const (
 func startAsk(t *testing.T, b *fakeBackend, name string) *driver {
 	t.Helper()
 	d := newDriver(t, b)
-	d.typ("/" + name)
-	d.keys(kEnter)
-	d.until(contains("? gate (" + strings.TrimPrefix(name, "ask-") + ")"))
+	d.start(name)
+	d.until(contains("Really " + strings.TrimPrefix(name, "ask-") + "?"))
 	return d
 }
 
@@ -462,69 +523,108 @@ func TestInputStepIsAnsweredInTheTUI(t *testing.T) {
 	b := newBackend(parse(t, wfAskInput))
 	d := startAsk(t, b, "ask-input")
 	v := d.m.View()
-	if !strings.Contains(v, "Really input?") || !strings.Contains(v, "input ▸") || !strings.Contains(v, "dflt") || !strings.Contains(v, "?") {
-		t.Errorf("question/prompt missing:\n%s", v)
+	if !strings.Contains(v, "Really input?") || !strings.Contains(v, "answer:") || !strings.Contains(v, "dflt") || !strings.Contains(v, "1 of 1 waiting") {
+		t.Errorf("question/answer box missing:\n%s", v)
 	}
-	// "/" is text while a question is open, not the workflow picker
+	// "n" and "/" are text while the dock is open, not commands
 	d.typ("/fix it")
-	d.keys(tea.KeyMsg{Type: tea.KeyBackspace})
-	if v := d.m.View(); !strings.Contains(v, "input ▸ /fix i█") {
+	d.keys(kBksp)
+	if v := d.m.View(); !strings.Contains(v, "/fix i") {
 		t.Errorf("typed text missing:\n%s", v)
 	}
-	d.keys(kEsc)
+	d.keys(kEsc) // dismisses the dock; the run keeps waiting
+	if v := d.m.View(); strings.Contains(v, "answer:") || !strings.Contains(v, "press a") {
+		t.Errorf("dock must be closed with a hint to reopen:\n%s", v)
+	}
+	d.typ("a") // reopens it
+	if v := d.m.View(); !strings.Contains(v, "answer:") {
+		t.Fatalf("dock not reopened:\n%s", v)
+	}
 	d.typ("use x")
-	d.keys(tea.KeyMsg{Type: tea.KeySpace})
+	d.keys(kAltEnter) // a new line
 	d.typ("now")
 	d.keys(kEnter)
 	got := <-b.answers
-	if got.run != "ask-input-1" || got.step != "gate" || got.ans.Text != "use x now" || !got.ans.Approved {
+	if got.run != "ask-input-1" || got.step != "gate" || got.ans.Text != "use x\nnow" || !got.ans.Approved {
 		t.Errorf("answer = %+v", got)
 	}
-	d.until(contains("got:use x now"))
-	if v := d.m.View(); !strings.Contains(v, "type / to start") {
-		t.Errorf("finished run must give back the normal prompt:\n%s", v)
+	d.until(contains("got:use x"))
+	if len(d.model().overlays) != 0 {
+		t.Error("the dock must close for a finished run")
+	}
+}
+
+func TestInputDefaultIsUsedForAnEmptyAnswer(t *testing.T) {
+	b := newBackend(parse(t, wfAskInput))
+	d := startAsk(t, b, "ask-input")
+	d.keys(kCtrlS) // the engine turns an empty answer into the step's default
+	if got := <-b.answers; got.ans.Text != "" || !got.ans.Approved {
+		t.Errorf("answer = %+v", got)
 	}
 }
 
 func TestApproveStepApproveAndReject(t *testing.T) {
 	for _, tc := range []struct {
-		typed    string
+		keys     []tea.KeyMsg
 		approved bool
 		text     string
-	}{{"", true, ""}, {"y", true, ""}, {"Yes", true, ""}, {"needs tests", false, "needs tests"}} {
+	}{
+		{[]tea.KeyMsg{runes("a")}, true, ""},
+		{[]tea.KeyMsg{runes("r"), runes("needs tests"), kEnter}, false, "needs tests"},
+		{[]tea.KeyMsg{runes("r"), runes("l1"), kAltEnter, runes("l2"), kCtrlS}, false, "l1\nl2"},
+	} {
 		b := newBackend(parse(t, wfAskApprove))
 		d := startAsk(t, b, "ask-approve")
-		if v := d.m.View(); !strings.Contains(v, "enter = approve") {
-			t.Errorf("hint missing:\n%s", v)
+		if v := d.m.View(); !strings.Contains(v, "[a]pprove") || !strings.Contains(v, "[r]eject with feedback") {
+			t.Errorf("buttons missing:\n%s", v)
 		}
-		d.typ(tc.typed)
-		d.keys(kEnter)
+		d.keys(kEnter) // no magic: enter does not approve
+		d.keys(runes("y"))
+		select {
+		case got := <-b.answers:
+			t.Fatalf("answered without a decision: %+v", got)
+		default:
+		}
+		d.keys(tc.keys...)
 		got := <-b.answers
 		if got.ans.Approved != tc.approved || got.ans.Text != tc.text {
-			t.Errorf("typed %q: answer = %+v", tc.typed, got)
+			t.Errorf("keys %v: answer = %+v", tc.keys, got)
 		}
-		d.until(contains("got:" + tc.text))
+		d.until(contains("got:" + strings.Split(tc.text, "\n")[0]))
 	}
 }
 
-func TestAnswerErrorAndDoubleEnter(t *testing.T) {
+func TestRejectCanBeCancelledWithEsc(t *testing.T) {
+	b := newBackend(parse(t, wfAskApprove))
+	d := startAsk(t, b, "ask-approve")
+	d.keys(runes("r"))
+	if v := d.m.View(); !strings.Contains(v, "feedback") {
+		t.Fatalf("view:\n%s", v)
+	}
+	d.keys(kEsc) // back to the buttons, the dock stays
+	if v := d.m.View(); !strings.Contains(v, "[a]pprove") {
+		t.Errorf("view:\n%s", v)
+	}
+}
+
+func TestAnswerErrorAndNoDoubleSend(t *testing.T) {
 	b := newBackend(parse(t, wfAskInput))
 	b.answerErr = errors.New("disk full")
 	d := startAsk(t, b, "ask-input")
 	d.typ("x")
 	d.keys(kEnter)
-	if v := d.m.View(); !strings.Contains(v, "disk full") || !strings.Contains(v, "input ▸ x") {
-		t.Errorf("error must be shown and the text kept:\n%s", v)
+	if v := d.m.View(); !strings.Contains(v, "disk full") || !strings.Contains(v, "answer:") {
+		t.Errorf("error must be shown and the dock kept:\n%s", v)
 	}
 	b.answerErr = nil
 	d.keys(kEnter)
-	d.keys(kEnter) // the engine has not moved on yet: no second answer
+	d.keys(kCtrlS) // the engine has not moved on yet: no second answer
+	d.typ("a")
+	d.keys(kEnter)
 	if got := <-b.answers; got.ans.Text != "x" {
 		t.Errorf("answer = %+v", got)
 	}
-	if v := d.m.View(); !strings.Contains(v, "answered") && !strings.Contains(v, "got:x") {
-		t.Errorf("view:\n%s", v)
-	}
+	d.until(contains("got:x"))
 	select {
 	case extra := <-b.answers:
 		t.Errorf("second answer sent: %+v", extra)
@@ -535,33 +635,47 @@ func TestAnswerErrorAndDoubleEnter(t *testing.T) {
 func TestWaitingRunKeepsNavigationAndCancel(t *testing.T) {
 	b := newBackend(parse(t, wfAskInput, wfPlain))
 	d := startAsk(t, b, "ask-input")
-	d.typ("/plain")
 	d.keys(kEsc)
-	// switching runs works while waiting; the other run has the normal prompt
-	d.typ("/plain")
-	d.keys(tea.KeyMsg{Type: tea.KeyCtrlX}) // cancels the waiting run
+	d.start("plain") // starting works while another run waits
+	d.untilRun("plain-2")
+	if d.model().runs[0].run.Workflow != "plain" {
+		t.Fatal("the new run must be selected")
+	}
+	if v := d.m.View(); !strings.Contains(v, "1 run needs answer") {
+		t.Errorf("status bar must flag the waiting run:\n%s", v)
+	}
+	d.typ("]") // jumps to the waiting run and opens its dock
+	if m := d.model(); m.selected().run.Workflow != "ask-input" || m.top() == nil {
+		t.Fatalf("] must select the waiting run and open the dock: sel %d", m.sel)
+	}
+	d.keys(kEsc)
+	d.typ("x") // cancel the waiting run, with confirmation
+	d.typ("y")
 	d.until(contains("cancelled"))
 	// a past waiting run (other process) is read only: nothing to answer
 	b2 := newBackend(nil)
 	b2.past = []store.Run{{ID: "old", Workflow: "x", Status: store.Running, Steps: []store.StepResult{{ID: "gate", Status: store.Waiting, Kind: "input", Question: "q"}}}}
 	d2 := newDriver(t, b2)
-	if v := d2.m.View(); strings.Contains(v, "input ▸") {
-		t.Errorf("past run must not offer an answer line:\n%s", v)
+	d2.keys(kEsc)
+	if v := d2.m.View(); strings.Contains(v, "answer:") || len(d2.model().overlays) != 0 {
+		t.Errorf("past run must not offer an answer box:\n%s", v)
 	}
 }
 
 func TestWaitingLayoutFitsSmallTerminals(t *testing.T) {
-	b := newBackend(parse(t, wfAskApprove))
-	d := startAsk(t, b, "ask-approve")
-	for _, size := range [][2]int{{80, 24}, {40, 10}, {20, 8}, {120, 40}} {
-		d.send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		lines := strings.Split(d.m.View(), "\n")
-		if len(lines) != max(size[1], 8) {
-			t.Errorf("%v: %d lines", size, len(lines))
-		}
-		for _, l := range lines {
-			if ansi.StringWidth(l) > max(size[0], 20) {
-				t.Errorf("%v: line too wide (%d): %q", size, ansi.StringWidth(l), l)
+	for _, name := range []string{"ask-approve", "ask-input"} {
+		b := newBackend(parse(t, wfAskApprove, wfAskInput))
+		d := startAsk(t, b, name)
+		for _, size := range [][2]int{{80, 24}, {40, 10}, {20, 8}, {120, 40}} {
+			d.send(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+			lines := strings.Split(d.m.View(), "\n")
+			if len(lines) != max(size[1], 8) {
+				t.Errorf("%s %v: %d lines", name, size, len(lines))
+			}
+			for _, l := range lines {
+				if ansi.StringWidth(l) > max(size[0], 20) {
+					t.Errorf("%s %v: line too wide (%d): %q", name, size, ansi.StringWidth(l), l)
+				}
 			}
 		}
 	}

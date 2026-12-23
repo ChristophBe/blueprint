@@ -15,10 +15,10 @@ func TestLongRunNameKeepsElapsedTimeInSidebar(t *testing.T) {
 	run.Name = strings.Repeat("very long name ", 20)
 	m, _ := liveModel(t, run)
 	lines := m.sidebar(30, 10)
-	if len(lines) < 2 || !strings.Contains(lines[1], "5s") || !strings.Contains(lines[1], "…") {
+	if len(lines) < 1 || !strings.Contains(lines[0], "5s") || !strings.Contains(lines[0], "…") {
 		t.Errorf("sidebar line = %q", lines)
 	}
-	if w := ansi.StringWidth(lines[1]); w > 30 {
+	if w := ansi.StringWidth(lines[0]); w > 30 {
 		t.Errorf("line is %d cells wide", w)
 	}
 }
