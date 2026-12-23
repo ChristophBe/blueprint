@@ -39,6 +39,7 @@ esac
 const fakeGH = `#!/bin/sh
 echo "$@" >> "$FAKE_DIR/gh.log"
 case "$1 $2" in
+  "auth status") exit 0 ;;
   "pr checks")
     if [ "$CI_NONE" = 1 ]; then echo "no checks reported on the '$3' branch"; exit 1; fi
     case "$*" in
@@ -315,7 +316,7 @@ func TestDevelopFailingTestsStopBeforePush(t *testing.T) {
 	if got := git(t, p.origin, "branch", "--list", "feature/*"); got != "" {
 		t.Errorf("nothing may be pushed: %q", got)
 	}
-	if gh := p.read("gh.log"); gh != "" {
+	if gh := strings.ReplaceAll(p.read("gh.log"), "auth status\n", ""); gh != "" { // preflight only checks the login
 		t.Errorf("gh must not be called: %q", gh)
 	}
 	// the worktree is kept for inspection
@@ -418,7 +419,7 @@ func TestDevelopNoHintGivesUpAndKeepsWorktree(t *testing.T) {
 	if _, err := os.Stat(p.worktree(r)); err != nil {
 		t.Errorf("worktree must be kept: %v", err)
 	}
-	if gh := p.read("gh.log"); gh != "" {
+	if gh := strings.ReplaceAll(p.read("gh.log"), "auth status\n", ""); gh != "" { // preflight only checks the login
 		t.Errorf("no PR expected: %q", gh)
 	}
 }
@@ -561,5 +562,34 @@ func TestDevelopReviewFixesAreTestedAndRepaired(t *testing.T) {
 	}
 	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "Fix failing tests") {
 		t.Errorf("the repair of the review change was not committed:\n%s", got)
+	}
+}
+
+func TestDevelopRunNameAndPreflight(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	code, r := p.run(nil)
+	if code != 0 || r.Status != store.Success {
+		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	if r.Name != "develop: Add a greeting" {
+		t.Errorf("run name = %q", r.Name)
+	}
+	if s, _ := r.Step("preflight"); s.Status != store.Success {
+		t.Errorf("preflight = %+v", s)
+	}
+}
+
+func TestDevelopTakenBranchFailsEarly(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	git(t, p.dir, "branch", "feature/add-greeting")
+	code, r := p.run(nil)
+	if code == 0 || r.Status != store.Failed {
+		t.Fatalf("code %d run %s", code, r.Status)
+	}
+	if s, _ := r.Step("branch_free"); s.Status != store.Failed {
+		t.Errorf("branch_free = %+v", s)
+	}
+	if s, _ := r.Step("implement"); s.Status == store.Success {
+		t.Errorf("nothing may be built: %+v", s)
 	}
 }
