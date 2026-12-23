@@ -205,17 +205,27 @@ func (r Run) WaitingSteps() []StepResult {
 	return out
 }
 
-// Gate returns the gate the run is blocked on: its own waiting step, or one of
-// a called run, however deeply nested.
-func (r Run) Gate() (Gate, bool) {
+// Gates returns every gate the run is blocked on, in display order: its own
+// waiting steps and one gate per call step whose child waits (a child with
+// several waiting branches reports only its first one on the call step).
+func (r Run) Gates() []Gate {
+	var out []Gate
 	for _, row := range r.Rows() {
 		s := row.Step
 		if s.Status == Waiting {
-			return Gate{Run: r.ID, Step: s.ID, Kind: s.Kind, Question: s.Question, Default: s.Default}, true
+			out = append(out, Gate{Run: r.ID, Step: s.ID, Kind: s.Kind, Question: s.Question, Default: s.Default})
+		} else if s.Status == Running && s.CallGate != nil {
+			out = append(out, *s.CallGate)
 		}
-		if s.Status == Running && s.CallGate != nil {
-			return *s.CallGate, true
-		}
+	}
+	return out
+}
+
+// Gate returns the first gate the run is blocked on (see Gates): its own
+// waiting step, or one of a called run, however deeply nested.
+func (r Run) Gate() (Gate, bool) {
+	if gs := r.Gates(); len(gs) > 0 {
+		return gs[0], true
 	}
 	return Gate{}, false
 }

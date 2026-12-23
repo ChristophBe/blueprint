@@ -115,10 +115,13 @@ also runs several workflows in parallel.
   (or a nested `parallel`). The block needs at least two steps (for one, use the step directly); `max` of 0 means no limit,
   and a `max` above the number of steps is the same.
 - The block succeeds only if every branch succeeds; a branch with `allow_failure` does not count.
-  When a branch fails, the others are cancelled and the block's error lists the branches that failed first. A branch that fails only after the block was cancelled counts as fallout of the cancellation and is left out (unless nothing else failed). If the run is cancelled before all branches started, the block fails with the cancellation error.
+  When a branch fails, the others are cancelled and the block's error lists every branch that failed for its own reason. A branch whose error is only the cancellation itself (a context error or a process killed by a signal) is fallout and is left out. If the run is cancelled from outside (ctrl+c), the block fails with the single cancellation error.
   Branches that never started are `skipped`.
 - Branches see the steps that finished before the block, not each other's outputs. After the
-  block, every branch's output is available as `.steps.<id>.output`.
+  block, every branch's output is available as `.steps.<id>.output`. The block's own
+  `.steps.<parallel id>.output` is empty; read the branches' outputs instead.
+- A branch that panics (a bug in an executor or template) fails like any other branch: it is marked
+  `failed`, its defers run, and the block's error is one line. The stack trace is in the run's warnings.
 - `set` is not allowed on branches (or anything nested in them), since concurrent writes would race.
   Put `set` on the `parallel` step itself: it is applied after all branches have finished.
   `dir` is rejected on the block; set it on the branches. A `defer` cannot be a branch itself;
@@ -129,6 +132,8 @@ also runs several workflows in parallel.
   Their output streams interleave, but each step keeps its own.
 - `max` applies to each block on its own: a `parallel` nested in a branch has its own limit, so
   nested blocks multiply the concurrency (`max: 3` around `max: 3` can run 9 steps at once).
+  There is no global cap and the default is unlimited, so set `max` on blocks with many `prompt`
+  steps: each one starts an agent process.
 - Branches share the machine. Parallel `run`/`prompt` steps that use the same worktree or `dir`
   can conflict (git operations, writes to the same files); give them separate directories or
   keep such steps out of the same block.

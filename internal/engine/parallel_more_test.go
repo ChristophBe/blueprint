@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -42,7 +43,7 @@ func TestParallelCancelNoiseIsDropped(t *testing.T) {
 			case "slow":
 				close(started)
 				<-ctx.Done()
-				return "", errors.New("signal: killed")
+				return "", exec.Command("sh", "-c", "kill -9 $$").Run() // a really killed process
 			case "boom":
 				<-started
 				return "", errors.New("exploded")
