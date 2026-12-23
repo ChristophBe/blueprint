@@ -4,10 +4,10 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os/exec"
 	"runtime/debug"
 	"slices"
@@ -349,8 +349,11 @@ func (r *runner) settle(s workflow.Step, res *store.StepResult, sc *scope, skipp
 	return err != nil && !s.AllowFailure, err
 }
 
-// applySet renders every set value against the current vars, then assigns
-// them all at once.
+// applySet renders every set and set_json value against the current vars,
+// then assigns them all at once: the two kinds see the same snapshot, so a
+// value never reads another assignment of the same step. A set_json var also
+// keeps its JSON text in Vars, so readers of Vars alone (stored run,
+// snapshots) never see a stale string; VarData shadows it in templates.
 func (r *runner) applySet(s workflow.Step, sc *scope) error {
 	if len(s.Set)+len(s.SetJSON) == 0 {
 		return nil
@@ -364,6 +367,7 @@ func (r *runner) applySet(s workflow.Step, sc *scope) error {
 		vals[k] = v
 	}
 	data := make(map[string]any, len(s.SetJSON))
+	texts := make(map[string]string, len(s.SetJSON))
 	for _, k := range s.SetJSONKeys() {
 		text, err := r.render(s.SetJSON[k], sc)
 		if err != nil {
@@ -373,7 +377,11 @@ func (r *runner) applySet(s workflow.Step, sc *scope) error {
 		if err != nil {
 			return fmt.Errorf("set_json %s: %w", k, err)
 		}
-		data[k] = v
+		enc, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Errorf("set_json %s: %w", k, err)
+		}
+		data[k], texts[k] = v, string(enc)
 	}
 	r.mutate(func() {
 		if r.run.Vars == nil {
@@ -388,6 +396,7 @@ func (r *runner) applySet(s workflow.Step, sc *scope) error {
 		}
 		for k, v := range data {
 			r.run.VarData[k] = v
+			r.run.Vars[k] = texts[k]
 		}
 	})
 	return nil
@@ -461,19 +470,25 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 		return false, r.wait(ctx, s, res, sc)
 	}
 	if s.Call != "" {
-		return false, r.parseOutput(s, res, r.call(ctx, s, res, sc))
+		if err := r.call(ctx, s, res, sc); err != nil {
+			return false, err
+		}
+		return false, r.parseOutput(s, res)
 	}
 	out, err := r.exec(ctx, wf, s, sc, res)
 	r.mutate(func() { res.Output = out })
-	return false, r.parseOutput(s, res, err)
+	if err != nil {
+		return false, err
+	}
+	return false, r.parseOutput(s, res)
 }
 
 // parseOutput stores the parsed output of a step with output_format as its
-// data. A step that already failed keeps its error; unparsable output fails the
+// data. Call it only for a step that succeeded: unparsable output fails the
 // step (or, with allow_failure, is recorded and the run continues).
-func (r *runner) parseOutput(s workflow.Step, res *store.StepResult, err error) error {
-	if s.OutputFormat != "json" || err != nil {
-		return err
+func (r *runner) parseOutput(s workflow.Step, res *store.StepResult) error {
+	if s.OutputFormat != "json" {
+		return nil
 	}
 	var out string
 	r.mutate(func() { out = res.Output })
@@ -1223,24 +1238,24 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	latest := r.run.Latest()
 	// Cloned because the template runs after the unlock: a parallel step's set
 	// may replace entries of r.run.Vars meanwhile, and a map read concurrent
-	// with a write is a data race. The values are strings, so a shallow clone
-	// is a full snapshot.
-	// Without structured vars the map stays a map[string]string, so
-	// {{index .vars "missing"}} keeps failing as before.
-	var vars any = maps.Clone(r.run.Vars)
-	if len(r.run.VarData) > 0 {
-		merged := make(map[string]any, len(r.run.Vars)+len(r.run.VarData))
-		for k, v := range r.run.Vars {
-			merged[k] = v
-		}
-		for k, v := range r.run.VarData { // structured values are replaced, never mutated
-			merged[k] = v
-		}
-		vars = merged
+	// with a write is a data race. The map is always a map[string]any (so a
+	// template behaves the same whether or not a set_json ran); structured
+	// values are replaced, never mutated, and are deep-copied below.
+	vars := make(map[string]any, len(r.run.Vars)+len(r.run.VarData))
+	for k, v := range r.run.Vars {
+		vars[k] = v
+	}
+	for k, v := range r.run.VarData {
+		vars[k] = v
 	}
 	r.mu.Unlock()
+	// Sprig's set, unset, append and merge modify maps and slices in place, so
+	// a template gets copies and can never change the stored values.
+	for k, v := range vars {
+		vars[k] = store.CopyData(v)
+	}
 	for id, s := range latest {
-		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations), "json": s.Data}
+		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations), "json": store.CopyData(s.Data)}
 	}
 	runInfo := map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID), "status": store.Running, "error": ""}
 	if o := sc.outcome; o != nil {

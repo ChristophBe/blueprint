@@ -339,13 +339,24 @@ steps:
 ```
 
 - The output must be one JSON value, optionally inside a Markdown code fence. If it is not, the
-  last JSON object or array in the text is used (an agent may add prose around its answer).
-  Numbers keep their precision.
+  last JSON *object* in the text is used (an agent may add prose around its answer). Embedded
+  arrays are not picked up, since brackets in log lines or footnotes (`see [1]`) would be taken for
+  data; an array must be the whole output. A top-level `null` is an error.
+  Numbers keep their precision (big integers stay exact, also in `result --json` and after a run is
+  reloaded from the store).
 - Unparsable output fails the step (`output_format: invalid JSON: ...`); with `allow_failure` the
-  run continues and the step has no data.
+  run continues and the step has no data. The error does not quote the output, so secrets in it do
+  not reach logs or stderr.
+- `.steps.<id>.json` must refer to an earlier step that declares `output_format: json`; the
+  workflow is rejected otherwise.
 - `set_json` is like `set`, but the rendered value must be JSON and the var holds the structured
   value, so `{{index .vars.items 0}}` or `{{.vars.cfg.name}}` work without `fromJson`. The var
-  must still be declared in `vars`. A name may not be in both `set` and `set_json`.
+  must still be declared in `vars`. A name may not be in both `set` and `set_json`. The var's
+  JSON text is also kept in the stored run's `vars`; a later `set` replaces the structured value.
+- `.vars` is always a map, so `{{index .vars "missing"}}` renders `<no value>` whether or not a
+  `set_json` ran.
+- Templates get copies of structured values: functions that modify a map or list in place
+  (Sprig's `set`, `unset`, `append`, `merge`) change only the copy, never the stored data.
 - Parsed data and structured vars are written in plaintext to `run.json`, like vars.
 
 ## Template variables

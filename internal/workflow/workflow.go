@@ -115,6 +115,7 @@ type Workflow struct {
 var (
 	idRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	stepRef  = regexp.MustCompile(`\.steps\.([A-Za-z0-9_]+)`)
+	jsonRef  = regexp.MustCompile(`\.steps\.([A-Za-z0-9_]+)\.json\b`)
 	paramRef = regexp.MustCompile(`\.params\.([A-Za-z0-9_]+)`)
 	// any use of .run; group 1 is set for the shell-safe .run.id/.dir/.status.
 	// This also catches {{.run | toJson}}, {{index .run "error"}} and {{with .run}}.
@@ -171,7 +172,7 @@ func (w Workflow) validate() error {
 			return fmt.Errorf("invalid var name %q (use letters, digits, underscore)", name)
 		}
 	}
-	v := validator{params: w.Params, vars: w.Vars, declared: map[string]bool{}}
+	v := validator{params: w.Params, vars: w.Vars, declared: map[string]bool{}, structured: map[string]bool{}}
 	if err := v.text("run_name", w.RunName, map[string]bool{}, false); err != nil {
 		return err
 	}
@@ -184,7 +185,10 @@ type validator struct {
 	params   map[string]Param
 	vars     map[string]string
 	declared map[string]bool
-	inDefer  bool
+	// structured holds the ids of the steps with output_format: json seen so
+	// far; only these have .steps.<id>.json.
+	structured map[string]bool
+	inDefer    bool
 	// inParallel is set inside a parallel block, where set is not allowed.
 	inParallel bool
 }
@@ -272,15 +276,19 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	switch s.OutputFormat {
 	case "":
 	case "json":
+		// exactly one kind is set, so this leaves run, prompt and call
 		if s.Loop != nil || s.Defer != nil || s.Parallel != nil || s.Wait != "" || s.Input != "" || s.Approve != "" {
 			return fmt.Errorf("step %q: output_format only applies to run, prompt and call steps", s.ID)
 		}
 	default:
 		return fmt.Errorf("step %q: unknown output_format %q (only \"json\")", s.ID, s.OutputFormat)
 	}
+	if s.OutputFormat == "json" {
+		v.structured[s.ID] = true // before the set check: set_json may read the step's own data
+	}
 	if len(s.Set)+len(s.SetJSON) > 0 {
 		if s.Loop != nil || s.Defer != nil {
-			return fmt.Errorf("step %q: set does not apply to loops or defers (set it on the inner steps)", s.ID)
+			return fmt.Errorf("step %q: set does not apply to loops or defers, nor does set_json (use them on the inner steps)", s.ID)
 		}
 		if v.inParallel {
 			return fmt.Errorf("step %q: set cannot be used inside a parallel block (branches run concurrently); set it on the parallel step itself", s.ID)
@@ -299,15 +307,18 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 				return fmt.Errorf("step %q: var %q is in both set and set_json", s.ID, k)
 			}
 		}
-		for _, m := range []map[string]string{s.Set, s.SetJSON} {
-			for _, k := range sortedKeys(m) {
+		for _, f := range []struct {
+			field string
+			m     map[string]string
+		}{{"set", s.Set}, {"set_json", s.SetJSON}} {
+			for _, k := range sortedKeys(f.m) {
 				if !idRe.MatchString(k) {
-					return fmt.Errorf("step %q: invalid var name %q in set (use letters, digits, underscore)", s.ID, k)
+					return fmt.Errorf("step %q: invalid var name %q in %s (use letters, digits, underscore)", s.ID, k, f.field)
 				}
 				if _, ok := v.vars[k]; !ok {
-					return fmt.Errorf("step %q: sets undeclared var %q", s.ID, k)
+					return fmt.Errorf("step %q: %s sets undeclared var %q", s.ID, f.field, k)
 				}
-				if err := v.text(s.ID, m[k], own, inLoop); err != nil {
+				if err := v.text(s.ID, f.m[k], own, inLoop); err != nil {
 					return err
 				}
 			}
@@ -486,6 +497,11 @@ func (v *validator) text(stepID, text string, visible map[string]bool, inLoop bo
 				return fmt.Errorf("step %q: references %q which is not an earlier step (branches of a parallel block run concurrently and cannot read each other's results; read it after the block)", stepID, m[1])
 			}
 			return fmt.Errorf("step %q: references %q which is not an earlier step", stepID, m[1])
+		}
+	}
+	for _, m := range jsonRef.FindAllStringSubmatch(text, -1) {
+		if !v.structured[m[1]] {
+			return fmt.Errorf("step %q: reads .steps.%s.json but step %q has no output_format: json", stepID, m[1], m[1])
 		}
 	}
 	for _, m := range paramRef.FindAllStringSubmatch(text, -1) {

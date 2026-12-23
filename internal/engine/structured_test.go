@@ -65,20 +65,6 @@ steps:
 	}
 }
 
-func TestStructuredNoDataIsTemplateError(t *testing.T) {
-	_, err := runWith(t, outByCmd(map[string]string{"emit": "{}"}), `
-name: w
-steps:
-  - id: x
-    run: emit
-  - id: y
-    run: '{{.steps.x.json.a}}'
-`, nil)
-	if err == nil {
-		t.Fatal("want error reading json of a step without output_format")
-	}
-}
-
 func TestStructuredCallAndLoop(t *testing.T) {
 	callee := wf(t, "name: callee\nsteps: [{id: one, run: emit}]")
 	caller := wf(t, `
