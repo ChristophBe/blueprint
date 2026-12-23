@@ -276,6 +276,26 @@ func TestLoopsAndConditions(t *testing.T) {
 	})
 }
 
+// TestWorkflowVars sets a variable in one step and reads it in the next, with a real shell.
+func TestWorkflowVars(t *testing.T) {
+	bin := build(t)
+	dir := projectWith(t, map[string]string{"vars.yaml": `
+name: vars
+vars: {greeting: none}
+steps:
+  - id: pick
+    run: printf hello
+    set: {greeting: "{{.steps.pick.output}}"}
+  - id: use
+    run: echo "got {{.vars.greeting}}"
+`})
+	code, r := runJSON(t, bin, dir, "vars")
+	use, _ := r.Step("use")
+	if code != 0 || r.Vars["greeting"] != "hello" || strings.TrimSpace(use.Output) != "got hello" {
+		t.Fatalf("code %d, run %+v", code, r)
+	}
+}
+
 // TestInvalidLoopTemplates: errors are found when the workflows load, naming the file.
 func TestInvalidLoopTemplates(t *testing.T) {
 	bin := build(t)

@@ -204,12 +204,56 @@ succeeded or failed.
   step), needs at least one step and cannot be nested. A `loop` inside a defer body is allowed
   unless the defer itself sits inside a loop body (loops cannot be nested).
 
+## Variables
+Run-scoped variables hold values that change during a run (a branch name, a counter, a last good
+commit). Declare them with literal string defaults in a top-level `vars:` map and update them
+with a templated `set:` map on a step; read them as `{{.vars.<name>}}`.
+
+```yaml
+vars: {attempt: "0", branch: ""}
+steps:
+  - id: pick
+    run: git rev-parse --abbrev-ref HEAD
+    set: {branch: "{{.steps.pick.output | trim}}"}
+  - id: loop
+    loop:
+      max: 3
+      steps:
+        - id: try
+          run: make test
+          set: {attempt: "{{ add1 (atoi .vars.attempt) }}"}
+```
+
+- Defaults are literal text, not templated. Values are always strings.
+- `set` values are rendered after the step finishes; they see the step's own `.steps.<id>.output`
+  and `.status` (for a step that failed under `allow_failure` this is `failed`) and the current
+  `.vars`. All values are rendered against the old variables and
+  assigned together (`set: {a: "{{.vars.b}}", b: "{{.vars.a}}"}` swaps them).
+- `set` applies when the step succeeds, or fails with `allow_failure`. A skipped step, or a failed
+  step without `allow_failure`, skips its `set` and leaves the variables unchanged. If a `set`
+  template fails to render, the step fails and the workflow aborts, even with `allow_failure`
+  (the step then reports both errors).
+- Scalars such as `0` or `true` in `vars` and `set` are read as strings.
+- A step can only set declared variables (checked when the workflow loads). `set` is not allowed
+  on `loop` or `defer` steps, but is on their inner steps.
+- Variables persist across loop iterations and into defers.
+- Variables are not exported as environment variables. Like params they are inserted into shell
+  commands unescaped.
+- Variables are written in plaintext to `run.json`, so do not put secrets in them (params have the
+  same property).
+- Only `.vars.<name>` references are checked at load time. Dynamic access such as
+  `{{index .vars "x"}}` or `{{.vars | toJson}}` is not checked; a misspelled name through `index`
+  renders as an empty string. The check also matches inside string literals in an action
+  (`{{ "x.vars.y" }}` is reported as an undeclared var); this false positive is accepted. It does
+  not look into `define` or `template` blocks.
+
 ## Template variables
 Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/sprig/) functions.
 
 | Variable | Value |
 |----------|-------|
 | `{{.params.<name>}}` | Param value (after defaults). |
+| `{{.vars.<name>}}` | Current value of a workflow variable (see [Variables](#variables)). |
 | `{{.steps.<id>.output}}` | Combined stdout+stderr of an earlier step. |
 | `{{.steps.<id>.status}}` | `success`, `failed` (only with `allow_failure`), `skipped`, or `pending` (not run yet, or a defer that registered and has not run yet). `waiting` only shows in the stored run. A `defer` step is `skipped` if it never registered or never got to run (store error). |
 | `{{.steps.<loop-id>.iterations}}` | Number of passes the loop has made. |
@@ -243,9 +287,12 @@ An agent can read earlier results from `$DEV_FLOW_RUN_DIR/run.json` or via
 ## Stored run (`run.json`)
 ```json
 { "id": "20261222-071139-930b39", "workflow": "fix-bug", "params": {"issue": "TestFoo"},
+  "vars": {"attempt": "2"},
   "status": "success|failed|running", "error": "",
   "steps": [ {"id": "reproduce", "status": "pending|running|success|failed|skipped", "output": "...", "error": "",
               "max": 3, "iterations": [ {"index": 1, "steps": [ /* inner step results */ ]} ] } ] }
 ```
+
+`vars` is omitted when the workflow declares no variables.
 
 Params are inserted into shell commands unescaped; they are your own input, not untrusted data.

@@ -4,9 +4,11 @@ package workflow
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -51,7 +53,13 @@ type Step struct {
 
 	Call string            `yaml:"call" json:"call,omitempty"` // name of the workflow to run
 	With map[string]string `yaml:"with" json:"with,omitempty"` // params of the called workflow (templated)
+
+	// Set assigns workflow vars from templates once the step has finished.
+	Set map[string]string `yaml:"set" json:"set,omitempty"`
 }
+
+// SetKeys returns the names in Set in sorted order.
+func (s Step) SetKeys() []string { return slices.Sorted(maps.Keys(s.Set)) }
 
 // Defer holds steps that run when the enclosing scope (the workflow or one loop
 // iteration) ends, in reverse order, whether or not the scope succeeded. A defer
@@ -71,11 +79,12 @@ type Loop struct {
 
 // Workflow is a project-defined template.
 type Workflow struct {
-	Name        string           `yaml:"name" json:"name"`
-	Description string           `yaml:"description" json:"description"`
-	Params      map[string]Param `yaml:"params" json:"params,omitempty"`
-	Agent       string           `yaml:"agent" json:"agent,omitempty"`
-	Steps       []Step           `yaml:"steps" json:"steps"`
+	Name        string            `yaml:"name" json:"name"`
+	Description string            `yaml:"description" json:"description"`
+	Params      map[string]Param  `yaml:"params" json:"params,omitempty"`
+	Agent       string            `yaml:"agent" json:"agent,omitempty"`
+	Vars        map[string]string `yaml:"vars" json:"vars,omitempty"` // run-scoped variables with literal defaults
+	Steps       []Step            `yaml:"steps" json:"steps"`
 }
 
 var (
@@ -85,8 +94,16 @@ var (
 	// any use of .run; group 1 is set for the shell-safe .run.id/.dir/.status.
 	// This also catches {{.run | toJson}}, {{index .run "error"}} and {{with .run}}.
 	// The leading class skips .steps.run.x and .params.run.
-	runRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.run\b(\.(?:id|dir|status)\b)?`)
-	loopRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
+	runRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.run\b(\.(?:id|dir|status)\b)?`)
+	// The leading class skips .steps.vars.x and .params.vars. Dynamic access
+	// ({{index .vars "x"}}, {{.vars | toJson}}) is not checked. The match also
+	// fires inside string literals ({{ "a.vars.b" }}); that false positive is
+	// accepted and documented.
+	varRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.vars\.([A-Za-z0-9_]+)`)
+	// actionRe matches template actions. varRef and runRef are applied only to
+	// their bodies, so literal shell text such as "cat ./.vars.yaml" is not a reference.
+	actionRe = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
+	loopRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
 )
 
 // Funcs are the template functions available in steps: the Sprig library
@@ -124,7 +141,12 @@ func (w Workflow) validate() error {
 	if len(w.Steps) == 0 {
 		return errors.New("at least one step is required")
 	}
-	v := validator{params: w.Params, declared: map[string]bool{}}
+	for name := range w.Vars {
+		if !idRe.MatchString(name) {
+			return fmt.Errorf("invalid var name %q (use letters, digits, underscore)", name)
+		}
+	}
+	v := validator{params: w.Params, vars: w.Vars, declared: map[string]bool{}}
 	return v.steps(w.Steps, map[string]bool{}, false)
 }
 
@@ -132,6 +154,7 @@ func (w Workflow) validate() error {
 // may reference at the current position; declared holds every id seen so far.
 type validator struct {
 	params   map[string]Param
+	vars     map[string]string
 	declared map[string]bool
 	inDefer  bool
 }
@@ -213,6 +236,26 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.Dir != "" && s.Loop != nil {
 		return fmt.Errorf("step %q: dir does not apply to loops (set it on the inner steps)", s.ID)
 	}
+	if len(s.Set) > 0 {
+		if s.Loop != nil || s.Defer != nil {
+			return fmt.Errorf("step %q: set does not apply to loops or defers (set it on the inner steps)", s.ID)
+		}
+		own := map[string]bool{s.ID: true}
+		for id := range visible {
+			own[id] = true
+		}
+		for _, k := range s.SetKeys() {
+			if !idRe.MatchString(k) {
+				return fmt.Errorf("step %q: invalid var name %q in set (use letters, digits, underscore)", s.ID, k)
+			}
+			if _, ok := v.vars[k]; !ok {
+				return fmt.Errorf("step %q: sets undeclared var %q", s.ID, k)
+			}
+			if err := v.text(s.ID, s.Set[k], own, inLoop); err != nil {
+				return err
+			}
+		}
+	}
 	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Wait} {
 		if err := v.text(s.ID, text, visible, inLoop); err != nil {
 			return err
@@ -237,9 +280,11 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 
 // unsafeRunRef reports whether text uses .run other than .run.id/.dir/.status.
 func unsafeRunRef(text string) bool {
-	for _, m := range runRef.FindAllStringSubmatch(text, -1) {
-		if m[1] == "" {
-			return true
+	for _, a := range actionRe.FindAllString(text, -1) {
+		for _, m := range runRef.FindAllStringSubmatch(a, -1) {
+			if m[1] == "" {
+				return true
+			}
 		}
 	}
 	return false
@@ -316,6 +361,13 @@ func (v *validator) text(stepID, text string, visible map[string]bool, inLoop bo
 	for _, m := range paramRef.FindAllStringSubmatch(text, -1) {
 		if _, ok := v.params[m[1]]; !ok {
 			return fmt.Errorf("step %q: references undeclared param %q", stepID, m[1])
+		}
+	}
+	for _, a := range actionRe.FindAllString(text, -1) {
+		for _, m := range varRef.FindAllStringSubmatch(a, -1) {
+			if _, ok := v.vars[m[1]]; !ok {
+				return fmt.Errorf("step %q: references undeclared var %q", stepID, m[1])
+			}
 		}
 	}
 	if !inLoop && loopRef.MatchString(text) {
