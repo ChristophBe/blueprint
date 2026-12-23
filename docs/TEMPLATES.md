@@ -122,7 +122,17 @@ out of `max` fails right away instead of sleeping one more time first.
   step; `when` and `allow_failure` work as usual. Cancelling the parent cancels the child.
 - `with` keys must be params of the target, and its required params (without default) must be
   passed. Targets, `with` keys and cycles (A→B→A) are checked when the workflows load.
-  Nesting is capped at 10 levels. `dir` and `agent` do not apply.
+  Nesting is capped at 10 levels. `dir` and `agent` do not apply. The workflow name in `call` is
+  literal (no templates).
+- An empty value counts as not passed: a required param without default fails the call if its `with`
+  value is empty or renders empty.
+- While the child waits at a gate, the call step stays `running` but shows the gate
+  (`call_waiting` in `run.json`, "⏸ waiting in <run>" in the TUI). Answer it on the child run id
+  (`dev-flow answer <child-run> <step>`); the parent's TUI does not offer the answer prompt.
+- If the child's last executed step failed under `allow_failure`, the call step's output is that
+  step's output.
+- Every call creates a stored run: a `call` inside a `loop` with a large `max` creates that many
+  runs. There is no fan-out limit beyond the nesting cap.
 - The child's steps see `DEV_FLOW_PARENT_RUN_ID`.
 
 ## Defer

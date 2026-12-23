@@ -34,10 +34,15 @@ func callSites(steps []Step) []Step {
 
 // ValidateCalls checks the calls between workflows: every target exists, every
 // with key is a param of the target, required params without a default are
-// provided, and no workflow calls itself, directly or indirectly.
+// provided (an empty value counts as not passed, as in ResolveParams, so a
+// templated value that renders empty fails at runtime), workflow names are
+// unique, and no workflow calls itself, directly or indirectly.
 func ValidateCalls(all []Workflow) error {
 	byName := map[string]Workflow{}
 	for _, w := range all {
+		if _, dup := byName[w.Name]; dup {
+			return fmt.Errorf("duplicate workflow name %q", w.Name)
+		}
 		byName[w.Name] = w
 	}
 	edges := map[string][]string{}

@@ -187,6 +187,9 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.With != nil && s.Call == "" {
 		return fmt.Errorf("step %q: with only applies to call steps", s.ID)
 	}
+	if strings.Contains(s.Call, "{{") {
+		return fmt.Errorf("step %q: call names a workflow and cannot be templated", s.ID)
+	}
 	if s.Call != "" && (s.Dir != "" || s.Agent != "") {
 		return fmt.Errorf("step %q: dir and agent do not apply to call steps", s.ID)
 	}
@@ -210,7 +213,7 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.Dir != "" && s.Loop != nil {
 		return fmt.Errorf("step %q: dir does not apply to loops (set it on the inner steps)", s.ID)
 	}
-	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Wait, s.Call} {
+	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Wait} {
 		if err := v.text(s.ID, text, visible, inLoop); err != nil {
 			return err
 		}
