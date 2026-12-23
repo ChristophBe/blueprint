@@ -10,7 +10,7 @@ import (
 func TestPendingCarriesRunName(t *testing.T) {
 	a := gateProject(t)
 	done := make(chan store.Run, 1)
-	go func() { r, _ := a.RunNamed(context.Background(), "gated", "my run", nil, nil); done <- r }()
+	go func() { r, _ := a.RunWith(context.Background(), "gated", nil, nil, WithName("my run")); done <- r }()
 
 	p := waitPending(t, a, "ask")
 	if p.Name != "my run" {

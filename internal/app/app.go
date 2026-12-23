@@ -37,14 +37,27 @@ func (a App) store() store.Store   { return store.Store{Root: filepath.Join(a.Di
 // Workflows lists the project's workflow templates.
 func (a App) Workflows() ([]workflow.Workflow, error) { return workflow.Load(a.workflowsDir()) }
 
+// Option tunes one Run.
+type Option func(*runOptions)
+
+type runOptions struct{ name string }
+
+// WithName names the run, replacing the workflow's run_name.
+func WithName(name string) Option { return func(o *runOptions) { o.name = name } }
+
 // Run executes the named workflow. onUpdate (optional) sees every state change.
-// The run is returned even when it failed.
+// The run is returned even when it failed. The TUI starts runs through this
+// method, so it cannot name them; it always uses the workflow's run_name.
 func (a App) Run(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run)) (store.Run, error) {
-	return a.RunNamed(ctx, name, "", params, onUpdate)
+	return a.RunWith(ctx, name, params, onUpdate)
 }
 
-// RunNamed is Run with a per-run name that replaces the workflow's run_name.
-func (a App) RunNamed(ctx context.Context, name, runName string, params map[string]string, onUpdate func(store.Run)) (store.Run, error) {
+// RunWith is Run with options, e.g. WithName.
+func (a App) RunWith(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run), opts ...Option) (store.Run, error) {
+	var o runOptions
+	for _, f := range opts {
+		f(&o)
+	}
 	wfs, err := a.Workflows()
 	if err != nil {
 		return store.Run{}, err
@@ -62,7 +75,7 @@ func (a App) RunNamed(ctx context.Context, name, runName string, params map[stri
 			ex = a.Exec
 		}
 		st := a.store()
-		return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, RunName: runName, OnUpdate: onUpdate}.Run(ctx, w, resolved)
+		return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, RunName: o.name, OnUpdate: onUpdate}.Run(ctx, w, resolved)
 	}
 	return store.Run{}, fmt.Errorf("unknown workflow %q", name)
 }

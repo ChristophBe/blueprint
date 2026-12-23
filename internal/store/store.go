@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Status values for runs and steps.
@@ -30,13 +31,13 @@ var ErrNotFound = errors.New("run not found")
 // StepResult is the stored outcome of one step. A loop step has no output of
 // its own: Max is its iteration limit and Iterations holds one entry per pass.
 type StepResult struct {
-	ID         string      `json:"id"`
-	Description string     `json:"description,omitempty"` // rendered step description
-	Status     string      `json:"status"`
-	Output    string      `json:"output"`
-	Error      string      `json:"error,omitempty"`
-	Max        int         `json:"max,omitempty"`
-	Iterations []Iteration `json:"iterations,omitempty"`
+	ID          string      `json:"id"`
+	Description string      `json:"description,omitempty"` // rendered step description
+	Status      string      `json:"status"`
+	Output      string      `json:"output"`
+	Error       string      `json:"error,omitempty"`
+	Max         int         `json:"max,omitempty"`
+	Iterations  []Iteration `json:"iterations,omitempty"`
 	// Started and Ended bound the step's execution. Both are zero for steps that
 	// never ran, and for runs stored before these fields existed; readers must
 	// treat a zero value as "unknown" (no duration is shown) and never fail on it.
@@ -84,6 +85,35 @@ type Run struct {
 	Error    string            `json:"error,omitempty"`
 	Started  time.Time         `json:"started"`
 	Steps    []StepResult      `json:"steps"`
+	// Warnings are non-fatal problems, e.g. a run_name or description that
+	// failed to render.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// Limits for the one-line texts stored on a run: its name and step descriptions.
+const (
+	MaxNameLen        = 120
+	MaxDescriptionLen = 200
+)
+
+// OneLine normalizes user-controlled text for storage: whitespace (tab,
+// newline ...) collapses to one space, other control characters (ESC ...)
+// vanish, the result is trimmed and cut to max runes ("…" marks a cut).
+func OneLine(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r) || r == '\u2028' || r == '\u2029':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if rs := []rune(s); max > 0 && len(rs) > max {
+		s = strings.TrimSpace(string(rs[:max-1])) + "…"
+	}
+	return s
 }
 
 // Latest returns the most recent executed result of every step by id,

@@ -160,11 +160,13 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 		"DEV_FLOW_RUN_ID=" + run.ID, "DEV_FLOW_RUN_DIR=" + e.Store.Dir(run.ID),
 	}}
 	if e.RunName != "" {
-		run.Name = e.RunName
+		run.Name = store.OneLine(e.RunName, store.MaxNameLen)
 	} else if wf.RunName != "" {
-		// a name that fails to render must not block the run
+		// a name that fails to render must not block the run, but is reported
 		if n, err := r.render(wf.RunName, &scope{}); err == nil {
-			run.Name = strings.TrimSpace(n)
+			run.Name = store.OneLine(n, store.MaxNameLen)
+		} else {
+			run.Warnings = append(run.Warnings, fmt.Sprintf("run_name: %v", err))
 		}
 	}
 	if err := r.save(); err != nil {
@@ -241,11 +243,17 @@ func (r *runner) steps(ctx context.Context, wf workflow.Workflow, steps []workfl
 func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step, res *store.StepResult, sc *scope) error {
 	// Rendered when the step is reached, so it can use earlier outputs and the loop
 	// index; pending steps show no description until they start. A description that
-	// fails to render stays empty and never fails the step.
+	// fails to render stays empty, is reported in the run's Warnings and never fails
+	// the step. It is rendered before `when`, so a skipped step still gets one.
 	if s.Description != "" {
-		if d, err := r.render(s.Description, sc); err == nil {
-			r.mutate(func() { res.Description = strings.TrimSpace(d) })
-		}
+		d, err := r.render(s.Description, sc)
+		r.mutate(func() {
+			if err == nil {
+				res.Description = store.OneLine(d, store.MaxDescriptionLen)
+			} else {
+				r.run.Warnings = append(r.run.Warnings, fmt.Sprintf("step %q description: %v", s.ID, err))
+			}
+		})
 	}
 	if s.Defer != nil { // register; runs when the scope ends
 		sc.defers = append(sc.defers, deferred{step: s, res: res})

@@ -10,6 +10,54 @@ import (
 	"github.com/ChristophBe/dev-flow/internal/store"
 )
 
+func TestPendingAndRunsPrintSanitizedName(t *testing.T) {
+	project(t)
+	var out, errOut syncBuf
+	done := make(chan int, 1)
+	go func() {
+		done <- run([]string{"run", "gate", "--name", "  evil\tname\n\x1b[31mred  "}, &out, &errOut)
+	}()
+	id := waitForPending(t, "ask")
+	_, text, _ := do("pending")
+	if want := id + "\task\tinput\tgate: evil name [31mred\tName?"; !strings.Contains(text, want) {
+		t.Errorf("pending = %q, want %q", text, want)
+	}
+	_, text, _ = do("runs")
+	for _, l := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		if n := strings.Count(l, "\t"); n != 3 {
+			t.Errorf("runs row %q has %d tabs, want 3", l, n)
+		}
+		if strings.Contains(l, "\x1b") {
+			t.Errorf("runs row has an escape: %q", l)
+		}
+	}
+	do("answer", id, "ask", "x")
+	waitForPending(t, "ok")
+	do("answer", id, "ok", "yes")
+	<-done
+}
+
+func TestRunsAlwaysHasNameColumn(t *testing.T) {
+	project(t)
+	do("run", "ok", "-p", "who=a")
+	_, out, _ := do("runs")
+	if strings.Count(strings.TrimSuffix(out, "\n"), "\t") != 3 {
+		t.Errorf("unnamed run row = %q, want 4 columns", out)
+	}
+}
+
+func TestRunNameRenderFailureWarns(t *testing.T) {
+	project(t)
+	y := "name: warn\nrun_name: '{{required \"no name\" \"\"}}'\nsteps: [{id: s, run: echo hi}]\n"
+	if err := os.WriteFile(filepath.Join(".dev-flow", "workflows", "warn.yaml"), []byte(y), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := do("run", "warn", "-q")
+	if code != 0 || !strings.Contains(errOut, "warning: run_name") {
+		t.Errorf("code %d stderr %q", code, errOut)
+	}
+}
+
 func TestRunNameFlagAndRunsOutput(t *testing.T) {
 	project(t)
 	wd := filepath.Join(".dev-flow", "workflows")

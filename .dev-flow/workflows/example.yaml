@@ -1,11 +1,14 @@
 name: example
+# workflow-level description: shown in the workflow list
 description: Echo a greeting, then let the agent react to it
+# names each run, so runs of this workflow can be told apart
 run_name: "greet {{.params.who}}"
 params:
   who: {default: World}
 agent: claude -p
 steps:
   - id: greet
+    # step-level description: a summary rendered when the step starts
     description: "Greet {{.params.who}}"
     run: echo "Hello, {{.params.who}}!"
   - id: react

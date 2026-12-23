@@ -4,8 +4,24 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/ChristophBe/dev-flow/internal/store"
 )
+
+func TestLongRunNameKeepsElapsedTimeInSidebar(t *testing.T) {
+	base := fixClock(t)
+	run := runningRun(base)
+	run.Name = strings.Repeat("very long name ", 20)
+	m, _ := liveModel(t, run)
+	lines := m.sidebar(30, 10)
+	if len(lines) < 2 || !strings.Contains(lines[1], "5s") || !strings.Contains(lines[1], "…") {
+		t.Errorf("sidebar line = %q", lines)
+	}
+	if w := ansi.StringWidth(lines[1]); w > 30 {
+		t.Errorf("line is %d cells wide", w)
+	}
+}
 
 func TestNameAndDescriptionAreShown(t *testing.T) {
 	base := fixClock(t)

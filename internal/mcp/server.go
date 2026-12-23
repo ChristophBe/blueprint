@@ -103,12 +103,12 @@ func startRun(ctx context.Context, a app.App, name, runName string, params map[s
 	startErr := make(chan error, 1)
 	go func() {
 		defer close(events)
-		run, err := a.RunNamed(ctx, name, runName, params, func(r store.Run) {
+		run, err := a.RunWith(ctx, name, params, func(r store.Run) {
 			select {
 			case events <- r:
 			case <-ctx.Done():
 			}
-		})
+		}, app.WithName(runName))
 		if run.ID == "" && err != nil { // never started: unknown workflow, bad params
 			startErr <- err
 		}

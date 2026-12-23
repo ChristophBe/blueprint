@@ -2,6 +2,15 @@ package workflow
 
 import "testing"
 
+func TestRunNameAllowsOnlyParamsAndRunID(t *testing.T) {
+	if _, err := Parse([]byte("name: n\nrun_name: 'r {{.run.id}}'\nsteps: [{id: a, run: x}]")); err != nil {
+		t.Errorf(".run.id in run_name: %v", err)
+	}
+	if _, err := Parse([]byte("name: n\nrun_name: 'r {{.loop.index}}'\nsteps: [{id: a, run: x}]")); err == nil {
+		t.Error(".loop in run_name: want error")
+	}
+}
+
 func TestDescriptionAndRunNameValidation(t *testing.T) {
 	ok := "name: n\nrun_name: 'x {{.params.p}}'\nparams: {p: {}}\nsteps: [{id: a, description: 'd {{.params.p}}', run: x}, {id: b, description: '{{.steps.a.output}}', run: y}]"
 	w, err := Parse([]byte(ok))

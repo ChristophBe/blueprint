@@ -33,13 +33,21 @@ steps:                        # required, run in order
 
 ## Names and descriptions
 - `run_name: "fix {{.params.issue}}"` (workflow level, templated with `.params.*` and `.run.id`) names every
-  run so you can tell runs of the same workflow apart in the TUI sidebar, header and window title, in
-  `dev-flow runs` and `dev-flow pending`. It is stored as `name` in `run.json`.
+  run so you can tell runs of the same workflow apart in the TUI sidebar and header, in the window title of
+  runs started in the current TUI session (not of stored runs opened from disk), and in `dev-flow runs` and
+  `dev-flow pending`. It is stored as `name` in `run.json`. Only `.params.*` and `.run.id` are available
+  (no `.steps`, no `.loop`).
 - `dev-flow run <workflow> --name "my run"` (and the `name` input of the MCP `run_workflow` tool) replaces
-  `run_name` for that run.
+  `run_name` for that run. The TUI cannot set a name; it always uses `run_name`.
+- Names are normalized when stored: control characters are removed, whitespace is collapsed to single
+  spaces, and the name is cut to 120 characters. Step descriptions get the same treatment, cut to 200.
+- `dev-flow runs` prints four tab-separated columns: id, workflow, status, name (empty without a name).
+  `dev-flow pending` prints the name in the workflow column as `workflow: name`.
 - A step may have a `description` (templated like `prompt`, and checked when the workflow is loaded). It is
   rendered when the step starts, so it can use params, earlier step outputs and `.loop`, and is shown
-  next to the step id. A description that fails to render stays empty and never fails the step.
+  next to the step id and in the title of its output pane. It is rendered before `when` is evaluated, so a
+  skipped step has one too. A `run_name` or description that fails to render stays empty and never fails
+  the run; the problem is stored in the run's `warnings` and `dev-flow run` prints it on stderr.
   Pending steps have no description until they start.
 
 ## Conditions and failures

@@ -251,11 +251,14 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 	name := pos[0]
 
 	push, wait := asyncUpdates(runUpdates(stderr, *asJSON || *quiet))
-	r, err := a.RunNamed(ctx, name, *runName, params, push)
+	r, err := a.RunWith(ctx, name, params, push, app.WithName(*runName))
 	wait()          // all progress is printed before the result
 	if r.ID == "" { // never started: unknown workflow, bad params, load error
 		fmt.Fprintln(stderr, "error:", err)
 		return 2
+	}
+	for _, w := range r.Warnings {
+		fmt.Fprintln(stderr, "warning:", clean(w))
 	}
 	if *asJSON {
 		_ = printJSON(stdout, r)
@@ -294,11 +297,9 @@ func cmdRuns(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, printJSON(stdout, runs))
 	}
 	for _, r := range runs {
-		line := fmt.Sprintf("%s\t%s\t%s", r.ID, r.Workflow, r.Status)
-		if r.Name != "" {
-			line += "\t" + r.Name
-		}
-		fmt.Fprintln(stdout, line)
+		// always four columns (the name may be empty), so rows are never ragged;
+		// older stored runs may hold unsanitized names
+		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", r.ID, r.Workflow, r.Status, store.OneLine(r.Name, store.MaxNameLen))
 	}
 	return 0
 }
@@ -528,8 +529,8 @@ func cmdPending(a app.App, args []string, stdout, stderr io.Writer) int {
 	}
 	for _, p := range ps {
 		label := p.Workflow
-		if p.Name != "" {
-			label += ": " + p.Name
+		if n := store.OneLine(p.Name, store.MaxNameLen); n != "" {
+			label += ": " + n // the name is merged into the workflow column
 		}
 		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", p.RunID, p.Step, p.Kind, label, strings.ReplaceAll(strings.TrimSpace(p.Question), "\n", " ⏎ "))
 	}

@@ -31,7 +31,7 @@ type Param struct {
 // Dir runs the step in another directory, Agent overrides the workflow's agent.
 type Step struct {
 	ID           string `yaml:"id" json:"id"`
-	Description  string `yaml:"description" json:"description,omitempty"` // templated summary shown next to the id
+	Description  string `yaml:"description" json:"description,omitempty"` // templated summary shown next to the id and in the output pane title
 	Run          string `yaml:"run" json:"run,omitempty"`
 	Prompt       string `yaml:"prompt" json:"prompt,omitempty"`
 	When         string `yaml:"when" json:"when,omitempty"`
@@ -68,7 +68,7 @@ type Workflow struct {
 	Params      map[string]Param `yaml:"params" json:"params,omitempty"`
 	Agent       string           `yaml:"agent" json:"agent,omitempty"`
 	RunName     string           `yaml:"run_name" json:"run_name,omitempty"` // templated name of each run (.params.*, .run.id)
-	Steps      []Step           `yaml:"steps" json:"steps"`
+	Steps       []Step           `yaml:"steps" json:"steps"`
 }
 
 var (

@@ -57,13 +57,16 @@ func (m Model) sidebar(w, h int) []string {
 		if _, ok := m.runs[i].waiting(); ok {
 			icon = statusIcon(store.Waiting, -1)
 		}
-		label := icon + " " + runLabel(r)
+		suffix := ""
 		switch {
 		case m.runs[i].live && !r.Started.IsZero():
-			label += dimStyle.Render("  " + elapsed(r.Started))
+			suffix = "  " + elapsed(r.Started)
 		case !r.Started.IsZero():
-			label += dimStyle.Render("  " + r.Started.Local().Format("15:04"))
+			suffix = "  " + r.Started.Local().Format("15:04")
 		}
+		// the cursor takes 2 cells; a long name is clipped, never the time
+		room := max(w-2-ansi.StringWidth(suffix), 1)
+		label := ansi.Truncate(icon+" "+runLabel(r), room, "…") + dimStyle.Render(suffix)
 		lines = append(lines, cursorLine(i == m.sel, label))
 	}
 	return lines
