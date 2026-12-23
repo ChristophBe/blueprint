@@ -331,12 +331,22 @@ func (r *runner) wait(ctx context.Context, s workflow.Step, res *store.StepResul
 	if err != nil {
 		return err
 	}
-	r.mutate(func() { res.Output = "waited " + d.String() })
+	// While sleeping the output is a live status line for the front ends; it
+	// becomes "waited <d>" only once the sleep completed.
+	r.mutate(func() { res.Output = "waiting " + d.String() })
+	if err := r.update(); err != nil {
+		return err
+	}
 	sleep := r.Sleep
 	if sleep == nil {
 		sleep = defaultSleep
 	}
-	return sleep(ctx, d)
+	if err := sleep(ctx, d); err != nil {
+		r.mutate(func() { res.Output = "interrupted" })
+		return err
+	}
+	r.mutate(func() { res.Output = "waited " + d.String() })
+	return nil
 }
 
 // defaultSleep waits for d or until ctx is cancelled (then it returns ctx.Err()).
