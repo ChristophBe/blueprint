@@ -107,7 +107,7 @@ func (m Model) mainPane(w, h int) []string {
 			line += dimStyle.Render("  → " + s.CallWorkflow + " " + s.Call)
 		}
 		if s.CallWaiting != "" {
-			line += errStyle.Render("  ⏸ waiting in " + s.Call + " (" + s.CallWaiting + ") — dev-flow answer " + s.Call)
+			line += errStyle.Render("  ⏸ waiting in " + s.Call + " (" + s.CallWaiting + ")")
 		}
 		if s.Status == store.Running && !s.Started.IsZero() {
 			line += dimStyle.Render("  " + elapsed(s.Started))

@@ -363,6 +363,7 @@ func Load(dir string) ([]Workflow, error) {
 		return nil, err
 	}
 	var all []Workflow
+	fileOf := map[string]string{} // workflow name -> file
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
@@ -372,6 +373,10 @@ func Load(dir string) ([]Workflow, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", filepath.Base(f), err)
 		}
+		if other, dup := fileOf[w.Name]; dup {
+			return nil, fmt.Errorf("%s: workflow name %q is already used by %s", filepath.Base(f), w.Name, other)
+		}
+		fileOf[w.Name] = filepath.Base(f)
 		all = append(all, w)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].Name < all[j].Name })

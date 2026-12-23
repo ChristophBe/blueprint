@@ -36,6 +36,16 @@ steps:
 	return a
 }
 
+// eventually polls cond until it holds or the timeout passes.
+func eventually(timeout time.Duration, cond func() bool) bool {
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		if cond() {
+			return true
+		}
+	}
+	return false
+}
+
 func TestCallEndToEnd(t *testing.T) {
 	a := callProject(t)
 	type result struct {
@@ -47,22 +57,23 @@ func TestCallEndToEnd(t *testing.T) {
 		run, err := a.Run(context.Background(), "caller", nil, nil)
 		done <- result{run, err}
 	}()
-	// the gate of the child run is listed and answerable
+	// The gate of the child run is listed and answerable. The engine clears a
+	// stale answer before it marks the step waiting, so an answer given once
+	// Pending lists the gate is never lost; only the wait for it is polled,
+	// with a deadline that tolerates a loaded machine.
 	var p Pending
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	if !eventually(30*time.Second, func() bool {
 		ps, err := a.Pending()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(ps) > 0 {
-			p = ps[0]
-			break
+		if len(ps) == 0 {
+			return false
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("no pending gate")
-		}
-		time.Sleep(5 * time.Millisecond)
+		p = ps[0]
+		return true
+	}) {
+		t.Fatal("no pending gate")
 	}
 	if p.Workflow != "callee" || p.Step != "ask" || !strings.Contains(p.Question, "1.0") {
 		t.Fatalf("pending = %+v", p)

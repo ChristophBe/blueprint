@@ -126,6 +126,19 @@ func TestLoadValidatesCalls(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsDuplicateNames(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"a.yaml", "b.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("name: same\nsteps: [{id: x, run: echo}]"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := Load(dir)
+	if err == nil || !strings.Contains(err.Error(), "b.yaml") || !strings.Contains(err.Error(), "already used by a.yaml") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestValidateCallsDuplicateNames(t *testing.T) {
 	a := mustParse(t, "name: a\nsteps: [{id: x, run: echo}]")
 	if err := ValidateCalls([]Workflow{a, a}); err != nil {

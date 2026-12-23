@@ -82,8 +82,20 @@ func (rv *runView) gateID() (string, bool) {
 		if row.Step.Status == store.Waiting {
 			return row.Path + "\x00" + row.Step.Question, true
 		}
+		if g := row.Step.CallGate; g != nil && row.Step.Status == store.Running {
+			// a gate of a called run: its run id is part of the identity
+			return row.Path + "\x00" + g.Run + "\x00" + g.Step + "\x00" + g.Question, true
+		}
 	}
 	return "", false
+}
+
+// gate returns the gate of a live run, which may be in a called run.
+func (rv *runView) gate() (store.Gate, bool) {
+	if !rv.live {
+		return store.Gate{}, false
+	}
+	return rv.run.Gate()
 }
 
 // sent reports whether the question the run waits on is already answered and
@@ -93,12 +105,14 @@ func (rv *runView) sent() bool {
 	return ok && id == rv.answered
 }
 
-// waiting returns the step of a live run that asks for an answer.
+// waiting returns the step of a live run that asks for an answer. For a gate
+// in a called run it is a step describing that gate (see gate for its run).
 func (rv *runView) waiting() (store.StepResult, bool) {
-	if !rv.live {
+	g, ok := rv.gate()
+	if !ok {
 		return store.StepResult{}, false
 	}
-	return rv.run.Waiting()
+	return store.StepResult{ID: g.Step, Status: store.Waiting, Kind: g.Kind, Question: g.Question, Default: g.Default}, true
 }
 
 // Model is the session state.
@@ -359,7 +373,8 @@ func (m Model) answerKey(rv *runView, step store.StepResult, k tea.KeyMsg) (tea.
 				ans.Approved = false
 			}
 		}
-		if err := m.backend.Answer(rv.run.ID, step.ID, ans); err != nil {
+		g, _ := rv.gate() // the run that holds the gate: the child for a call step
+		if err := m.backend.Answer(g.Run, g.Step, ans); err != nil {
 			m.in.err = err.Error()
 			return m, nil
 		}

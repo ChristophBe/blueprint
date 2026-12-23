@@ -489,18 +489,145 @@ func TestCallChildStoreErrorIsFatal(t *testing.T) {
 	}
 }
 
-func TestCallLimitPerRun(t *testing.T) {
+func TestCallLimitPerTree(t *testing.T) {
 	callee := wf(t, "name: callee\nsteps: [{id: a, run: echo x}]")
-	caller := wf(t, fmt.Sprintf("name: caller\nsteps:\n  - id: l\n    loop:\n      max: %d\n      steps: [{id: c, call: callee}]\n", maxCallsPerRun+1))
+	caller := wf(t, fmt.Sprintf("name: caller\nsteps:\n  - id: l\n    loop:\n      max: %d\n      steps: [{id: c, call: callee}]\n", maxCallsPerTree+1))
 	ex := &fakeExec{}
 	_, err := Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(callee)}.Run(context.Background(), caller, nil)
-	if err == nil || !strings.Contains(err.Error(), "calls in one run") {
+	if err == nil || !strings.Contains(err.Error(), "calls in one call tree") {
 		t.Fatalf("err = %v", err)
 	}
-	if len(ex.calls) != maxCallsPerRun {
-		t.Errorf("executed %d child steps, want %d", len(ex.calls), maxCallsPerRun)
+	if len(ex.calls) != maxCallsPerTree {
+		t.Errorf("executed %d child steps, want %d", len(ex.calls), maxCallsPerTree)
 	}
 }
+
+// Nesting must not multiply the cap: every child run starts with the budget
+// of its caller, not with a fresh one.
+func TestCallLimitIsSharedByNestedCalls(t *testing.T) {
+	leaf := wf(t, "name: leaf\nsteps: [{id: a, run: echo x}]")
+	mid := wf(t, "name: mid\nsteps: [{id: l1, call: leaf}, {id: l2, call: leaf}]")
+	caller := wf(t, fmt.Sprintf("name: caller\nsteps:\n  - id: l\n    loop:\n      max: %d\n      steps: [{id: c, call: mid}]\n", maxCallsPerTree))
+	ex := &fakeExec{}
+	_, err := Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(leaf, mid)}.Run(context.Background(), caller, nil)
+	if err == nil || !strings.Contains(err.Error(), "calls in one call tree") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(ex.calls) >= maxCallsPerTree { // each leaf runs one command; calls to mid run none
+		t.Errorf("executed %d leaf steps, the whole tree is capped at %d calls", len(ex.calls), maxCallsPerTree)
+	}
+}
+
+func TestCallChildRecordsParent(t *testing.T) {
+	callee := wf(t, "name: callee\nsteps: [{id: a, run: echo x}]")
+	caller := wf(t, "name: caller\nsteps: [{id: c, call: callee}]")
+	st := &memStore{}
+	run, err := Engine{Exec: &fakeExec{}, Store: st, Resolver: resolverOf(callee)}.Run(context.Background(), caller, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, _ := savedRun(st, run.Steps[0].Call)
+	if child.Parent != run.ID || run.Parent != "" {
+		t.Errorf("parent of child = %q (want %q), of root = %q", child.Parent, run.ID, run.Parent)
+	}
+}
+
+// A value from the parent reaches the child's params byte for byte: it is data
+// to the engine, and inserted into the child's shell commands as-is, like any
+// param (see docs/TEMPLATES.md "Params and shell commands").
+func TestCallWithValueIsPassedVerbatim(t *testing.T) {
+	callee := wf(t, "name: callee\nparams: {v: {required: true}}\nsteps: [{id: a, run: 'echo {{.params.v}}'}]")
+	caller := wf(t, "name: caller\nsteps:\n  - {id: gen, run: produce}\n  - {id: c, call: callee, with: {v: '{{.steps.gen.output}}'}}")
+	evil := `it's"; touch pwned #`
+	ex := &fakeExec{out: map[string]string{"produce": evil}}
+	st := &memStore{}
+	run, err := Engine{Exec: ex, Store: st, Resolver: resolverOf(callee)}.Run(context.Background(), caller, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, _ := savedRun(st, run.Steps[1].Call)
+	if child.Params["v"] != evil {
+		t.Errorf("param = %q, want %q", child.Params["v"], evil)
+	}
+	if got := ex.calls[1].command; got != "echo "+evil {
+		t.Errorf("command = %q", got)
+	}
+}
+
+// A gate two calls down is shown on every call step above it, so each level
+// of a UI can answer it, and is cleared again when the chain finishes.
+func TestCallShowsNestedChildGate(t *testing.T) {
+	c := wf(t, "name: c\nsteps: [{id: ask, input: 'Name?'}]")
+	b := wf(t, "name: b\nsteps: [{id: callc, call: c}]")
+	a := wf(t, "name: a\nsteps: [{id: callb, call: b}]")
+	box := newBox()
+	stop := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				box.put("ask", store.Answer{Text: "Ada"})
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+	}()
+	defer close(stop)
+	st := &memStore{}
+	run, err := Engine{Exec: &fakeExec{}, Store: st, Answers: box, Poll: time.Millisecond, Resolver: resolverOf(b, c)}.Run(context.Background(), a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen *store.Gate
+	for _, s := range st.saves {
+		if s.ID == run.ID && s.Steps[0].CallGate != nil && s.Steps[0].Status == store.Running {
+			seen = s.Steps[0].CallGate
+		}
+	}
+	if seen == nil || seen.Step != "ask" || seen.Question != "Name?" || seen.Run == run.ID || seen.Run == run.Steps[0].Call {
+		t.Fatalf("a's step shows gate %+v, want the one in the grandchild run", seen)
+	}
+	if g, ok := savedRunGate(st, seen.Run); ok || run.Steps[0].CallGate != nil {
+		t.Errorf("gate not cleared: %+v %v", g, run.Steps[0].CallGate)
+	}
+}
+
+func savedRunGate(m *memStore, id string) (store.Gate, bool) {
+	r, ok := savedRun(m, id)
+	if !ok {
+		return store.Gate{}, false
+	}
+	return r.Gate()
+}
+
+// When the child is cancelled, the call step fails, keeps the child's id and
+// shows no gate; the child's own run says it failed.
+func TestCallStepAfterCancelledChild(t *testing.T) {
+	callee := wf(t, "name: callee\nsteps: [{id: ask, input: 'Name?'}]")
+	caller := wf(t, "name: caller\nsteps: [{id: c, call: callee}]")
+	st := &memStore{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// the gate is shown (and saved) before the child first looks for an answer
+	run, _ := Engine{Exec: &fakeExec{}, Store: st, Answers: cancelOnTake{cancel}, Poll: time.Millisecond, Resolver: resolverOf(callee)}.Run(ctx, caller, nil)
+	s := run.Steps[0]
+	if run.Status != store.Failed || s.Status != store.Failed || s.CallGate != nil || s.CallWaiting != "" || s.Call == "" {
+		t.Errorf("call step = %+v run %s", s, run.Status)
+	}
+	if child, _ := savedRun(st, s.Call); child.Status != store.Failed {
+		t.Errorf("child status = %s", child.Status)
+	}
+}
+
+// cancelOnTake cancels the run the first time an answer is looked up.
+type cancelOnTake struct{ cancel context.CancelFunc }
+
+func (c cancelOnTake) TakeAnswer(string, string) (store.Answer, bool, error) {
+	c.cancel()
+	return store.Answer{}, false, nil
+}
+func (cancelOnTake) ClearAnswer(string, string) error { return nil }
 
 func TestLastOutput(t *testing.T) {
 	step := func(s, out string) store.StepResult { return store.StepResult{Status: s, Output: out} }
