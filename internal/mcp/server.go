@@ -16,6 +16,7 @@ type (
 	runIn   struct {
 		Workflow string            `json:"workflow" jsonschema:"workflow name"`
 		Params   map[string]string `json:"params,omitempty" jsonschema:"workflow params"`
+		Name     string            `json:"name,omitempty" jsonschema:"name of this run to tell runs apart (overrides the workflow's run_name)"`
 	}
 	runIDIn struct {
 		RunID string `json:"run_id" jsonschema:"run id"`
@@ -55,7 +56,7 @@ func NewServer(ctx context.Context, a app.App) *sdk.Server {
 	sdk.AddTool(s, &sdk.Tool{Name: "run_workflow", Description: "Start a workflow and return its run once it has finished or a step waits for a human answer " +
 		"(status running + a step with status waiting: see list_pending and answer_step). The run continues in the background; poll it with get_run."},
 		func(_ context.Context, _ *sdk.CallToolRequest, in runIn) (*sdk.CallToolResult, any, error) {
-			run, err := startRun(ctx, a, in.Workflow, in.Params)
+			run, err := startRun(ctx, a, in.Workflow, in.Name, in.Params)
 			return nil, run, err
 		})
 
@@ -97,12 +98,12 @@ func NewServer(ctx context.Context, a app.App) *sdk.Server {
 
 // startRun runs a workflow in the background (until ctx ends) and returns its
 // latest state once it has finished or a step waits for an answer.
-func startRun(ctx context.Context, a app.App, name string, params map[string]string) (store.Run, error) {
+func startRun(ctx context.Context, a app.App, name, runName string, params map[string]string) (store.Run, error) {
 	events := make(chan store.Run, 64)
 	startErr := make(chan error, 1)
 	go func() {
 		defer close(events)
-		run, err := a.Run(ctx, name, params, func(r store.Run) {
+		run, err := a.RunNamed(ctx, name, runName, params, func(r store.Run) {
 			select {
 			case events <- r:
 			case <-ctx.Done():

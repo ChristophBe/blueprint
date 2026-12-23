@@ -57,7 +57,7 @@ func (m Model) sidebar(w, h int) []string {
 		if _, ok := m.runs[i].waiting(); ok {
 			icon = statusIcon(store.Waiting, -1)
 		}
-		label := icon + " " + r.Workflow
+		label := icon + " " + runLabel(r)
 		switch {
 		case m.runs[i].live && !r.Started.IsZero():
 			label += dimStyle.Render("  " + elapsed(r.Started))
@@ -84,7 +84,11 @@ func (m Model) mainPane(w, h int) []string {
 	}
 	r := rv.run
 	rows := r.Rows()
-	head := titleStyle.Render(r.Workflow) + "  " + statusText(r.Status)
+	head := titleStyle.Render(r.Workflow)
+	if n := oneLine(r.Name); n != "" {
+		head += " " + titleStyle.Render(n)
+	}
+	head += "  " + statusText(r.Status)
 	if rv.live && !r.Started.IsZero() {
 		head += dimStyle.Render(" · " + elapsed(r.Started))
 	}
@@ -100,6 +104,9 @@ func (m Model) mainPane(w, h int) []string {
 	for i := start; i < len(rows) && i < start+rowsMax; i++ {
 		s := rows[i].Step
 		line := strings.Repeat("  ", rows[i].Depth) + statusIcon(s.Status, frameOf(rv.live, m.frame)) + " " + s.ID
+		if d := oneLine(s.Description); d != "" {
+			line += dimStyle.Render("  " + d)
+		}
 		if s.Max > 0 {
 			line += dimStyle.Render(fmt.Sprintf("  ↻ %d/%d", len(s.Iterations), s.Max))
 		}
@@ -120,7 +127,11 @@ func (m Model) mainPane(w, h int) []string {
 			out = rows[cursor].Step.Error
 		}
 		if avail := h - len(lines) - 2; avail > 0 && out != "" {
-			lines = append(lines, "", dimStyle.Render("─ "+rows[cursor].Step.ID+" ─"))
+			title := "─ " + rows[cursor].Step.ID + " ─"
+			if d := oneLine(rows[cursor].Step.Description); d != "" {
+				title = "─ " + rows[cursor].Step.ID + ": " + d + " ─"
+			}
+			lines = append(lines, "", dimStyle.Render(title))
 			for _, l := range strings.Split(tail(clean(out), avail-1), "\n") {
 				lines = append(lines, dimStyle.Render(l))
 			}
@@ -316,6 +327,19 @@ func tail(s string, n int) string {
 // clean makes command output safe to draw: no escape codes, tabs or carriage returns.
 func clean(s string) string {
 	return ansi.Strip(strings.NewReplacer("\r", "", "\t", "    ").Replace(s))
+}
+
+// oneLine makes templated text (run name, step description) a single safe line.
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(clean(s)), " ")
+}
+
+// runLabel is the workflow name, followed by the run's own name when it has one.
+func runLabel(r store.Run) string {
+	if n := oneLine(r.Name); n != "" {
+		return r.Workflow + ": " + n
+	}
+	return r.Workflow
 }
 
 // fit clips s to n cells and pads it with spaces to exactly n cells.

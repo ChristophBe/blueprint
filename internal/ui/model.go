@@ -153,6 +153,14 @@ func titlePart(s string) string {
 	return s
 }
 
+// runTitle is the sanitized workflow name plus the run's name, if any.
+func runTitle(r store.Run) string {
+	if n := titlePart(oneLine(r.Name)); n != "" {
+		return titlePart(r.Workflow) + ": " + n
+	}
+	return titlePart(r.Workflow)
+}
+
 // windowTitle describes the selected run for the terminal's title bar.
 func (m Model) windowTitle() string {
 	rv := m.selected()
@@ -164,7 +172,7 @@ func (m Model) windowTitle() string {
 		// A background run that needs an answer matters most, whatever is selected.
 		for _, o := range m.runs {
 			if step, ok := o.waiting(); ok {
-				return "? " + baseTitle + " · " + titlePart(o.run.Workflow) + " · waiting for answer (" + titlePart(step.ID) + ")"
+				return "? " + baseTitle + " · " + runTitle(o.run) + " · waiting for answer (" + titlePart(step.ID) + ")"
 			}
 		}
 	}
@@ -172,7 +180,7 @@ func (m Model) windowTitle() string {
 		return baseTitle
 	}
 	r := rv.run
-	head := baseTitle + " · " + titlePart(r.Workflow)
+	head := baseTitle + " · " + runTitle(r)
 	switch {
 	case rv.live:
 		if step, ok := rv.waiting(); ok {

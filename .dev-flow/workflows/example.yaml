@@ -1,10 +1,12 @@
 name: example
 description: Echo a greeting, then let the agent react to it
+run_name: "greet {{.params.who}}"
 params:
   who: {default: World}
 agent: claude -p
 steps:
   - id: greet
+    description: "Greet {{.params.who}}"
     run: echo "Hello, {{.params.who}}!"
   - id: react
     prompt: |

@@ -31,6 +31,7 @@ type Param struct {
 // Dir runs the step in another directory, Agent overrides the workflow's agent.
 type Step struct {
 	ID           string `yaml:"id" json:"id"`
+	Description  string `yaml:"description" json:"description,omitempty"` // templated summary shown next to the id
 	Run          string `yaml:"run" json:"run,omitempty"`
 	Prompt       string `yaml:"prompt" json:"prompt,omitempty"`
 	When         string `yaml:"when" json:"when,omitempty"`
@@ -66,7 +67,8 @@ type Workflow struct {
 	Description string           `yaml:"description" json:"description"`
 	Params      map[string]Param `yaml:"params" json:"params,omitempty"`
 	Agent       string           `yaml:"agent" json:"agent,omitempty"`
-	Steps       []Step           `yaml:"steps" json:"steps"`
+	RunName     string           `yaml:"run_name" json:"run_name,omitempty"` // templated name of each run (.params.*, .run.id)
+	Steps      []Step           `yaml:"steps" json:"steps"`
 }
 
 var (
@@ -116,6 +118,9 @@ func (w Workflow) validate() error {
 		return errors.New("at least one step is required")
 	}
 	v := validator{params: w.Params, declared: map[string]bool{}}
+	if err := v.text("run_name", w.RunName, map[string]bool{}, false); err != nil {
+		return err
+	}
 	return v.steps(w.Steps, map[string]bool{}, false)
 }
 
@@ -166,7 +171,7 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.Dir != "" && s.Loop != nil {
 		return fmt.Errorf("step %q: dir does not apply to loops (set it on the inner steps)", s.ID)
 	}
-	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve} {
+	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Description} {
 		if err := v.text(s.ID, text, visible, inLoop); err != nil {
 			return err
 		}

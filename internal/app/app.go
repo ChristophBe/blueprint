@@ -24,6 +24,7 @@ type App struct {
 type Pending struct {
 	RunID    string `json:"run_id"`
 	Workflow string `json:"workflow"`
+	Name     string `json:"name,omitempty"`
 	Step     string `json:"step"`
 	Kind     string `json:"kind"` // "input" or "approve"
 	Question string `json:"question"`
@@ -39,6 +40,11 @@ func (a App) Workflows() ([]workflow.Workflow, error) { return workflow.Load(a.w
 // Run executes the named workflow. onUpdate (optional) sees every state change.
 // The run is returned even when it failed.
 func (a App) Run(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run)) (store.Run, error) {
+	return a.RunNamed(ctx, name, "", params, onUpdate)
+}
+
+// RunNamed is Run with a per-run name that replaces the workflow's run_name.
+func (a App) RunNamed(ctx context.Context, name, runName string, params map[string]string, onUpdate func(store.Run)) (store.Run, error) {
 	wfs, err := a.Workflows()
 	if err != nil {
 		return store.Run{}, err
@@ -56,7 +62,7 @@ func (a App) Run(ctx context.Context, name string, params map[string]string, onU
 			ex = a.Exec
 		}
 		st := a.store()
-		return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, OnUpdate: onUpdate}.Run(ctx, w, resolved)
+		return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, RunName: runName, OnUpdate: onUpdate}.Run(ctx, w, resolved)
 	}
 	return store.Run{}, fmt.Errorf("unknown workflow %q", name)
 }
@@ -98,7 +104,7 @@ func (a App) Pending() ([]Pending, error) {
 			continue
 		}
 		if w, ok := r.Waiting(); ok {
-			out = append(out, Pending{RunID: r.ID, Workflow: r.Workflow, Step: w.ID, Kind: w.Kind, Question: w.Question, Default: w.Default})
+			out = append(out, Pending{RunID: r.ID, Workflow: r.Workflow, Name: r.Name, Step: w.ID, Kind: w.Kind, Question: w.Question, Default: w.Default})
 		}
 	}
 	return out, nil

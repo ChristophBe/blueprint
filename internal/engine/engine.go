@@ -63,6 +63,7 @@ type Engine struct {
 	Store    Saver
 	Answers  Answers
 	Poll     time.Duration
+	RunName  string // overrides the workflow's run_name
 	OnUpdate func(store.Run)
 	// DeferTimeout bounds each deferred block that sets no timeout of its own
 	// (default 10 minutes).
@@ -158,6 +159,14 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	r := &runner{Engine: e, run: &run, env: []string{
 		"DEV_FLOW_RUN_ID=" + run.ID, "DEV_FLOW_RUN_DIR=" + e.Store.Dir(run.ID),
 	}}
+	if e.RunName != "" {
+		run.Name = e.RunName
+	} else if wf.RunName != "" {
+		// a name that fails to render must not block the run
+		if n, err := r.render(wf.RunName, &scope{}); err == nil {
+			run.Name = strings.TrimSpace(n)
+		}
+	}
 	if err := r.save(); err != nil {
 		return run, err
 	}
@@ -230,6 +239,14 @@ func (r *runner) steps(ctx context.Context, wf workflow.Workflow, steps []workfl
 }
 
 func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step, res *store.StepResult, sc *scope) error {
+	// Rendered when the step is reached, so it can use earlier outputs and the loop
+	// index; pending steps show no description until they start. A description that
+	// fails to render stays empty and never fails the step.
+	if s.Description != "" {
+		if d, err := r.render(s.Description, sc); err == nil {
+			r.mutate(func() { res.Description = strings.TrimSpace(d) })
+		}
+	}
 	if s.Defer != nil { // register; runs when the scope ends
 		sc.defers = append(sc.defers, deferred{step: s, res: res})
 		r.mutate(func() { res.Deferred = pending(s.Defer.Steps) })

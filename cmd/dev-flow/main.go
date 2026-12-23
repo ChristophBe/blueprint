@@ -239,18 +239,19 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 	fs.BoolVar(quiet, "q", false, "same as --quiet")
 	params := paramFlags{}
 	fs.Var(params, "p", "param key=value (repeatable)")
+	runName := fs.String("name", "", "name of this run (overrides the workflow's run_name)")
 	pos, code, done := parseInterspersed(fs, args, stderr)
 	if done {
 		return code
 	}
 	if len(pos) != 1 {
-		fmt.Fprintln(stderr, "usage: dev-flow run <workflow> [-p k=v]... [--json] [--quiet]")
+		fmt.Fprintln(stderr, "usage: dev-flow run <workflow> [-p k=v]... [--name n] [--json] [--quiet]")
 		return 2
 	}
 	name := pos[0]
 
 	push, wait := asyncUpdates(runUpdates(stderr, *asJSON || *quiet))
-	r, err := a.Run(ctx, name, params, push)
+	r, err := a.RunNamed(ctx, name, *runName, params, push)
 	wait()          // all progress is printed before the result
 	if r.ID == "" { // never started: unknown workflow, bad params, load error
 		fmt.Fprintln(stderr, "error:", err)
@@ -293,7 +294,11 @@ func cmdRuns(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, printJSON(stdout, runs))
 	}
 	for _, r := range runs {
-		fmt.Fprintf(stdout, "%s\t%s\t%s\n", r.ID, r.Workflow, r.Status)
+		line := fmt.Sprintf("%s\t%s\t%s", r.ID, r.Workflow, r.Status)
+		if r.Name != "" {
+			line += "\t" + r.Name
+		}
+		fmt.Fprintln(stdout, line)
 	}
 	return 0
 }
@@ -522,7 +527,11 @@ func cmdPending(a app.App, args []string, stdout, stderr io.Writer) int {
 		return report(stderr, printJSON(stdout, ps))
 	}
 	for _, p := range ps {
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", p.RunID, p.Step, p.Kind, p.Workflow, strings.ReplaceAll(strings.TrimSpace(p.Question), "\n", " ⏎ "))
+		label := p.Workflow
+		if p.Name != "" {
+			label += ": " + p.Name
+		}
+		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", p.RunID, p.Step, p.Kind, label, strings.ReplaceAll(strings.TrimSpace(p.Question), "\n", " ⏎ "))
 	}
 	return 0
 }

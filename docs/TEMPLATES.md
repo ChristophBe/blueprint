@@ -31,6 +31,17 @@ steps:                        # required, run in order
 - Everything is checked when the workflow is loaded: template syntax, unknown functions,
   references to undeclared params or to steps that do not come earlier, loop settings.
 
+## Names and descriptions
+- `run_name: "fix {{.params.issue}}"` (workflow level, templated with `.params.*` and `.run.id`) names every
+  run so you can tell runs of the same workflow apart in the TUI sidebar, header and window title, in
+  `dev-flow runs` and `dev-flow pending`. It is stored as `name` in `run.json`.
+- `dev-flow run <workflow> --name "my run"` (and the `name` input of the MCP `run_workflow` tool) replaces
+  `run_name` for that run.
+- A step may have a `description` (templated like `prompt`, and checked when the workflow is loaded). It is
+  rendered when the step starts, so it can use params, earlier step outputs and `.loop`, and is shown
+  next to the step id. A description that fails to render stays empty and never fails the step.
+  Pending steps have no description until they start.
+
 ## Conditions and failures
 - `when: '{{ eq .steps.reproduce.status "failed" }}'` – rendered, must give `true` or `false`.
   `false` marks the step `skipped` (not an error); any other text fails the step.
@@ -177,9 +188,9 @@ An agent can read earlier results from `$DEV_FLOW_RUN_DIR/run.json` or via
 
 ## Stored run (`run.json`)
 ```json
-{ "id": "20261222-071139-930b39", "workflow": "fix-bug", "params": {"issue": "TestFoo"},
+{ "id": "20261222-071139-930b39", "workflow": "fix-bug", "name": "fix TestFoo", "params": {"issue": "TestFoo"},
   "status": "success|failed|running", "error": "",
-  "steps": [ {"id": "reproduce", "status": "pending|running|success|failed|skipped", "output": "...", "error": "",
+  "steps": [ {"id": "reproduce", "description": "...", "status": "pending|running|success|failed|skipped", "output": "...", "error": "",
               "max": 3, "iterations": [ {"index": 1, "steps": [ /* inner step results */ ]} ] } ] }
 ```
 

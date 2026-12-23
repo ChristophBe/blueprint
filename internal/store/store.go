@@ -31,8 +31,9 @@ var ErrNotFound = errors.New("run not found")
 // its own: Max is its iteration limit and Iterations holds one entry per pass.
 type StepResult struct {
 	ID         string      `json:"id"`
+	Description string     `json:"description,omitempty"` // rendered step description
 	Status     string      `json:"status"`
-	Output     string      `json:"output"`
+	Output    string      `json:"output"`
 	Error      string      `json:"error,omitempty"`
 	Max        int         `json:"max,omitempty"`
 	Iterations []Iteration `json:"iterations,omitempty"`
@@ -77,6 +78,7 @@ type Row struct {
 type Run struct {
 	ID       string            `json:"id"`
 	Workflow string            `json:"workflow"`
+	Name     string            `json:"name,omitempty"` // per-run name: the workflow's run_name or the user's override
 	Params   map[string]string `json:"params"`
 	Status   string            `json:"status"`
 	Error    string            `json:"error,omitempty"`
