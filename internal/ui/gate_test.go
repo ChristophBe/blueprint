@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -20,6 +21,18 @@ func twoGates(t *testing.T) (tea.Model, *fakeBackend) {
 	m.runs = append([]*runView{{key: 2, live: true, run: store.Run{ID: "r2", Workflow: "second", Status: store.Running, Steps: []store.StepResult{
 		{ID: "gb", Status: store.Waiting, Kind: "approve", Question: "second question?"}}}}}, m.runs...)
 	return open(m), b
+}
+
+// nextAnswer is the next answer the backend got; it fails instead of hanging.
+func nextAnswer(t *testing.T, b *fakeBackend) answerCall {
+	t.Helper()
+	select {
+	case a := <-b.answers:
+		return a
+	case <-time.After(3 * time.Second):
+		t.Fatal("no answer reached the backend")
+	}
+	return answerCall{}
 }
 
 func TestTwoGatesAreAnsweredInTheirOwnRun(t *testing.T) {
@@ -40,7 +53,7 @@ func TestTwoGatesAreAnsweredInTheirOwnRun(t *testing.T) {
 		t.Fatalf("alt+] must jump from a text gate:\n%s", v)
 	}
 	tm, _ = tm.Update(runes("a"))
-	if got := <-b.answers; got.run != "r2" || got.step != "gb" || !got.ans.Approved {
+	if got := nextAnswer(t, b); got.run != "r2" || got.step != "gb" || !got.ans.Approved {
 		t.Errorf("answer = %+v", got)
 	}
 	// the answered run no longer counts and the dock is closed
@@ -55,7 +68,7 @@ func TestTwoGatesAreAnsweredInTheirOwnRun(t *testing.T) {
 	}
 	tm, _ = tm.Update(runes("ok"))
 	tm, _ = tm.Update(kCtrlS)
-	got := <-b.answers
+	got := nextAnswer(t, b)
 	if got.run != "r1" || got.step != "ga" || got.ans.Text != "ok" {
 		t.Errorf("answer = %+v", got)
 	}
@@ -103,9 +116,10 @@ func TestLongQuestionScrolls(t *testing.T) {
 	if g.q.YOffset <= before {
 		t.Errorf("pgdn did not scroll: %d", g.q.YOffset)
 	}
+	page := g.q.YOffset
 	tm, _ = tm.Update(tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp})
-	if g.q.YOffset >= before+g.q.Height {
-		t.Errorf("wheel did not scroll up")
+	if g.q.YOffset != page-3 { // one wheel step is 3 lines
+		t.Errorf("wheel up: YOffset = %d, want %d", g.q.YOffset, page-3)
 	}
 	tm, _ = tm.Update(runes("typed")) // the answer box still takes text
 	if !strings.Contains(tm.View(), "typed") {

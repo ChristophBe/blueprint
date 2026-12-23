@@ -25,6 +25,21 @@ const DefaultAgent = "claude -p"
 type Param struct {
 	Required bool   `yaml:"required" json:"required"`
 	Default  string `yaml:"default" json:"default"`
+	// Multiline is a hint for the TUI: edit the value in a multi-line box.
+	Multiline bool `yaml:"multiline" json:"multiline,omitempty"`
+}
+
+// ParamError is the error of ResolveParams; Param is the offending param.
+type ParamError struct {
+	Param   string
+	Unknown bool // the param is not declared (otherwise: required but empty)
+}
+
+func (e *ParamError) Error() string {
+	if e.Unknown {
+		return fmt.Sprintf("unknown param %q", e.Param)
+	}
+	return fmt.Sprintf("missing required param %q", e.Param)
 }
 
 // Step is a shell command (Run), a prompt for the agent (Prompt), a Loop, or a
@@ -527,7 +542,7 @@ func (w Workflow) ResolveParams(in map[string]string) (map[string]string, error)
 	out := map[string]string{}
 	for k := range in {
 		if _, ok := w.Params[k]; !ok {
-			return nil, fmt.Errorf("unknown param %q", k)
+			return nil, &ParamError{Param: k, Unknown: true}
 		}
 	}
 	for name, p := range w.Params {
@@ -536,7 +551,7 @@ func (w Workflow) ResolveParams(in map[string]string) (map[string]string, error)
 			v = p.Default
 		}
 		if v == "" && p.Required {
-			return nil, fmt.Errorf("missing required param %q", name)
+			return nil, &ParamError{Param: name}
 		}
 		out[name] = v
 	}

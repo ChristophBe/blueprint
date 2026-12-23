@@ -28,6 +28,9 @@ type gateOverlay struct {
 	ta        textarea.Model
 	rejecting bool // approve gates: the feedback box is open
 	err       string
+
+	wrapW    int    // width and text the question was last wrapped for
+	wrapText string // (the wrap is redone only when they change)
 }
 
 func newGate(rv *runView, id string, step store.StepResult) *gateOverlay {
@@ -125,7 +128,11 @@ func (g *gateOverlay) update(m *Model, msg tea.Msg) tea.Cmd {
 // is never answered twice: rv.sent() is derived from the question's identity,
 // so it holds even if snapshots were dropped in between.
 func (g *gateOverlay) send(m *Model, rv *runView, a store.Answer) {
-	if id, _ := rv.gateID(); id != g.id || rv.sent() {
+	if rv.sent() {
+		return
+	}
+	if id, _ := rv.gateID(); id != g.id {
+		g.err = "question changed"
 		return
 	}
 	gate, ok := rv.gate()
@@ -172,7 +179,9 @@ func (g *gateOverlay) view(m Model, w, h int) []string {
 
 	// answer area
 	var ans []string
-	g.ta.SetWidth(max(w-2, 8))
+	if tw := max(w-2, 8); tw != g.ta.Width() {
+		g.ta.SetWidth(tw)
+	}
 	switch {
 	case g.kind == "approve" && !g.rejecting:
 		ans = []string{selStyle.Render("[a]pprove") + "   " + selStyle.Render("[r]eject with feedback")}
@@ -195,10 +204,16 @@ func (g *gateOverlay) view(m Model, w, h int) []string {
 	}
 	// The rows left for the question (after a blank line); a scrollable
 	// question gives one of them to the scroll indicator.
+	// On a screen too small for both, the answer box wins: the user must see
+	// what they type. The sub line goes first, then the box's label and hint.
+	if len(lines)+len(ans) > h && lines[1] != "" {
+		lines = lines[:1]
+	}
+	if len(lines)+len(ans) > h {
+		ans = trimAnswer(ans, max(h-len(lines), 1))
+	}
 	avail := max(h-len(lines)-len(ans)-1, 0)
-	g.q.Width = max(w-2, 1)
-	g.q.Height = max(avail, 1)
-	g.q.SetContent(ansi.Wrap(g.qText, g.q.Width, ""))
+	g.fit(max(w-2, 8), max(avail, 1))
 	qh, indicator := avail, false
 	if g.q.TotalLineCount() > avail && avail >= 3 {
 		qh, indicator = avail-1, true
@@ -216,9 +231,29 @@ func (g *gateOverlay) view(m Model, w, h int) []string {
 	}
 	lines = append(lines, ans...)
 	if len(lines) > h { // a very short screen: never exceed the height
-		lines = lines[:max(h, 0)]
+		lines = lines[len(lines)-max(h, 0):] // keep the bottom: the answer box
 	}
 	return lines
+}
+
+// fit sizes the question viewport and the answer box. The question is only
+// wrapped again when its width or text changed, not on every frame.
+func (g *gateOverlay) fit(w, h int) {
+	g.q.Height = h
+	if g.q.Width != w || g.wrapW != w || g.wrapText != g.qText {
+		g.q.Width = w
+		g.q.SetContent(ansi.Wrap(g.qText, w, ""))
+		g.wrapW, g.wrapText = w, g.qText
+	}
+}
+
+// trimAnswer cuts the answer box (label, textarea, hint or error) to n lines:
+// the label goes first, then lines from the bottom.
+func trimAnswer(ans []string, n int) []string {
+	if len(ans) > n {
+		ans = ans[1:]
+	}
+	return ans[:max(min(len(ans), n), 1)]
 }
 
 func (g *gateOverlay) help() ctxKeys {

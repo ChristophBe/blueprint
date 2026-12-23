@@ -343,6 +343,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // sync brings the gate dock and the output pane in step with the selection.
 func (m *Model) sync() {
+	m.fixSel() // a new run or a new status may have hidden the selected run
 	m.syncGate()
 	m.syncOutput()
 }

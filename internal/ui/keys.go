@@ -34,9 +34,9 @@ func newKeyMap() keyMap {
 		New:        bind("n", "n", "new run"),
 		Cancel:     bind("x ctrl+x", "x", "cancel run"),
 		Rerun:      bind("r", "r", "rerun"),
-		NextWait:   bind("]", "]/[", "next/prev gate"),
+		NextWait:   bind("]", "]", "next gate"),
 		PrevWait:   bind("[", "[", "prev gate"),
-		Reopen:     bind("a", "a", "answer gate"),
+		Reopen:     bind("a", "a", "answer gate (waiting run)"),
 		Filter:     bind("/", "/", "filter runs"),
 		Status:     bind("s", "s", "status filter"),
 		FocusNext:  bind("tab", "tab", "next pane"),
@@ -84,7 +84,7 @@ func allKeys() ctxKeys {
 		{k.FocusNext, k.FocusPrev, k.FocusLeft, k.FocusRight, k.Up, k.Down},
 		{k.PageUp, k.PageDown, k.Top, k.Bottom, k.Toggle, k.Full, k.Follow},
 		{k.New, k.Rerun, k.Cancel, k.Filter, k.Status},
-		{k.NextWait, k.Reopen, k.Help, k.Quit},
+		{k.NextWait, k.PrevWait, k.Reopen, k.Help, k.Quit},
 	}}
 }
 

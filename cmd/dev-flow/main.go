@@ -142,9 +142,20 @@ func report(stderr io.Writer, err error) int {
 
 func runTUI(a app.App, stdout io.Writer) error {
 	return runTUIWith(a, stdout, isTerminal(stdout), func(m tea.Model) error {
-		_, err := tea.NewProgram(m, tea.WithOutput(stdout), tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+		_, err := tea.NewProgram(m, programOptions(stdout, os.Getenv)...).Run()
 		return err
 	})
+}
+
+// programOptions are the Bubble Tea options of the TUI. The mouse is captured
+// for wheel scrolling, which disables native text selection (shift-drag still
+// works in most terminals); DEV_FLOW_NO_MOUSE=1 leaves the mouse alone.
+func programOptions(stdout io.Writer, getenv func(string) string) []tea.ProgramOption {
+	opts := []tea.ProgramOption{tea.WithOutput(stdout), tea.WithAltScreen()}
+	if getenv("DEV_FLOW_NO_MOUSE") == "" {
+		opts = append(opts, tea.WithMouseCellMotion())
+	}
+	return opts
 }
 
 // isTerminal reports whether w is a terminal.
