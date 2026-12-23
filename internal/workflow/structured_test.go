@@ -37,8 +37,8 @@ func TestParseStructuredErrors(t *testing.T) {
 		}
 	}
 	_, err := ParseStructured("not json " + strings.Repeat("x", 500) + "\nsecond line")
-	if err == nil || len(err.Error()) > 300 || strings.Contains(err.Error(), "\n") {
-		t.Errorf("error should quote a short single-line excerpt, got %v", err)
+	if err == nil || len(err.Error()) > 300 || strings.Contains(err.Error(), "\n") || strings.Contains(err.Error(), "xxx") {
+		t.Errorf("error should be short, single-line and not quote the output, got %v", err)
 	}
 }
 

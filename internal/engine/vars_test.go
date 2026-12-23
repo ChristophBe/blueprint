@@ -212,7 +212,7 @@ steps:
 }
 
 func TestVarsDynamicAccessNotChecked(t *testing.T) {
-	// documented: index on .vars is not validated and renders empty
+	// documented: index on .vars is not validated and renders "<no value>"
 	ex := outByCmd(nil)
 	_, err := runWith(t, ex, `
 name: w
@@ -221,7 +221,7 @@ steps:
   - id: a
     run: 'echo [{{index .vars "zz"}}]'
 `, nil)
-	if err != nil || ex.calls[0].command != "echo []" {
+	if err != nil || ex.calls[0].command != "echo [<no value>]" {
 		t.Fatalf("err = %v calls = %v", err, ex.calls)
 	}
 }

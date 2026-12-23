@@ -1,24 +1,24 @@
 package workflow
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
-
-	"github.com/ChristophBe/dev-flow/internal/store"
 )
-
-// excerptLen caps the quoted part of a parse error.
-const excerptLen = 80
 
 // ParseStructured parses the output of a step as JSON. The whole output
 // (trimmed, and without an optional Markdown code fence) must be one JSON
-// value; otherwise the last JSON object or array embedded in the text is used,
-// so an agent may add prose around its answer. Numbers are json.Number, so big
+// value. Failing that, the last JSON object embedded in the text is used, so
+// an agent may add prose around its answer. Embedded arrays are not picked up,
+// because brackets in log lines or footnotes ("see [1]") would be mistaken for
+// data; an array must be the whole output. A top-level null is rejected: it
+// would be indistinguishable from "no data". Numbers are json.Number, so big
 // integers keep their precision.
+//
+// The error wraps the decoder's error and does not quote the output, which may
+// hold secrets.
 func ParseStructured(text string) (any, error) {
 	t := strings.TrimSpace(text)
 	if t == "" {
@@ -27,12 +27,15 @@ func ParseStructured(text string) (any, error) {
 	t = stripFence(t)
 	v, err := decodeAll(t)
 	if err == nil {
+		if v == nil {
+			return nil, errors.New("output is null, not a JSON object, array or scalar value")
+		}
 		return v, nil
 	}
-	if v, ok := lastEmbedded(t); ok {
+	if v, ok := lastEmbeddedObject(t); ok {
 		return v, nil
 	}
-	return nil, fmt.Errorf("invalid JSON: %v (output: %q)", err, store.OneLine(text, excerptLen))
+	return nil, fmt.Errorf("invalid JSON: %w", err)
 }
 
 // stripFence removes a surrounding ```lang ... ``` fence.
@@ -61,10 +64,10 @@ func decodeAll(t string) (any, error) {
 	return v, nil
 }
 
-// lastEmbedded returns the last JSON object or array found in t.
-func lastEmbedded(t string) (v any, ok bool) {
+// lastEmbeddedObject returns the last JSON object found in t.
+func lastEmbeddedObject(t string) (v any, ok bool) {
 	for i := 0; i < len(t); {
-		j := bytes.IndexAny([]byte(t[i:]), "{[")
+		j := strings.IndexByte(t[i:], '{')
 		if j < 0 {
 			break
 		}

@@ -2,11 +2,13 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,7 +41,8 @@ type StepResult struct {
 	Status      string `json:"status"`
 	Output      string `json:"output"`
 	// Data is the parsed output of a step with output_format (json). Numbers
-	// are json.Number. Output keeps the raw text.
+	// are json.Number, also after a reload from disk. Output keeps the raw
+	// text. Never mutate it in place; replace it.
 	Data       any         `json:"data,omitempty"`
 	Error      string      `json:"error,omitempty"`
 	Max        int         `json:"max,omitempty"`
@@ -266,7 +269,32 @@ func (r Run) Clone() Run {
 		}
 		r.Vars = vars
 	}
+	// The map is copied because set_json adds to it while a snapshot is
+	// written. The values are not: they are never mutated once stored (the
+	// engine hands templates a CopyData).
+	r.VarData = maps.Clone(r.VarData)
 	return r
+}
+
+// CopyData returns a deep copy of a parsed value (objects, lists and scalars
+// as produced by encoding/json). Templates get copies, because functions such
+// as Sprig's set, unset, append and merge modify maps and slices in place.
+func CopyData(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		m := make(map[string]any, len(x))
+		for k, e := range x {
+			m[k] = CopyData(e)
+		}
+		return m
+	case []any:
+		l := make([]any, len(x))
+		for i, e := range x {
+			l[i] = CopyData(e)
+		}
+		return l
+	}
+	return v
 }
 
 func cloneSteps(steps []StepResult) []StepResult {
@@ -344,8 +372,12 @@ func (s Store) Get(id string) (Run, error) {
 	if err != nil {
 		return Run{}, fmt.Errorf("get run: %w", err)
 	}
+	// UseNumber keeps numbers in Data and VarData exact (json.Number), as they
+	// are right after parsing; a float64 would lose big integers.
 	var r Run
-	if err := json.Unmarshal(data, &r); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&r); err != nil {
 		return Run{}, fmt.Errorf("get run %s: %w", id, err)
 	}
 	return r.Normalize(), nil
