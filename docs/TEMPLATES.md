@@ -20,7 +20,7 @@ steps:                        # required, run in order
 
 ## Rules
 - Each step has exactly one of `run` (shell command, executed with `sh -c`), `prompt`
-  (text sent on stdin to `agent`), `loop`, `defer` (see below), `input` or `approve` (see [Human gates](#human-gates)), `wait` (see [Wait](#wait)), or `call` (see [Calling workflows](#calling-workflows)).
+  (text sent on stdin to `agent`), `loop`, `defer` (see below), `input` or `approve` (see [Human gates](#human-gates)), `wait` (see [Wait](#wait)), `parallel` (see [Parallel](#parallel)), or `call` (see [Calling workflows](#calling-workflows)).
 - Any step may have `when` (condition) and `allow_failure: true`.
 - `dir: '{{.run.dir}}/worktree'` runs a `run`/`prompt` step inside that directory (templated; a relative
   path is relative to the project).
@@ -96,6 +96,35 @@ steps:                        # required, run in order
 - A failing inner step without `allow_failure` fails the loop and the run.
 - Inside a loop, inner steps may reference any step of the same block: you then see the result
   of the previous pass (empty/`pending` in the first pass, so use `default`).
+
+## Parallel
+`parallel` runs the steps of a block at the same time. Because a branch can be a `call` step, this
+also runs several workflows in parallel.
+
+```yaml
+- id: checks
+  parallel:
+    max: 3              # optional: at most 3 branches at once (default: all)
+    steps:
+      - {id: lint, run: make lint}
+      - {id: unit, run: make test}
+      - {id: other, call: some-workflow, with: {x: "{{ .params.x }}"}}
+```
+
+- Every step of the block is one branch. For a sequence per branch use a `loop` with `max: 1`
+  (or a nested `parallel`). The block needs at least two steps; `max` of 0 means no limit.
+- The block succeeds only if every branch succeeds; a branch with `allow_failure` does not count.
+  When a branch fails, the others are cancelled and the block's error lists the failing branches.
+  Branches that never started are `skipped`.
+- Branches see the steps that finished before the block, not each other's outputs. After the
+  block, every branch's output is available as `.steps.<id>.output`.
+- `set` is not allowed on branches (or anything nested in them), since concurrent writes would race.
+  Put `set` on the `parallel` step itself: it is applied after all branches have finished.
+  `dir` is rejected on the block; set it on the branches. A `defer` cannot be a branch itself;
+  put it inside a `loop` branch to have it run when that branch ends.
+- `input`/`approve` steps work in branches; several can wait at once.
+- `run.json` holds the results in `branches` of the parallel step, in declaration order.
+  Their output streams interleave, but each step keeps its own.
 
 ## Wait
 `wait` sleeps for a Go duration (`30s`, `2m`; templated, surrounding space ignored) so a loop can

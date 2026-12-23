@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -429,6 +430,9 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 	if s.Loop != nil {
 		return false, r.loop(ctx, wf, s, res, sc)
 	}
+	if s.Parallel != nil {
+		return false, r.parallel(ctx, wf, s, res, sc)
+	}
 	if s.Wait != "" {
 		return false, r.wait(ctx, s, res, sc)
 	}
@@ -743,6 +747,77 @@ func (r *runner) loop(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	return nil
 }
 
+// parallel runs the branches of a parallel step concurrently, at most Max at a
+// time (0 = all). The first failing branch cancels the others (fail-fast); a
+// branch with allow_failure does not count as failing. All goroutines are
+// joined before it returns. Branches that never started end up skipped.
+func (r *runner) parallel(ctx context.Context, wf workflow.Workflow, s workflow.Step, res *store.StepResult, sc *scope) error {
+	p := s.Parallel
+	var branches []store.StepResult
+	r.mutate(func() {
+		branches = pending(p.Steps)
+		res.Branches = branches
+	})
+	if err := r.update(); err != nil {
+		return err
+	}
+	limit := p.Max
+	if limit <= 0 || limit > len(p.Steps) {
+		limit = len(p.Steps)
+	}
+	gctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sem := make(chan struct{}, limit)
+	errs := make([]error, len(p.Steps))
+	var wg sync.WaitGroup
+launch:
+	for i, bs := range p.Steps {
+		// Acquire in declaration order, so max: 1 runs the branches in order.
+		select {
+		case sem <- struct{}{}:
+		case <-gctx.Done():
+			break launch
+		}
+		if gctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			// each branch has its own scope: loops and defers inside it unwind per
+			// branch, while the defer-body outcome is shared
+			bsc := &scope{loop: sc.loop, outcome: sc.outcome}
+			if err := r.step(gctx, wf, bs, &branches[i], bsc); err != nil {
+				errs[i] = err
+				cancel()
+			}
+		}()
+	}
+	wg.Wait()
+	r.mutate(func() { skipPending(p.Steps, branches, false) })
+
+	var fatal fatalError
+	var failures []error
+	for _, err := range errs {
+		switch {
+		case err == nil:
+		case errors.As(err, &fatal):
+			return err // a store failure outranks ordinary step errors
+		default:
+			failures = append(failures, err)
+		}
+	}
+	if ctx.Err() == nil {
+		// Branches that stopped because a sibling failed report a cancellation;
+		// that is noise next to the failure that caused it.
+		if real := slices.DeleteFunc(slices.Clone(failures), func(e error) bool { return errors.Is(e, context.Canceled) }); len(real) > 0 {
+			failures = real
+		}
+	}
+	return errors.Join(failures...)
+}
+
 // skipPending marks steps that never ran (never reached, or abandoned after a
 // failure or store error) as skipped. With onlyDefers, other steps are left alone.
 func skipPending(steps []workflow.Step, results []store.StepResult, onlyDefers bool) {
@@ -1015,9 +1090,9 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	steps := map[string]map[string]any{}
 	r.mu.Lock()
 	latest := r.run.Latest()
-	// Steps run one at a time, so set never changes Vars while a template
-	// executes; no copy is needed (OnUpdate and the store only get clones).
-	vars := r.run.Vars
+	// Cloned: the template runs after the unlock, and parallel branches render
+	// concurrently with a set of another step.
+	vars := maps.Clone(r.run.Vars)
 	r.mu.Unlock()
 	for id, s := range latest {
 		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations)}
