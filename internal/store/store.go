@@ -98,6 +98,7 @@ type Run struct {
 	ID       string            `json:"id"`
 	Workflow string            `json:"workflow"`
 	Params   map[string]string `json:"params"`
+	Vars     map[string]string `json:"vars,omitempty"`
 	Status   string            `json:"status"`
 	Error    string            `json:"error,omitempty"`
 	Started  time.Time         `json:"started"`
@@ -181,6 +182,13 @@ func (r Run) Rows() []Row {
 // Clone returns a copy that shares no step state with r.
 func (r Run) Clone() Run {
 	r.Steps = cloneSteps(r.Steps)
+	if r.Vars != nil {
+		vars := make(map[string]string, len(r.Vars))
+		for k, v := range r.Vars {
+			vars[k] = v
+		}
+		r.Vars = vars
+	}
 	return r
 }
 

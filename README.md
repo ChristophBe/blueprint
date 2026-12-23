@@ -35,6 +35,8 @@ steps:
   (see [template reference](docs/TEMPLATES.md#loops)).
 - `defer: {steps}` registers cleanup steps that run LIFO when the workflow (or loop iteration)
   ends, even after a failure (see [template reference](docs/TEMPLATES.md#defer)).
+- `vars: {name: default}` declares run-scoped variables; a step's `set: {name: "{{...}}"}` updates them
+  after it succeeds, and templates read `{{.vars.name}}` (see [template reference](docs/TEMPLATES.md#variables)).
 - Templates are Go templates with the [Sprig](https://masterminds.github.io/sprig/) function library, as in Helm:
   `{{.params.x}}`, `{{.steps.<id>.output | trim}}`, `{{.params.mode | default "fast" | quote}}`,
   `{{required "issue is needed" .params.issue}}`, `{{- ... -}}` whitespace trimming. Template syntax is checked when the workflow loads.

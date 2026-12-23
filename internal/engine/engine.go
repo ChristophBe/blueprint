@@ -171,6 +171,12 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	if e.budget == nil {
 		e.budget = &callBudget{}
 	}
+	if len(wf.Vars) > 0 {
+		run.Vars = make(map[string]string, len(wf.Vars))
+		for k, v := range wf.Vars {
+			run.Vars[k] = v
+		}
+	}
 	r := &runner{Engine: e, run: &run, env: []string{
 		"DEV_FLOW_RUN_ID=" + run.ID, "DEV_FLOW_RUN_DIR=" + e.Store.Dir(run.ID),
 	}}
@@ -260,6 +266,12 @@ func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step
 		return err
 	}
 	r.mutate(func() { setResult(res, err, skipped) })
+	if !skipped && (err == nil || s.AllowFailure) {
+		if serr := r.applySet(s, sc); serr != nil {
+			err = serr
+			r.mutate(func() { setResult(res, err, false) })
+		}
+	}
 	if uerr := r.update(); uerr != nil {
 		return uerr
 	}
@@ -267,6 +279,31 @@ func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step
 		return nil
 	}
 	return wrapStep(s.ID, err)
+}
+
+// applySet renders every set value against the current vars, then assigns
+// them all at once.
+func (r *runner) applySet(s workflow.Step, sc *scope) error {
+	if len(s.Set) == 0 {
+		return nil
+	}
+	vals := make(map[string]string, len(s.Set))
+	for k, text := range s.Set {
+		v, err := r.render(text, sc)
+		if err != nil {
+			return fmt.Errorf("set %s: %w", k, err)
+		}
+		vals[k] = v
+	}
+	r.mutate(func() {
+		if r.run.Vars == nil {
+			r.run.Vars = map[string]string{}
+		}
+		for k, v := range vals {
+			r.run.Vars[k] = v
+		}
+	})
+	return nil
 }
 
 // joinedError is the interface of errors.Join's result.
@@ -918,12 +955,19 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	for id, s := range latest {
 		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations)}
 	}
+	r.mu.Lock()
+	vars := make(map[string]string, len(r.run.Vars))
+	for k, v := range r.run.Vars {
+		vars[k] = v
+	}
+	r.mu.Unlock()
 	runInfo := map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID), "status": store.Running, "error": ""}
 	if o := sc.outcome; o != nil {
 		runInfo["status"], runInfo["error"] = o.status, o.err
 	}
 	data := map[string]any{
 		"params": r.run.Params,
+		"vars":   vars,
 		"steps":  steps,
 		"run":    runInfo,
 	}
