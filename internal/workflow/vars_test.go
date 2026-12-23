@@ -51,14 +51,15 @@ steps:
 
 func TestParseVarsErrors(t *testing.T) {
 	cases := map[string]struct{ y, want string }{
-		"undeclared set": {"vars: {a: x}\nsteps: [{id: s, run: x, set: {b: y}}]", "undeclared var"},
-		"undeclared ref": {"steps: [{id: s, run: 'echo {{.vars.zz}}'}]", "undeclared var"},
-		"set on loop":    {"vars: {a: x}\nsteps: [{id: s, set: {a: y}, loop: {max: 1, steps: [{id: i, run: x}]}}]", "set does not apply"},
-		"set on defer":   {"vars: {a: x}\nsteps: [{id: s, set: {a: y}, defer: {steps: [{id: i, run: x}]}}]", "set does not apply"},
-		"bad template":   {"vars: {a: x}\nsteps: [{id: s, run: x, set: {a: '{{ .x '}}]", "invalid template"},
-		"later step":     {"vars: {a: x}\nsteps: [{id: s, run: x, set: {a: '{{.steps.t.output}}'}}, {id: t, run: y}]", "not an earlier step"},
-		"bad declared":   {"vars: {a-b: x}\nsteps: [{id: s, run: x}]", "invalid var name"},
-		"bad name":       {"vars: {a: x}\nsteps: [{id: s, run: x, set: {'a-b': y}}]", "invalid var name"},
+		"undeclared set":   {"vars: {a: x}\nsteps: [{id: s, run: x, set: {b: y}}]", "undeclared var"},
+		"undeclared ref":   {"steps: [{id: s, run: 'echo {{.vars.zz}}'}]", "undeclared var"},
+		"set on loop":      {"vars: {a: x}\nsteps: [{id: s, set: {a: y}, loop: {max: 1, steps: [{id: i, run: x}]}}]", "set does not apply"},
+		"set on defer":     {"vars: {a: x}\nsteps: [{id: s, set: {a: y}, defer: {steps: [{id: i, run: x}]}}]", "set does not apply"},
+		"bad template":     {"vars: {a: x}\nsteps: [{id: s, run: x, set: {a: '{{ .x '}}]", "invalid template"},
+		"later step":       {"vars: {a: x}\nsteps: [{id: s, run: x, set: {a: '{{.steps.t.output}}'}}, {id: t, run: y}]", "not an earlier step"},
+		"bad declared":     {"vars: {a-b: x}\nsteps: [{id: s, run: x}]", "invalid var name"},
+		"bad name":         {"vars: {a: x}\nsteps: [{id: s, run: x, set: {'a-b': y}}]", "undeclared var"},
+		"until undeclared": {"steps: [{id: l, loop: {max: 2, until: '{{eq .vars.zz \"1\"}}', steps: [{id: i, run: x}]}}]", "undeclared var"},
 	}
 	for name, c := range cases {
 		_, err := Parse([]byte("name: w\n" + c.y))

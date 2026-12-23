@@ -92,8 +92,11 @@ var (
 	runRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.run\b(\.(?:id|dir|status)\b)?`)
 	// The leading class skips .steps.vars.x and .params.vars. Dynamic access
 	// ({{index .vars "x"}}, {{.vars | toJson}}) is not checked.
-	varRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.vars\.([A-Za-z0-9_]+)`)
-	loopRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
+	varRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.vars\.([A-Za-z0-9_]+)`)
+	// actionRe matches template actions. varRef and runRef are applied only to
+	// their bodies, so literal shell text such as "cat ./.vars.yaml" is not a reference.
+	actionRe = regexp.MustCompile(`(?s)\{\{.*?\}\}`)
+	loopRef  = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.loop\.`) // not .steps.loop.x
 )
 
 // Funcs are the template functions available in steps: the Sprig library
@@ -240,9 +243,6 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if !idRe.MatchString(k) {
-				return fmt.Errorf("step %q: invalid var name %q in set", s.ID, k)
-			}
 			if _, ok := v.vars[k]; !ok {
 				return fmt.Errorf("step %q: sets undeclared var %q", s.ID, k)
 			}
@@ -275,9 +275,11 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 
 // unsafeRunRef reports whether text uses .run other than .run.id/.dir/.status.
 func unsafeRunRef(text string) bool {
-	for _, m := range runRef.FindAllStringSubmatch(text, -1) {
-		if m[1] == "" {
-			return true
+	for _, a := range actionRe.FindAllString(text, -1) {
+		for _, m := range runRef.FindAllStringSubmatch(a, -1) {
+			if m[1] == "" {
+				return true
+			}
 		}
 	}
 	return false
@@ -356,9 +358,11 @@ func (v *validator) text(stepID, text string, visible map[string]bool, inLoop bo
 			return fmt.Errorf("step %q: references undeclared param %q", stepID, m[1])
 		}
 	}
-	for _, m := range varRef.FindAllStringSubmatch(text, -1) {
-		if _, ok := v.vars[m[1]]; !ok {
-			return fmt.Errorf("step %q: references undeclared var %q", stepID, m[1])
+	for _, a := range actionRe.FindAllString(text, -1) {
+		for _, m := range varRef.FindAllStringSubmatch(a, -1) {
+			if _, ok := v.vars[m[1]]; !ok {
+				return fmt.Errorf("step %q: references undeclared var %q", stepID, m[1])
+			}
 		}
 	}
 	if !inLoop && loopRef.MatchString(text) {

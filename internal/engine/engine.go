@@ -266,23 +266,24 @@ func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	if errors.As(err, &fatal) {
 		return err
 	}
+	// Record the outcome in memory first: set templates read this step's
+	// output and status. Nothing is persisted until the single update below,
+	// so run.json never shows a successful step whose set failed.
 	r.mutate(func() { setResult(res, err, skipped) })
-	if !skipped && (err == nil || s.AllowFailure) {
+	allowFailure := s.AllowFailure
+	if !skipped && (err == nil || allowFailure) {
 		if serr := r.applySet(s, sc); serr != nil {
 			// A failed set is always fatal, even with allow_failure, and
-			// keeps the step's own error.
+			// keeps the step's own error. skipped is false in this branch.
 			err = errors.Join(err, serr)
+			allowFailure = false
 			r.mutate(func() { setResult(res, err, false) })
-			if uerr := r.update(); uerr != nil {
-				return uerr
-			}
-			return wrapStep(s.ID, err)
 		}
 	}
 	if uerr := r.update(); uerr != nil {
 		return uerr
 	}
-	if err == nil || s.AllowFailure {
+	if err == nil || allowFailure {
 		return nil
 	}
 	return wrapStep(s.ID, err)
@@ -963,6 +964,8 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	steps := map[string]map[string]any{}
 	r.mu.Lock()
 	latest := r.run.Latest()
+	// Copy vars: the lock is released before the template runs, and set may
+	// replace entries meanwhile.
 	vars := make(map[string]string, len(r.run.Vars))
 	for k, v := range r.run.Vars {
 		vars[k] = v

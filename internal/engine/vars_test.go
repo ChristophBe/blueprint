@@ -141,7 +141,7 @@ steps:
 
 func TestVarsSetInDeferStepAtRuntime(t *testing.T) {
 	ex := outByCmd(nil, "boom")
-	run, _ := runWith(t, ex, `
+	run, err := runWith(t, ex, `
 name: w
 vars: {x: old}
 steps:
@@ -154,6 +154,9 @@ steps:
   - id: b
     run: boom
 `, nil)
+	if err == nil {
+		t.Error("want the failing step's error")
+	}
 	if run.Vars["x"] != "cleaned" {
 		t.Errorf("vars = %+v", run.Vars)
 	}
