@@ -304,27 +304,27 @@ func TestCallChildErrorKeepsChain(t *testing.T) {
 
 func TestCallWithErrors(t *testing.T) {
 	callee := wf(t, calleeYAML)
-	run := func(caller string) (error, *fakeExec) {
+	run := func(caller string) (*fakeExec, error) {
 		ex := &fakeExec{}
 		_, err := Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(callee)}.Run(context.Background(), wf(t, caller), nil)
-		return err, ex
+		return ex, err
 	}
 	cases := []struct{ name, value, want string }{
 		{"render fails", `{{ fail "nope" }}`, "with tag"},
 		{"renders empty", `{{ "" }}`, `missing required param "tag"`},
 	}
 	for _, c := range cases {
-		err, ex := run("name: caller\nsteps:\n  - id: c\n    call: callee\n    with:\n      tag: '" + c.value + "'\n")
+		ex, err := run("name: caller\nsteps:\n  - id: c\n    call: callee\n    with:\n      tag: '" + c.value + "'\n")
 		if err == nil || !strings.Contains(err.Error(), c.want) || len(ex.calls) != 0 {
 			t.Errorf("%s: err = %v calls = %v, want %q", c.name, err, ex.calls, c.want)
 		}
 	}
 	// without Load, ResolveParams is the only check: missing and unknown keys fail at runtime
-	err, _ := run("name: caller\nsteps: [{id: c, call: callee}]")
+	_, err := run("name: caller\nsteps: [{id: c, call: callee}]")
 	if err == nil || !strings.Contains(err.Error(), `missing required param "tag"`) {
 		t.Errorf("missing: %v", err)
 	}
-	err, _ = run("name: caller\nsteps:\n  - id: c\n    call: callee\n    with:\n      tag: x\n      bogus: y\n")
+	_, err = run("name: caller\nsteps:\n  - id: c\n    call: callee\n    with:\n      tag: x\n      bogus: y\n")
 	if err == nil || !strings.Contains(err.Error(), `unknown param "bogus"`) {
 		t.Errorf("unknown key: %v", err)
 	}
