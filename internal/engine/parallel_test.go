@@ -31,6 +31,13 @@ func (s *syncExec) Exec(ctx context.Context, command, _ string, _ []string) (str
 	return s.fn(ctx, command)
 }
 
+// started returns a copy of the commands in the order they started.
+func (s *syncExec) started() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.order)
+}
+
 func (s *syncExec) ran(command string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -151,8 +158,8 @@ steps:
 	if err != nil || run.Status != store.Success {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
-	if peak != 1 || strings.Join(ex.order, ",") != "one,two,three" {
-		t.Errorf("peak = %d order = %v", peak, ex.order)
+	if peak != 1 || strings.Join(ex.started(), ",") != "one,two,three" {
+		t.Errorf("peak = %d order = %v", peak, ex.started())
 	}
 }
 
@@ -473,3 +480,57 @@ func (m *failingStore) Save(r store.Run) error {
 	return nil
 }
 func (m *failingStore) Dir(id string) string { return "/runs/" + id }
+
+// TestParallelCancelBetweenLaunchesFails: with max 1 the first branch succeeds,
+// the parent context is cancelled, and the unstarted branch is skipped. The
+// block must not report success then.
+func TestParallelCancelBetweenLaunchesFails(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ex := &syncExec{fn: func(_ context.Context, c string) (string, error) {
+		if c == "one" {
+			cancel()
+		}
+		return "", nil
+	}}
+	run, err := Engine{Exec: ex, Store: &syncStore{}}.Run(ctx, wf(t, `
+name: w
+steps:
+  - id: p
+    parallel:
+      max: 1
+      steps:
+        - {id: a, run: one}
+        - {id: b, run: two}
+`), nil)
+	if !errors.Is(err, context.Canceled) || run.Status == store.Success {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	if ex.ran("two") || run.Steps[0].Status == store.Success || run.Steps[0].Branches[1].Status != store.Skipped {
+		t.Errorf("p = %+v", run.Steps[0])
+	}
+}
+
+// TestParallelPanicInBranchBecomesError: a panicking branch fails the block
+// instead of killing the process.
+func TestParallelPanicInBranchBecomesError(t *testing.T) {
+	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		if c == "boom" {
+			panic("kaboom")
+		}
+		<-ctx.Done()
+		return "", ctx.Err()
+	}}
+	run, err := runParallel(t, ex, `
+name: w
+steps:
+  - id: p
+    parallel:
+      steps:
+        - {id: a, run: slow}
+        - {id: b, run: boom}
+`)
+	if err == nil || !strings.Contains(err.Error(), "kaboom") || run.Status != store.Failed {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+}

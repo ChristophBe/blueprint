@@ -31,7 +31,10 @@ steps:
 
 // A cancelled branch whose executor reports something other than
 // context.Canceled (a killed process) must not show up in the error.
-func TestParallelCancelNoiseIsDroppedForAnyError(t *testing.T) {
+func TestParallelCancelNoiseIsDropped(t *testing.T) {
+	// With allow_failure the slow branch's kill error is swallowed by the step
+	// itself, without it the error is dropped as cancellation fallout; either
+	// way only the real failure may show up in the block's error.
 	for _, allow := range []string{"", ", allow_failure: true"} {
 		started := make(chan struct{})
 		ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {

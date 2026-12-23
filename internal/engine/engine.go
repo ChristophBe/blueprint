@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -776,23 +777,38 @@ func (r *runner) parallel(ctx context.Context, wf workflow.Workflow, s workflow.
 	cascade := make([]bool, len(p.Steps))
 	var failMu sync.Mutex // makes "block already cancelled?" and cancel() one step
 	var wg sync.WaitGroup
+	aborted := false // the launch loop stopped early: some branches never started
 launch:
 	for i, bs := range p.Steps {
 		// Acquire in declaration order, so max: 1 runs the branches in order.
 		select {
 		case sem <- struct{}{}:
 		case <-gctx.Done():
+			aborted = true
 			break launch
 		}
 		// With both cases ready select picks at random, so check again.
 		if gctx.Err() != nil {
 			<-sem
+			aborted = true
 			break launch
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			// A panic in a branch (executor or template bug) would kill the process
+			// from this goroutine and leave the run stuck as running; make it a
+			// branch error instead.
+			defer func() {
+				if v := recover(); v != nil {
+					failMu.Lock()
+					errs[i] = fmt.Errorf("step %q: panic: %v\n%s", bs.ID, v, debug.Stack())
+					cascade[i] = false
+					cancel()
+					failMu.Unlock()
+				}
+			}()
 			// Each branch has its own scope: loops and defers inside it unwind per
 			// branch. The outcome pointer is shared, which is safe: an outcome is
 			// built once in runDefers before any defer body runs and is only read
@@ -810,7 +826,16 @@ launch:
 	}
 	wg.Wait()
 	r.mutate(func() { skipPending(p.Steps, branches, false) })
-	return joinBranchErrors(errs, cascade)
+	err := joinBranchErrors(errs, cascade)
+	if err == nil && aborted {
+		// Cancelled from outside with branches left unstarted: the block did not
+		// run to completion, so it must not report success.
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		return gctx.Err()
+	}
+	return err
 }
 
 // joinBranchErrors aggregates the errors of the branches of a parallel block
@@ -1111,8 +1136,10 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	steps := map[string]map[string]any{}
 	r.mu.Lock()
 	latest := r.run.Latest()
-	// Cloned: the template runs after the unlock, and parallel branches render
-	// concurrently with a set of another step.
+	// Cloned because the template runs after the unlock: a parallel step's set
+	// may replace entries of r.run.Vars meanwhile, and a map read concurrent
+	// with a write is a data race. The values are strings, so a shallow clone
+	// is a full snapshot.
 	vars := maps.Clone(r.run.Vars)
 	r.mu.Unlock()
 	for id, s := range latest {

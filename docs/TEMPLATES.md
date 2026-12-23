@@ -115,7 +115,7 @@ also runs several workflows in parallel.
   (or a nested `parallel`). The block needs at least two steps (for one, use the step directly); `max` of 0 means no limit,
   and a `max` above the number of steps is the same.
 - The block succeeds only if every branch succeeds; a branch with `allow_failure` does not count.
-  When a branch fails, the others are cancelled and the block's error lists the failing branches.
+  When a branch fails, the others are cancelled and the block's error lists the branches that failed first. A branch that fails only after the block was cancelled counts as fallout of the cancellation and is left out (unless nothing else failed). If the run is cancelled before all branches started, the block fails with the cancellation error.
   Branches that never started are `skipped`.
 - Branches see the steps that finished before the block, not each other's outputs. After the
   block, every branch's output is available as `.steps.<id>.output`.
@@ -124,7 +124,7 @@ also runs several workflows in parallel.
   `dir` is rejected on the block; set it on the branches. A `defer` cannot be a branch itself;
   put it inside a `loop` branch to have it run when that branch ends.
 - `input`/`approve` steps work in branches; several can wait at once and can be answered in any
-  order (`dev-flow answer <run> <step>` names the step; the CLI and TUI list the first waiting one).
+  order (`dev-flow answer <run> <step>` names the step; `dev-flow pending` and the CLI list every waiting step; the TUI asks them one after the other and shows how many more wait).
 - `run.json` holds the results in `branches` of the parallel step, in declaration order.
   Their output streams interleave, but each step keeps its own.
 - `max` applies to each block on its own: a `parallel` nested in a branch has its own limit, so

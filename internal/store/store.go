@@ -193,6 +193,18 @@ func (r Run) Waiting() (StepResult, bool) {
 	return StepResult{}, false
 }
 
+// WaitingSteps returns every step that waits for a human answer, in display
+// order. Parallel branches can wait at once.
+func (r Run) WaitingSteps() []StepResult {
+	var out []StepResult
+	for _, row := range r.Rows() {
+		if row.Step.Status == Waiting {
+			out = append(out, row.Step)
+		}
+	}
+	return out
+}
+
 // Gate returns the gate the run is blocked on: its own waiting step, or one of
 // a called run, however deeply nested.
 func (r Run) Gate() (Gate, bool) {

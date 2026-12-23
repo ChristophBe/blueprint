@@ -129,7 +129,7 @@ func (a App) Pending() ([]Pending, error) {
 		if r.Status != store.Running {
 			continue
 		}
-		if w, ok := r.Waiting(); ok {
+		for _, w := range r.WaitingSteps() {
 			out = append(out, Pending{RunID: r.ID, Workflow: r.Workflow, Name: r.Name, Step: w.ID, Kind: w.Kind, Question: w.Question, Default: w.Default})
 		}
 	}

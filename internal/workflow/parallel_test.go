@@ -35,6 +35,7 @@ func TestParseParallelErrors(t *testing.T) {
 		{"sibling output", "name: n\nsteps: [{id: p, parallel: {steps: [{id: a, run: x}, {id: b, run: '{{.steps.a.output}}'}]}}]", "not an earlier step"},
 		{"set in branch", "name: n\nvars: {v: ''}\nsteps: [{id: p, parallel: {steps: [{id: a, run: x, set: {v: y}}, {id: b, run: y}]}}]", "set cannot be used inside a parallel"},
 		{"set in nested", "name: n\nvars: {v: ''}\nsteps: [{id: p, parallel: {steps: [{id: l, loop: {max: 1, steps: [{id: a, run: x, set: {v: y}}]}}, {id: b, run: y}]}}]", "set cannot be used inside a parallel"},
+		{"set in nested parallel", "name: n\nvars: {v: ''}\nsteps: [{id: p, parallel: {steps: [{id: q, parallel: {steps: [{id: a, run: x, set: {v: y}}, {id: c, run: z}]}}, {id: b, run: y}]}}]", "set cannot be used inside a parallel"},
 		{"defer branch", "name: n\nsteps: [{id: p, parallel: {steps: [{id: d, defer: {steps: [{id: c, run: x}]}}, {id: b, run: y}]}}]", "cannot be a branch"},
 		{"dir", "name: n\nsteps: [{id: p, dir: x, parallel: {steps: [{id: a, run: x}, {id: b, run: y}]}}]", "dir does not apply"},
 		{"dup id", "name: n\nsteps: [{id: p, parallel: {steps: [{id: a, run: x}, {id: a, run: y}]}}]", "duplicate"},
