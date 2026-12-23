@@ -27,7 +27,7 @@ steps:
 	}
 }
 
-// Every snapshot saved while a step waits carries the vars, so a resumed run restores them.
+// Every snapshot saved while a step waits carries the vars, so observers (the UI, run.json readers) see current values while it waits.
 func TestVarsPersistedWhileWaiting(t *testing.T) {
 	st := &memStore{}
 	box := newBox()

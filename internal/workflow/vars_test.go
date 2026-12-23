@@ -58,7 +58,7 @@ func TestParseVarsErrors(t *testing.T) {
 		"bad template":     {"vars: {a: x}\nsteps: [{id: s, run: x, set: {a: '{{ .x '}}]", "invalid template"},
 		"later step":       {"vars: {a: x}\nsteps: [{id: s, run: x, set: {a: '{{.steps.t.output}}'}}, {id: t, run: y}]", "not an earlier step"},
 		"bad declared":     {"vars: {a-b: x}\nsteps: [{id: s, run: x}]", "invalid var name"},
-		"bad name":         {"vars: {a: x}\nsteps: [{id: s, run: x, set: {'a-b': y}}]", "undeclared var"},
+		"bad name":         {"vars: {a: x}\nsteps: [{id: s, run: x, set: {'a-b': y}}]", "invalid var name"},
 		"until undeclared": {"steps: [{id: l, loop: {max: 2, until: '{{eq .vars.zz \"1\"}}', steps: [{id: i, run: x}]}}]", "undeclared var"},
 	}
 	for name, c := range cases {

@@ -226,7 +226,8 @@ steps:
 
 - Defaults are literal text, not templated. Values are always strings.
 - `set` values are rendered after the step finishes; they see the step's own `.steps.<id>.output`
-  and `.status` and the current `.vars`. All values are rendered against the old variables and
+  and `.status` (for a step that failed under `allow_failure` this is `failed`) and the current
+  `.vars`. All values are rendered against the old variables and
   assigned together (`set: {a: "{{.vars.b}}", b: "{{.vars.a}}"}` swaps them).
 - `set` applies when the step succeeds, or fails with `allow_failure`. A skipped step, or a failed
   step without `allow_failure`, skips its `set` and leaves the variables unchanged. If a `set`
@@ -242,7 +243,9 @@ steps:
   same property).
 - Only `.vars.<name>` references are checked at load time. Dynamic access such as
   `{{index .vars "x"}}` or `{{.vars | toJson}}` is not checked; a misspelled name through `index`
-  renders as an empty string.
+  renders as an empty string. The check also matches inside string literals in an action
+  (`{{ "x.vars.y" }}` is reported as an undeclared var); this false positive is accepted. It does
+  not look into `define` or `template` blocks.
 
 ## Template variables
 Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/sprig/) functions.
@@ -289,5 +292,7 @@ An agent can read earlier results from `$DEV_FLOW_RUN_DIR/run.json` or via
   "steps": [ {"id": "reproduce", "status": "pending|running|success|failed|skipped", "output": "...", "error": "",
               "max": 3, "iterations": [ {"index": 1, "steps": [ /* inner step results */ ]} ] } ] }
 ```
+
+`vars` is omitted when the workflow declares no variables.
 
 Params are inserted into shell commands unescaped; they are your own input, not untrusted data.

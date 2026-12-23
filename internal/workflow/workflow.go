@@ -4,9 +4,11 @@ package workflow
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -56,6 +58,9 @@ type Step struct {
 	Set map[string]string `yaml:"set" json:"set,omitempty"`
 }
 
+// SetKeys returns the names in Set in sorted order.
+func (s Step) SetKeys() []string { return slices.Sorted(maps.Keys(s.Set)) }
+
 // Defer holds steps that run when the enclosing scope (the workflow or one loop
 // iteration) ends, in reverse order, whether or not the scope succeeded. A defer
 // only registers once execution reaches it.
@@ -91,7 +96,9 @@ var (
 	// The leading class skips .steps.run.x and .params.run.
 	runRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.run\b(\.(?:id|dir|status)\b)?`)
 	// The leading class skips .steps.vars.x and .params.vars. Dynamic access
-	// ({{index .vars "x"}}, {{.vars | toJson}}) is not checked.
+	// ({{index .vars "x"}}, {{.vars | toJson}}) is not checked. The match also
+	// fires inside string literals ({{ "a.vars.b" }}); that false positive is
+	// accepted and documented.
 	varRef = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\.vars\.([A-Za-z0-9_]+)`)
 	// actionRe matches template actions. varRef and runRef are applied only to
 	// their bodies, so literal shell text such as "cat ./.vars.yaml" is not a reference.
@@ -237,12 +244,10 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 		for id := range visible {
 			own[id] = true
 		}
-		keys := make([]string, 0, len(s.Set))
-		for k := range s.Set {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
+		for _, k := range s.SetKeys() {
+			if !idRe.MatchString(k) {
+				return fmt.Errorf("step %q: invalid var name %q in set (use letters, digits, underscore)", s.ID, k)
+			}
 			if _, ok := v.vars[k]; !ok {
 				return fmt.Errorf("step %q: sets undeclared var %q", s.ID, k)
 			}

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"strings"
 	"sync"
 	"text/template"
@@ -266,27 +265,34 @@ func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	if errors.As(err, &fatal) {
 		return err
 	}
-	// Record the outcome in memory first: set templates read this step's
-	// output and status. Nothing is persisted until the single update below,
-	// so run.json never shows a successful step whose set failed.
-	r.mutate(func() { setResult(res, err, skipped) })
-	allowFailure := s.AllowFailure
-	if !skipped && (err == nil || allowFailure) {
-		if serr := r.applySet(s, sc); serr != nil {
-			// A failed set is always fatal, even with allow_failure, and
-			// keeps the step's own error. skipped is false in this branch.
-			err = errors.Join(err, serr)
-			allowFailure = false
-			r.mutate(func() { setResult(res, err, false) })
-		}
-	}
+	fail, err := r.settle(s, res, sc, skipped, err)
 	if uerr := r.update(); uerr != nil {
 		return uerr
 	}
-	if err == nil || allowFailure {
-		return nil
+	if fail {
+		return wrapStep(s.ID, err)
 	}
-	return wrapStep(s.ID, err)
+	return nil
+}
+
+// settle records the outcome of a finished step and applies its set. It
+// returns whether the error fails the run, and the step's error. Nothing is
+// persisted here: the caller saves once, so run.json never shows a successful
+// step whose set failed.
+func (r *runner) settle(s workflow.Step, res *store.StepResult, sc *scope, skipped bool, err error) (fail bool, out error) {
+	// Record the outcome in memory first: set templates read this step's
+	// output and status.
+	r.mutate(func() { setResult(res, err, skipped) })
+	if !skipped && (err == nil || s.AllowFailure) {
+		if serr := r.applySet(s, sc); serr != nil {
+			// A failed set is always fatal, even with allow_failure, and keeps
+			// the step's own error.
+			err = errors.Join(err, serr)
+			r.mutate(func() { res.Status, res.Error = store.Failed, err.Error() })
+			return true, err
+		}
+	}
+	return err != nil && !s.AllowFailure, err
 }
 
 // applySet renders every set value against the current vars, then assigns
@@ -296,12 +302,7 @@ func (r *runner) applySet(s workflow.Step, sc *scope) error {
 		return nil
 	}
 	vals := make(map[string]string, len(s.Set))
-	keys := make([]string, 0, len(s.Set))
-	for k := range s.Set {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
+	for _, k := range s.SetKeys() {
 		v, err := r.render(s.Set[k], sc)
 		if err != nil {
 			return fmt.Errorf("set %s: %w", k, err)
@@ -964,12 +965,9 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 	steps := map[string]map[string]any{}
 	r.mu.Lock()
 	latest := r.run.Latest()
-	// Copy vars: the lock is released before the template runs, and set may
-	// replace entries meanwhile.
-	vars := make(map[string]string, len(r.run.Vars))
-	for k, v := range r.run.Vars {
-		vars[k] = v
-	}
+	// Steps run one at a time, so set never changes Vars while a template
+	// executes; no copy is needed (OnUpdate and the store only get clones).
+	vars := r.run.Vars
 	r.mu.Unlock()
 	for id, s := range latest {
 		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations)}
