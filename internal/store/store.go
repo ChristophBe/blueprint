@@ -449,8 +449,12 @@ func (s Store) Save(r Run) error {
 func (s Store) Touch(id string) error {
 	path := filepath.Join(s.Dir(id), aliveFile)
 	t := now()
-	if err := os.Chtimes(path, t, t); err == nil {
+	err := os.Chtimes(path, t, t)
+	if err == nil {
 		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("touch run: %w", err)
 	}
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		return fmt.Errorf("touch run: %w", err)

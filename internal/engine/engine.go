@@ -236,10 +236,16 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	if err := r.save(); err != nil {
 		return run, err
 	}
-	defer heartbeat(e.Store, run.ID, func(err error) { r.warn(fmt.Sprintf("heartbeat: %v", err)) })()
+	// The heartbeat is stopped before the terminal save: Save removes the alive
+	// file of a finished run, and a later beat would bring it back.
+	var stopOnce sync.Once
+	stopBeat := heartbeat(e.Store, run.ID, func(err error) { r.warn(fmt.Sprintf("heartbeat: %v", err)) })
+	stop := func() { stopOnce.Do(stopBeat) }
+	defer stop()
 	sc := &scope{}
 	err := r.steps(ctx, wf, wf.Steps, run.Steps, sc)
 	err = r.unwind(ctx, wf, sc, wf.Steps, run.Steps, err)
+	stop()
 	if err != nil {
 		var fatal fatalError
 		if errors.As(err, &fatal) {
@@ -768,8 +774,17 @@ func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResul
 // Touch is reported through onErr: the run would otherwise silently turn stale
 // for everyone else.
 func heartbeat(t interface{ Touch(id string) error }, id string, onErr func(error)) (stop func()) {
+	// Only the first failure of a streak is reported; a success re-arms it.
+	// touch runs first on the caller's goroutine, then only on the ticker's.
+	failing := false
 	touch := func() {
-		if err := t.Touch(id); err != nil {
+		err := t.Touch(id)
+		if err == nil {
+			failing = false
+			return
+		}
+		if !failing {
+			failing = true
 			onErr(err)
 		}
 	}
