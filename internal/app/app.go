@@ -99,6 +99,10 @@ func (a App) Get(runID string) (store.Run, error) { return a.store().Get(runID) 
 // Runs lists stored runs, newest first.
 func (a App) Runs() ([]store.Run, error) { return a.store().List() }
 
+// Stamp is a cheap fingerprint of the stored runs; Runs need only be reloaded
+// when it changes.
+func (a App) Stamp() (string, error) { return a.store().Stamp() }
+
 // Result returns the stored output of a step. An empty step means the last one.
 func (a App) Result(runID, step string) (string, error) {
 	s, err := a.stepResult(runID, step)

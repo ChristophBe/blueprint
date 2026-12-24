@@ -660,6 +660,24 @@ func TestWaitingRunKeepsNavigationAndCancel(t *testing.T) {
 	if v := d2.m.View(); strings.Contains(v, "answer:") || len(d2.model().overlays) != 0 {
 		t.Errorf("past run must not offer an answer box:\n%s", v)
 	}
+	// a stored run that still runs (another process) offers its gate at once,
+	// without waiting for a refresh; once its heartbeat is gone it does not
+	b3 := newBackend(nil)
+	live := store.Run{ID: "ext", Workflow: "x", Status: store.Running, Steps: []store.StepResult{{ID: "gate", Status: store.Waiting, Kind: "input", Question: "q"}}}
+	b3.past = []store.Run{live}
+	d3 := newDriver(t, b3)
+	d3.send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if v := d3.m.View(); !strings.Contains(v, "answer:") || len(d3.model().overlays) != 1 {
+		t.Errorf("running stored run must offer its gate:\n%s", v)
+	}
+	live.Stale = true
+	b4 := newBackend(nil)
+	b4.past = []store.Run{live}
+	d4 := newDriver(t, b4)
+	d4.send(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if len(d4.model().overlays) != 0 || strings.Contains(d4.m.View(), "answer:") {
+		t.Error("stale stored run must not offer its gate")
+	}
 }
 
 func TestWaitingLayoutFitsSmallTerminals(t *testing.T) {
