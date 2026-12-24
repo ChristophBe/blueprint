@@ -44,7 +44,7 @@ func (m Model) sidebar(w, h int) []string {
 
 func (m Model) runLine(rv *runView, selected bool, w int) string {
 	r := rv.run
-	icon := statusIcon(r.Status, frameOf(rv.live, m.frame))
+	icon := statusIcon(r.Status, frameOf(rv.active(), m.frame))
 	waits := rv.needsAnswer()
 	if _, ok := rv.waiting(); ok {
 		icon = statusIcon(store.Waiting, -1)
@@ -53,8 +53,11 @@ func (m Model) runLine(rv *runView, selected bool, w int) string {
 	switch {
 	case waits:
 		suffix = "  waiting"
-	case rv.live && !r.Started.IsZero():
+	case rv.active() && !r.Started.IsZero():
 		suffix = "  " + elapsed(r.Started)
+		if rv.watching() {
+			suffix += " ext"
+		}
 	case !r.Started.IsZero():
 		suffix = "  " + r.Started.Local().Format("15:04")
 	}

@@ -38,11 +38,18 @@ type (
 	doneMsg struct{ key int }
 	// tickMsg advances the spinner and the elapsed times while a run is live.
 	tickMsg time.Time
+	// refreshMsg carries the stored runs, reloaded to pick up runs that other
+	// processes (CLI, MCP, another TUI) started or advanced.
+	refreshMsg struct {
+		runs []store.Run
+		err  error
+	}
 )
 
 const (
-	tickInterval = 100 * time.Millisecond
-	baseTitle    = "dev-flow"
+	tickInterval    = 100 * time.Millisecond
+	refreshInterval = time.Second
+	baseTitle       = "dev-flow"
 )
 
 // now is the clock of elapsed times; tests replace it.
@@ -50,6 +57,15 @@ var now = time.Now
 
 func tick() tea.Cmd {
 	return tea.Tick(tickInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+// refresh reloads the stored runs after refreshInterval, off the UI goroutine.
+func (m Model) refresh() tea.Cmd {
+	b := m.backend
+	return tea.Tick(refreshInterval, func(time.Time) tea.Msg {
+		runs, err := b.Runs()
+		return refreshMsg{runs: runs, err: err}
+	})
 }
 
 // startReq is returned once a workflow and all its inputs are chosen.
@@ -82,6 +98,16 @@ type runView struct {
 	follow    bool            // the cursor tracks the step that is running
 	collapsed map[string]bool // step paths whose children are hidden
 }
+
+// watching is true for a run another process is executing: it comes from the
+// store (this session has no event stream for it) and is not finished. Such a
+// run keeps refreshing and can be answered, but not cancelled.
+func (rv *runView) watching() bool {
+	return rv.events == nil && (rv.run.Status == store.Running || rv.run.Status == store.Pending)
+}
+
+// active is true while the run is going, here or elsewhere.
+func (rv *runView) active() bool { return rv.live || rv.watching() }
 
 // activeRow is the index of the row of the step the run is working on: the
 // deepest running (or waiting) one. It is -1 if there is none.
@@ -156,7 +182,7 @@ func (rv *runView) hasChildren(path string) bool {
 // is already answered is derived from it, so it does not depend on seeing the
 // snapshots in between (they may be dropped when the UI is behind).
 func (rv *runView) gateID() (string, bool) {
-	if !rv.live {
+	if !rv.active() {
 		return "", false
 	}
 	for _, row := range rv.run.Rows() {
@@ -173,7 +199,7 @@ func (rv *runView) gateID() (string, bool) {
 
 // gate returns the gate of a live run, which may be in a called run.
 func (rv *runView) gate() (store.Gate, bool) {
-	if !rv.live {
+	if !rv.active() {
 		return store.Gate{}, false
 	}
 	return rv.run.Gate()
@@ -229,10 +255,10 @@ type Model struct {
 	statusFilter int             // index into statusFilters
 }
 
-// anyLive reports whether a run of this session is still going.
+// anyLive reports whether a run is still going, here or in another process.
 func (m Model) anyLive() bool {
 	for _, rv := range m.runs {
-		if rv.live {
+		if rv.active() {
 			return true
 		}
 	}
@@ -327,7 +353,7 @@ func New(b Backend) (Model, error) {
 }
 
 // Init implements tea.Model.
-func (m Model) Init() tea.Cmd { return tea.SetWindowTitle(baseTitle) }
+func (m Model) Init() tea.Cmd { return tea.Batch(tea.SetWindowTitle(baseTitle), m.refresh()) }
 
 // Update implements tea.Model. After every message the window title follows
 // the selected run; it is only sent when it changes.
@@ -359,6 +385,18 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		m.frame++
 		return m, tick()
+	case refreshMsg:
+		cmds := []tea.Cmd{m.refresh()}
+		if msg.err != nil {
+			m.notice = "refresh failed: " + msg.err.Error()
+		} else {
+			m.mergeRuns(msg.runs)
+		}
+		if !m.ticking && m.anyLive() {
+			m.ticking = true
+			cmds = append(cmds, tick())
+		}
+		return m, tea.Batch(cmds...)
 	case runMsg:
 		if rv := m.find(msg.key); rv != nil {
 			rv.run = msg.run
@@ -380,6 +418,46 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		m.wheel(msg)
 	}
 	return m, nil
+}
+
+// mergeRuns folds reloaded stored runs into the list. Runs this session owns
+// (they have an event stream) are left alone: the engine's snapshots are
+// authoritative. Other runs are replaced, unknown ones are added (newest first)
+// and the selection stays on the same run.
+func (m *Model) mergeRuns(fresh []store.Run) {
+	byID := map[string]*runView{}
+	for _, rv := range m.runs {
+		if rv.run.ID != "" {
+			byID[rv.run.ID] = rv
+		}
+	}
+	var selected *runView
+	if m.sel < len(m.runs) {
+		selected = m.runs[m.sel]
+	}
+	var added []*runView
+	for _, r := range fresh {
+		rv := byID[r.ID]
+		switch {
+		case rv == nil:
+			added = append(added, &runView{key: m.nextKey, run: r})
+			m.nextKey++
+		case rv.events == nil:
+			rv.run = r
+			rv.clampCursor()
+		}
+	}
+	if len(added) > 0 {
+		m.runs = append(added, m.runs...)
+		if selected != nil {
+			for i, rv := range m.runs {
+				if rv == selected {
+					m.sel = i
+				}
+			}
+		}
+	}
+	m.fixSel()
 }
 
 func (m Model) find(key int) *runView {
@@ -703,6 +781,10 @@ func (m *Model) quitNow() tea.Cmd {
 // askCancel asks before cancelling the selected live run.
 func (m *Model) askCancel() {
 	rv := m.selected()
+	if rv != nil && rv.watching() {
+		m.notice = "started elsewhere, can't cancel"
+		return
+	}
 	if rv == nil || !rv.live {
 		m.notice = "no live run selected"
 		return

@@ -23,15 +23,18 @@ func (m Model) statusLine(w int) string {
 	left := dimStyle.Render("no run selected")
 	if rv := m.selected(); rv != nil {
 		r := rv.run
-		left = statusIcon(r.Status, frameOf(rv.live, m.frame)) + " " + statusText(r.Status)
+		left = statusIcon(r.Status, frameOf(rv.active(), m.frame)) + " " + statusText(r.Status)
 		if _, ok := rv.waiting(); ok {
 			left = statusIcon(store.Waiting, -1) + " " + selStyle.Render("waiting")
 		}
 		if done, total := progress(r); total > 0 {
 			left += dimStyle.Render(fmt.Sprintf(" · %d/%d steps", done, total))
 		}
-		if rv.live && !r.Started.IsZero() {
+		if rv.active() && !r.Started.IsZero() {
 			left += dimStyle.Render(" · " + elapsed(r.Started))
+		}
+		if rv.watching() {
+			left += dimStyle.Render(" · started elsewhere")
 		}
 	}
 	var right []string
