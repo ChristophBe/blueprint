@@ -17,6 +17,13 @@ Follows [golang-standards/project-layout](https://github.com/golang-standards/pr
 - Prefer the stdlib; add a dependency only when it clearly pays off.
 - Small functions, small interfaces, no speculative abstractions.
 
+## Enforced by `internal/arch`
+`go test ./internal/arch` analyses the source and fails on: imports outside the layer table, exported
+functions that accept `*os.File`/`*exec.Cmd`/`*http.Client`/`*sql.DB` (accept interfaces), exported
+functions that return one of our own interfaces (return structs), interfaces with more than 5 methods,
+unused unexported interfaces, interfaces declared in provider packages (`executor`, `store`,
+`workflow`, `app`), and `panic`. A new package must be added to `allowedImports` there.
+
 ## Tests
 - Table-driven; cover the happy path and each error path.
 - Unit tests for logic, e2e for the full flow and the built binary.
