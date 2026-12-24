@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -16,13 +17,26 @@ const fakeClaude = `#!/bin/sh
 prompt=$(cat)
 echo "$*" >> "$FAKE_DIR/claude-args.log"
 case "$prompt" in
+  *"Write the commit message for the staged diff"*)
+      files=$(echo "$prompt" | sed -n 's/^+++ b\///p' | tr '\n' ' ')
+      hint=$(echo "$prompt" | sed -n 's/^This commit is: //p' | head -1)
+      case "$hint" in
+        *"human hint"*"tests"*|*"tests"*"human hint"*) subject="repair tests with a human hint" ;;
+        *"human hint"*) subject="repair CI with a human hint" ;;
+        *"implementation"*) subject="add greeting file" ;;
+        *"review"*) subject="handle review findings" ;;
+        *"simplification"*) subject="simplify the greeting" ;;
+        *"failing tests"*) subject="repair failing tests" ;;
+        *) subject="repair failing CI checks" ;;
+      esac
+      printf '{"type": "FIX", "scope": "Greet!", "subject": "%s.", "body": "Changes in: %s"}\n' "$subject" "$files" ;;
   *"planning a change"*)
       np=$(cat "$FAKE_DIR/plans" 2>/dev/null || echo 0); np=$((np+1)); echo "$np" > "$FAKE_DIR/plans" # every draft differs
       case "$prompt" in
         *"Feedback to address"*) echo "1. create greet.txt (draft $np, revised: $(echo "$prompt" | sed -n '/Feedback to address/{n;p;}'))" ;;
         *) echo "1. create greet.txt (draft $np)" ;;
       esac ;;
-  *"short kebab-case"*) printf 'Sure, here it is: {"branch": "Add Greeting!!", "title": "Add greeting feature"}\n' ;;
+  *"short kebab-case"*) printf 'Sure, here it is: {"branch": "Add Greeting!!", "type": "feat", "scope": "greeting", "subject": "add greeting feature.", "summary": "Greeting feature"}\n' ;;
   *"Implement this task"*) echo hello > greet.txt; [ "$REVIEW_BREAKS" = 1 ] && touch ok.txt; echo implemented ;;
   *"checks of the pull request"*) echo "ci fix" >> greet.txt; echo "fixed ci" ;;
   *"A human gave this hint"*) touch ok.txt; echo "applied the hint" ;;
@@ -99,14 +113,16 @@ func newDevProject(t *testing.T, approveAt, fixTests string) *devProject {
 			t.Fatal(err)
 		}
 	}
-	wf, err := os.ReadFile("../.dev-flow/workflows/develop.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
 	files := map[string]string{
-		".dev-flow/workflows/develop.yaml": string(wf),
-		".gitignore":                       ".dev-flow/runs/\n",
-		"Makefile":                         "test:\n\t@test -f ok.txt || { echo 'ok.txt is missing'; exit 1; }\n",
+		".gitignore": ".dev-flow/runs/\n",
+		"Makefile":   "test:\n\t@test -f ok.txt || { echo 'ok.txt is missing'; exit 1; }\n",
+	}
+	for _, name := range []string{"develop", "commit"} { // develop calls commit
+		wf, err := os.ReadFile("../.dev-flow/workflows/" + name + ".yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[".dev-flow/workflows/"+name+".yaml"] = string(wf)
 	}
 	git(t, p.origin, "init", "--bare", "-b", "main")
 	git(t, p.dir, "init", "-b", "main")
@@ -265,14 +281,24 @@ func TestDevelopHappyPath(t *testing.T) {
 		t.Errorf("branch not pushed: %q", got)
 	}
 	log := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting")
-	for _, want := range []string{"Add greeting feature", "Fix failing tests", "Address review feedback"} {
+	for _, want := range []string{"fix(greet): add greeting file", "fix(greet): repair failing tests", "fix(greet): handle review findings"} {
 		if !strings.Contains(log, want) {
 			t.Errorf("commit %q missing in:\n%s", want, log)
 		}
 	}
+	// every commit is a Conventional Commit whose body names the changed files
+	conv := regexp.MustCompile(`^(feat|fix|refactor|docs|test|chore|perf|build|ci|style)(\([a-z0-9-]+\))?: \S`)
+	for _, subject := range strings.Split(strings.TrimSpace(log), "\n") {
+		if !conv.MatchString(subject) {
+			t.Errorf("not a conventional commit: %q", subject)
+		}
+	}
+	if body := git(t, p.origin, "log", "--format=%b", "-1", "--grep=add greeting file", "main..feature/add-greeting"); !strings.Contains(body, "greet.txt") {
+		t.Errorf("commit body does not describe the change: %q", body)
+	}
 	// the PR was opened against main with the generated title and body
 	gh := p.read("gh.log")
-	for _, want := range []string{"pr create", "--base main", "--head feature/add-greeting", "--title Add greeting feature"} {
+	for _, want := range []string{"pr create", "--base main", "--head feature/add-greeting", "--title feat(greeting): add greeting feature"} {
 		if !strings.Contains(gh, want) {
 			t.Errorf("gh call missing %q: %s", want, gh)
 		}
@@ -416,7 +442,7 @@ func TestDevelopHintFixesFailingTests(t *testing.T) {
 	if fix, _ := r.Step("fix_hint"); fix.Status != store.Success || !strings.Contains(fix.Output, "applied the hint") {
 		t.Errorf("fix_hint = %+v", fix)
 	}
-	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "Fix failing tests with human hint") {
+	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "repair tests with a human hint") {
 		t.Errorf("hint commit missing:\n%s", got)
 	}
 	if !strings.Contains(p.read("gh.log"), "pr create") {
@@ -491,7 +517,7 @@ func TestDevelopCIFailureIsFixed(t *testing.T) {
 	if second[2].Status != store.Skipped {
 		t.Errorf("fix_ci in pass 2 = %+v", second[2])
 	}
-	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "Fix CI failures") {
+	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "repair failing CI checks") {
 		t.Errorf("CI fix not pushed:\n%s", got)
 	}
 	if _, err := os.Stat(p.worktree(r)); !os.IsNotExist(err) {
@@ -515,7 +541,7 @@ func TestDevelopCIHintFixesStubbornFailure(t *testing.T) {
 	if final, _ := r.Step("ci_final"); final.Status != store.Success {
 		t.Errorf("ci_final = %+v", final)
 	}
-	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "Fix CI failures with human hint") {
+	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "repair CI with a human hint") {
 		t.Errorf("hint fix not pushed:\n%s", got)
 	}
 }
@@ -580,7 +606,7 @@ func TestDevelopReviewFixesAreTestedAndRepaired(t *testing.T) {
 	if n := iterations(r, "test_loop"); n != 2 {
 		t.Errorf("test loop passes = %d, want 2", n)
 	}
-	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "Fix failing tests") {
+	if got := git(t, p.origin, "log", "--format=%s", "main..feature/add-greeting"); !strings.Contains(got, "repair failing tests") {
 		t.Errorf("the repair of the review change was not committed:\n%s", got)
 	}
 }
@@ -591,7 +617,8 @@ func TestDevelopRunNameAndPreflight(t *testing.T) {
 	if code != 0 || r.Status != store.Success {
 		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
 	}
-	if r.Name != "develop: Add a greeting" {
+	// the run starts with the prompt and is renamed to a short summary once the change is named
+	if r.Name != "develop: Greeting feature" {
 		t.Errorf("run name = %q", r.Name)
 	}
 	if s, _ := r.Step("preflight"); s.Status != store.Success {

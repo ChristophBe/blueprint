@@ -71,15 +71,26 @@ steps:
 
             {{ .steps.plan.output }}
 
-  - id: naming
+  - id: naming   # structured: .steps.naming.json.branch / .type / .scope / .subject / .summary
     agent: *ro
-    output_format: json   # structured: .steps.naming.json.branch / .title
-    set: {title: '{{ .steps.naming.json.title | trim }}'}
+    output_format: json
+    set:
+      # Conventional Commits title (also the PR title); an unknown type becomes chore
+      title: >-
+        {{ $t := .steps.naming.json.type | toString | lower | trim -}}
+        {{ if not (has $t (list "feat" "fix" "refactor" "docs" "test" "chore" "perf" "build" "ci" "style")) }}{{ $t = "chore" }}{{ end -}}
+        {{ $sc := .steps.naming.json.scope | default "" | toString | lower -}}
+        {{ $sc = regexReplaceAll "[^a-z0-9-]+" $sc "-" | trimAll "-" | trunc 20 -}}
+        {{ $t }}{{ if $sc }}({{ $sc }}){{ end }}: {{ .steps.naming.json.subject | toString | trim | trimSuffix "." | trunc 60 | trim }}
+    set_name: 'develop: {{ .steps.naming.json.summary | toString | trim | trunc 40 }}'   # a few words instead of the prompt
     prompt: |
       Task: {{ .params.prompt }}
       Reply with one JSON object and nothing else:
       {"branch": "<short kebab-case branch name, at most 5 words, no prefix>",
-       "title": "<commit title in the imperative mood, at most 60 characters>"}
+       "type": "<Conventional Commits type: feat, fix, refactor, docs, test, chore, perf, build, ci or style>",
+       "scope": "<package or area, or empty>",
+       "subject": "<commit subject in the imperative mood, lowercase start, no period, at most 60 characters>",
+       "summary": "<2 to 5 words that name the change>"}
 
   - id: branch   # sanitised, so it is safe inside shell commands; refuses a name that is already taken
     set: {branch: '{{ .steps.branch.output | trim }}'}
@@ -120,13 +131,12 @@ steps:
       {{ .steps.plan.output }}
       Add or update tests. Run `{{ .params.test_cmd }}` and make it pass. Do not commit and do not push.
 
-  - id: commit_impl
-    dir: '{{ .vars.wt }}'
-    run: |
-      git add -A
-      git commit -F - <<'DEVFLOW_EOF'
-      {{ .vars.title }}
-      DEVFLOW_EOF
+  - id: commit_impl   # Conventional Commits message from the diff, see commit.yaml
+    call: commit
+    with:
+      dir: '{{ .vars.wt }}'
+      task: '{{ .params.prompt }}'
+      hint: 'the first commit: the implementation of the task. Planned title: {{ .vars.title }}'
 
   - id: review_loop   # two reviewers in parallel, fix the findings, at most 3 rounds; an unapproved result does not block the PR
     allow_failure: true
@@ -200,10 +210,13 @@ steps:
             {{- range .steps.review_arch.json.issues }}
             - {{ . }}
             {{- end }}
-        - id: commit_review
+        - id: commit_review   # Conventional Commits message from the diff, see commit.yaml
           when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") (ne .steps.review_arch.json.verdict "approved") }}'
-          dir: '{{ .vars.wt }}'
-          run: git add -A && { git diff --cached --quiet || git commit -m "Address review feedback"; }
+          call: commit
+          with:
+            dir: '{{ .vars.wt }}'
+            task: '{{ .params.prompt }}'
+            hint: 'fixes for the findings of the code, test and architecture review'
 
   - id: simplify   # built-in /simplify cleans up the final diff; before the tests, so they cover its result
     allow_failure: true
@@ -212,9 +225,12 @@ steps:
       /simplify Simplify the changes of this branch against origin/{{ .params.base }}. Do not change behaviour.
       Do not commit and do not push.
 
-  - id: commit_simplify
-    dir: '{{ .vars.wt }}'
-    run: git add -A && { git diff --cached --quiet || git commit -m "Simplify the change"; }
+  - id: commit_simplify   # Conventional Commits message from the diff, see commit.yaml
+    call: commit
+    with:
+      dir: '{{ .vars.wt }}'
+      task: '{{ .params.prompt }}'
+      hint: 'a simplification of the changes of this branch that keeps the behaviour'
 
   - id: test_loop   # tests run after the review fixes, so they cover the final code; the agent fixes failures, at most 3 rounds
     allow_failure: true   # a still failing suite is reported by final_test with a hint
@@ -235,10 +251,13 @@ steps:
             Task: {{ .params.prompt }}
             Output of {{ .params.test_cmd }} (tail):
             {{ .steps.test.output | trunc -6000 }}
-        - id: commit_fix
+        - id: commit_fix   # Conventional Commits message from the diff, see commit.yaml
           when: '{{ eq .steps.test.status "failed" }}'
-          dir: '{{ .vars.wt }}'
-          run: git add -A && { git diff --cached --quiet || git commit -m "Fix failing tests"; }
+          call: commit
+          with:
+            dir: '{{ .vars.wt }}'
+            task: '{{ .params.prompt }}'
+            hint: 'a fix for failing tests'
 
   - id: test_hint   # tests still fail after the automatic rounds: ask for a hint, empty = give up
     when: '{{ ne .steps.test.status "success" }}'
@@ -260,10 +279,13 @@ steps:
       Fix the code (or the tests, if they are wrong) so that `{{ .params.test_cmd }}` passes.
       Do not commit and do not push.
 
-  - id: commit_hint
+  - id: commit_hint   # Conventional Commits message from the diff, see commit.yaml
     when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
-    dir: '{{ .vars.wt }}'
-    run: git add -A && { git diff --cached --quiet || git commit -m "Fix failing tests with human hint"; }
+    call: commit
+    with:
+      dir: '{{ .vars.wt }}'
+      task: '{{ .params.prompt }}'
+      hint: 'a fix for failing tests, made after a human hint'
 
   - id: final_test   # hard gate: nothing is pushed unless the tests pass (after a hint, this is the retry)
     dir: '{{ .vars.wt }}'
@@ -335,10 +357,13 @@ steps:
             {{ .steps.ci_check.output | trunc -3000 }}
             Logs of the failed jobs:
             {{ .steps.ci_logs.output | trunc -8000 }}
-        - id: commit_ci
+        - id: commit_ci   # Conventional Commits message from the diff, see commit.yaml
           when: '{{ ne .steps.ci_check.status "success" }}'
-          dir: '{{ .vars.wt }}'
-          run: git add -A && { git diff --cached --quiet || git commit -m "Fix CI failures"; }
+          call: commit
+          with:
+            dir: '{{ .vars.wt }}'
+            task: '{{ .params.prompt }}'
+            hint: 'a fix for failing CI checks'
         - id: push_ci
           when: '{{ ne .steps.ci_check.status "success" }}'
           dir: '{{ .vars.wt }}'
@@ -378,10 +403,13 @@ steps:
       {{ .steps.ci_logs_hint.output | trunc -8000 }}
       Fix the code so they pass, then run `{{ .params.test_cmd }}`. Do not commit and do not push.
 
-  - id: commit_ci_hint
+  - id: commit_ci_hint   # Conventional Commits message from the diff, see commit.yaml
     when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
-    dir: '{{ .vars.wt }}'
-    run: git add -A && { git diff --cached --quiet || git commit -m "Fix CI failures with human hint"; }
+    call: commit
+    with:
+      dir: '{{ .vars.wt }}'
+      task: '{{ .params.prompt }}'
+      hint: 'a fix for failing CI checks, made after a human hint'
 
   - id: push_ci_hint
     when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'

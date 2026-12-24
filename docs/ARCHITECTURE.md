@@ -53,6 +53,7 @@ result so later steps, the user and AI tools can use it. Three front ends share 
    inside a defer body, the shared `outcome`), so there is no hidden runner state to restore.
    Inside defers the outcome is `.run.status` / `.run.error` and the env vars
    `DEV_FLOW_RUN_STATUS` / `DEV_FLOW_RUN_ERROR` (the error is capped at 32 KiB).
+   A step's `set_name` renames the run (`runner.setName`) unless the run was started with a name override.
 5. A failing step stops the run (`failed`, later steps stay `pending`) unless it has
    `allow_failure`. The run is always returned and stored.
 

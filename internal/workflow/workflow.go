@@ -77,6 +77,9 @@ type Step struct {
 	// SetJSON is like Set, but the rendered value is parsed as JSON and the var
 	// holds the structured value (object, list, number, ...) instead of a string.
 	SetJSON map[string]string `yaml:"set_json" json:"set_json,omitempty"`
+	// SetName renames the run from a template once the step has finished (a
+	// --name override of the run wins). The name is stored and shown unmasked.
+	SetName string `yaml:"set_name" json:"set_name,omitempty"`
 
 	// OutputFormat "json" parses the step's output; the result is stored as
 	// the step's data and readable as .steps.<id>.json.
@@ -301,12 +304,12 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	if s.OutputFormat == "json" {
 		v.structured[s.ID] = true // before the set check: set_json may read the step's own data
 	}
-	if len(s.Set)+len(s.SetJSON) > 0 {
+	if len(s.Set)+len(s.SetJSON) > 0 || s.SetName != "" {
 		if s.Loop != nil || s.Defer != nil {
-			return fmt.Errorf("step %q: set does not apply to loops or defers, nor does set_json (use them on the inner steps)", s.ID)
+			return fmt.Errorf("step %q: set does not apply to loops or defers, nor do set_json and set_name (use them on the inner steps)", s.ID)
 		}
 		if v.inParallel {
-			return fmt.Errorf("step %q: set cannot be used inside a parallel block (branches run concurrently); set it on the parallel step itself", s.ID)
+			return fmt.Errorf("step %q: set cannot be used inside a parallel block (branches run concurrently, nor can set_json or set_name); set it on the parallel step itself", s.ID)
 		}
 		own := map[string]bool{s.ID: true}
 		for id := range visible {
@@ -337,6 +340,20 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 					return err
 				}
 			}
+		}
+	}
+	if s.SetName != "" {
+		own := map[string]bool{s.ID: true}
+		for id := range visible {
+			own[id] = true
+		}
+		if s.Parallel != nil {
+			for _, id := range stepIDs(s.Parallel.Steps) {
+				own[id] = true
+			}
+		}
+		if err := v.text(s.ID, s.SetName, own, inLoop); err != nil {
+			return err
 		}
 	}
 	for _, text := range []string{s.When, s.Dir, s.Run, s.Prompt, s.Input, s.Approve, s.Wait, s.Description} {

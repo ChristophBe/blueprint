@@ -38,6 +38,11 @@ steps:                        # required, run in order
   runs started in the current TUI session (not of stored runs opened from disk), and in `dev-flow runs` and
   `dev-flow pending`. It is stored as `name` in `run.json`. Only `.params.*` and `.run.id` are available
   (no `.steps`, no `.loop`).
+- `set_name: "fix: {{.steps.pick.output | trim}}"` on a step renames the run from a template once the step has
+  finished, so a name can summarize something that is only known later (a plan, a structured answer). The
+  template may read params, vars and earlier steps (also the step itself); like `set` it does not apply to
+  loops, defers or steps inside a `parallel` block. An empty or failing template keeps the current name and adds
+  a warning; a `--name` override always wins. The name is stored and shown unmasked, so do not put secrets into it.
 - `dev-flow run <workflow> --name "my run"` (and the `name` input of the MCP `run_workflow` tool) replaces
   `run_name` for that run. The TUI cannot set a name; it always uses `run_name`. An override that is empty
   after normalization (only whitespace or control characters) is ignored with a warning.

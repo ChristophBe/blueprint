@@ -1,0 +1,50 @@
+name: commit
+description: Commit the changes of a directory with a Conventional Commits message that describes the diff
+# Called by `develop` for every commit. Needs git and claude. Nothing to commit is not an error.
+params:
+  dir: {required: true}    # git working directory (trusted: it is inserted into shell commands)
+  task: {required: true}   # what the change is for, as context for the message
+  hint: {default: ""}      # what this commit is, e.g. "fixes after code review"
+
+# A read-only agent writes the message; it only reads the diff it is given.
+agent: 'claude -p --no-session-persistence --permission-mode plan --allowedTools "Skill"'
+
+steps:
+  - id: stage   # the staged diff is the output; empty = nothing to commit
+    dir: '{{ .params.dir }}'
+    run: git add -A && git diff --cached --src-prefix=a/ --dst-prefix=b/   # fixed prefixes: a user's diff.mnemonicPrefix must not change what the agent sees
+
+  - id: message   # a failure falls back to a generic message in `commit`
+    when: '{{ ne (.steps.stage.output | trim) "" }}'
+    allow_failure: true
+    output_format: json
+    prompt: |
+      /dev-flow-commit Write the commit message for the staged diff below.
+      Task: {{ .params.task }}
+      {{- if .params.hint }}
+      This commit is: {{ .params.hint }}
+      {{- end }}
+      Staged diff:
+      {{ .steps.stage.output | trunc 60000 }}
+
+  - id: commit
+    when: '{{ ne (.steps.stage.output | trim) "" }}'
+    dir: '{{ .params.dir }}'
+    run: |
+      {{- $types := list "feat" "fix" "refactor" "docs" "test" "chore" "perf" "build" "ci" "style" -}}
+      {{- $type := "chore" -}}{{- $scope := "" -}}{{- $subject := "update files" -}}{{- $body := "" -}}
+      {{- if eq .steps.message.status "success" -}}
+        {{- $t := .steps.message.json.type | default "" | toString | lower | trim -}}
+        {{- if has $t $types }}{{ $type = $t }}{{ end -}}
+        {{- $scope = .steps.message.json.scope | default "" | toString | lower -}}
+        {{- $scope = regexReplaceAll "[^a-z0-9-]+" $scope "-" | trimAll "-" | trunc 20 -}}
+        {{- $s := .steps.message.json.subject | default "" | toString | trim | trimSuffix "." | trunc 60 | trim -}}
+        {{- if $s }}{{ $subject = $s }}{{ end -}}
+        {{- $body = .steps.message.json.body | default "" | toString | trim -}}
+      {{- end -}}
+      git commit -F - <<'DEVFLOW_EOF'
+      {{ $type }}{{ if $scope }}({{ $scope }}){{ end }}: {{ $subject }}
+      {{ if $body }}
+      {{ $body }}
+      {{ end }}
+      DEVFLOW_EOF
