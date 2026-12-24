@@ -49,7 +49,7 @@ func (m Model) stepsPane(w, h int) []string {
 	r := rv.run
 	rows := rv.rows()
 	rest := "  " + statusText(r.Status)
-	if rv.live && !r.Started.IsZero() {
+	if rv.active() && !r.Started.IsZero() {
 		rest += dimStyle.Render(" · " + elapsed(r.Started))
 	}
 	rest += dimStyle.Render("  " + r.ID)
@@ -102,7 +102,7 @@ func (m Model) dockOpen() bool {
 // stepLine is one row of the step list.
 func (m Model) stepLine(rv *runView, row store.Row, w int) string {
 	s := row.Step
-	line := strings.Repeat("  ", row.Depth) + statusIcon(s.Status, frameOf(rv.live, m.frame)) + " " + s.ID
+	line := strings.Repeat("  ", row.Depth) + statusIcon(s.Status, frameOf(rv.active(), m.frame)) + " " + s.ID
 	tail := ""
 	if rv.collapsed[row.Path] {
 		line += " ▸"
@@ -150,7 +150,7 @@ func (rv *runView) hidden(path string) int {
 
 // nowLine says what a live run is working on, with the progress so far.
 func (m Model) nowLine(rv *runView, rows []store.Row) string {
-	if !rv.live {
+	if !rv.active() {
 		return ""
 	}
 	done, total := progress(rv.run)

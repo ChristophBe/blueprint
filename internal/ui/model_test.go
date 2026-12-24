@@ -652,9 +652,9 @@ func TestWaitingRunKeepsNavigationAndCancel(t *testing.T) {
 	d.typ("x") // cancel the waiting run, with confirmation
 	d.typ("y")
 	d.until(contains("cancelled"))
-	// a past waiting run (other process) is read only: nothing to answer
+	// a finished stored run never offers an answer box
 	b2 := newBackend(nil)
-	b2.past = []store.Run{{ID: "old", Workflow: "x", Status: store.Running, Steps: []store.StepResult{{ID: "gate", Status: store.Waiting, Kind: "input", Question: "q"}}}}
+	b2.past = []store.Run{{ID: "old", Workflow: "x", Status: store.Failed, Steps: []store.StepResult{{ID: "gate", Status: store.Waiting, Kind: "input", Question: "q"}}}}
 	d2 := newDriver(t, b2)
 	d2.keys(kEsc)
 	if v := d2.m.View(); strings.Contains(v, "answer:") || len(d2.model().overlays) != 0 {
