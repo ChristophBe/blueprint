@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -71,5 +72,109 @@ func TestStampChangesWithTheStore(t *testing.T) {
 	}
 	if added, _ := s.Stamp(); added == one {
 		t.Error("stamp did not see the new run")
+	}
+}
+
+func fakeNow(t *testing.T, at *time.Time) {
+	t.Helper()
+	old := now
+	now = func() time.Time { return *at }
+	t.Cleanup(func() { now = old })
+}
+
+func TestTouchRefreshesAnExistingAliveFile(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	if err := s.Save(Run{ID: "a", Status: Running}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Touch("a"); err != nil { // creates the file
+		t.Fatal(err)
+	}
+	age(t, s, "a", time.Hour)
+	if r, _ := s.Get("a"); !r.Stale {
+		t.Fatal("aged run is not stale")
+	}
+	if err := s.Touch("a"); err != nil { // Chtimes path
+		t.Fatal(err)
+	}
+	r, err := s.Get("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Stale {
+		t.Error("Get: a touched run is stale")
+	}
+	if err := s.Touch("missing-dir"); err == nil {
+		t.Error("touching a run without a dir must fail")
+	}
+}
+
+func TestSaveOfAFinishedRunDropsTheAliveFile(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	if err := s.Save(Run{ID: "a", Status: Running}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Touch("a"); err != nil {
+		t.Fatal(err)
+	}
+	alive := filepath.Join(s.Dir("a"), aliveFile)
+	if _, err := os.Stat(alive); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(Run{ID: "a", Status: Success}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(alive); !os.IsNotExist(err) {
+		t.Errorf("alive file of a finished run: %v", err)
+	}
+}
+
+func TestStampFollowsTheClockAndStaleEdge(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	if err := s.Save(Run{ID: "a", Status: Running}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(s.Dir("a"), "run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := fi.ModTime().Add(time.Second)
+	fakeNow(t, &at)
+	before, _ := s.Stamp()
+	if r, _ := s.Get("a"); r.Stale {
+		t.Fatal("fresh run is stale")
+	}
+	// no file changes, but the clock crosses StaleAfter
+	at = fi.ModTime().Add(StaleAfter + time.Second)
+	after, _ := s.Stamp()
+	if after == before {
+		t.Error("stamp did not change when the run went stale")
+	}
+	if r, _ := s.Get("a"); !r.Stale {
+		t.Error("run is not stale after StaleAfter")
+	}
+	// the bucket is shorter than StaleAfter
+	at = at.Add(StaleAfter / 2)
+	if later, _ := s.Stamp(); later == after {
+		t.Error("stamp bucket is longer than StaleAfter/2")
+	}
+}
+
+func TestStampSkipsFilesAndUnreadableRuns(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	at := time.Now()
+	fakeNow(t, &at)
+	if err := os.WriteFile(filepath.Join(s.Root, "stray.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(s.Root, "empty"), 0o755); err != nil { // no run.json
+		t.Fatal(err)
+	}
+	st, err := s.Stamp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(st, "stray") || !strings.Contains(st, "empty;") {
+		t.Errorf("stamp = %q", st)
 	}
 }

@@ -60,6 +60,19 @@ const (
 // refreshInterval is how often the stored runs are looked at; tests shorten it.
 var refreshInterval = time.Second
 
+// SetRefreshInterval changes how often the stored runs are looked at and
+// returns a func that restores the previous value. It is a hook for tests of
+// other packages; call it before the model starts.
+func SetRefreshInterval(d time.Duration) (restore func()) {
+	old := refreshInterval
+	refreshInterval = d
+	return func() { refreshInterval = old }
+}
+
+// startWindow bounds how long after a session run began a stored run of the
+// same workflow can still be taken for it while it has no id.
+const startWindow = 10 * time.Second
+
 // stamper is implemented by a Backend that can tell cheaply whether the stored
 // runs changed, so that an idle session does not parse every run each second.
 type stamper interface {
@@ -520,10 +533,15 @@ func (m *Model) mergeRuns(fresh []store.Run) {
 }
 
 // startedHere reports whether a stored run may be one of the session runs that
-// did not get their id yet: it started after them.
+// did not get their id yet: a top-level run of the same workflow that started
+// shortly after them. Runs that fail before they get an id are not live any
+// more, so they stop hiding anything.
 func startedHere(starting []*runView, r store.Run) bool {
+	if r.Parent != "" {
+		return false
+	}
 	for _, rv := range starting {
-		if !r.Started.Before(rv.run.Started) {
+		if rv.run.Workflow == r.Workflow && !r.Started.Before(rv.run.Started) && r.Started.Sub(rv.run.Started) <= startWindow {
 			return true
 		}
 	}

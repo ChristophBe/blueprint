@@ -11,6 +11,25 @@ import (
 	"github.com/ChristophBe/dev-flow/internal/store"
 )
 
+func TestStartedHereIsNarrow(t *testing.T) {
+	t0 := time.Now()
+	starting := []*runView{{run: store.Run{Workflow: "w", Started: t0}}}
+	for name, tc := range map[string]struct {
+		r    store.Run
+		want bool
+	}{
+		"same workflow, just after": {store.Run{Workflow: "w", Started: t0.Add(time.Second)}, true},
+		"other workflow":            {store.Run{Workflow: "x", Started: t0.Add(time.Second)}, false},
+		"before":                    {store.Run{Workflow: "w", Started: t0.Add(-time.Second)}, false},
+		"long after":                {store.Run{Workflow: "w", Started: t0.Add(time.Hour)}, false},
+		"called run":                {store.Run{Workflow: "w", Parent: "p", Started: t0.Add(time.Second)}, false},
+	} {
+		if got := startedHere(starting, tc.r); got != tc.want {
+			t.Errorf("%s: startedHere = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func waitingRun(id string) store.Run {
 	return store.Run{ID: id, Workflow: "wfx", Status: store.Running, Started: time.Now(),
 		Steps: []store.StepResult{{ID: "gate", Status: store.Waiting, Kind: "input", Question: "Really input?"}}}

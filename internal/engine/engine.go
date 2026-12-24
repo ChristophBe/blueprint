@@ -42,7 +42,14 @@ var streamInterval = 100 * time.Millisecond
 type Saver interface {
 	Save(store.Run) error
 	Dir(id string) string
+	// Touch records that the engine of the run is alive. A run that waits at a
+	// gate or in a long step writes no state, so without the heartbeat other
+	// processes would take it for dead (stale).
+	Touch(id string) error
 }
+
+// HeartbeatEvery is how often a running engine touches its run; tests shorten it.
+var HeartbeatEvery = store.HeartbeatEvery
 
 // Answers delivers the human answers to input/approve steps. TakeAnswer
 // returns and removes an answer once there is one.
@@ -229,9 +236,7 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	if err := r.save(); err != nil {
 		return run, err
 	}
-	if t, ok := e.Store.(toucher); ok {
-		defer heartbeat(t, run.ID)()
-	}
+	defer heartbeat(e.Store, run.ID, func(err error) { r.warn(fmt.Sprintf("heartbeat: %v", err)) })()
 	sc := &scope{}
 	err := r.steps(ctx, wf, wf.Steps, run.Steps, sc)
 	err = r.unwind(ctx, wf, sc, wf.Steps, run.Steps, err)
@@ -758,25 +763,29 @@ func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResul
 	return nil
 }
 
-// toucher is a Saver that can record a run's heartbeat.
-type toucher interface{ Touch(id string) error }
-
 // heartbeat marks the run alive until the returned stop is called, so other
-// processes can tell a running run from one whose process died.
-func heartbeat(t toucher, id string) (stop func()) {
-	_ = t.Touch(id)
+// processes can tell a running run from one whose process died. A failing
+// Touch is reported through onErr: the run would otherwise silently turn stale
+// for everyone else.
+func heartbeat(t interface{ Touch(id string) error }, id string, onErr func(error)) (stop func()) {
+	touch := func() {
+		if err := t.Touch(id); err != nil {
+			onErr(err)
+		}
+	}
+	touch()
 	done := make(chan struct{})
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		tick := time.NewTicker(store.HeartbeatEvery)
+		tick := time.NewTicker(HeartbeatEvery)
 		defer tick.Stop()
 		for {
 			select {
 			case <-done:
 				return
 			case <-tick.C:
-				_ = t.Touch(id)
+				touch()
 			}
 		}
 	}()
