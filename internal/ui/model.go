@@ -519,6 +519,17 @@ func (m *Model) mergeRuns(fresh []store.Run) {
 			rv.clampCursor()
 		}
 	}
+	// Runs deleted elsewhere vanish from the store; mark the ones this session
+	// does not run as stale, so they cannot be watched or answered as ghosts.
+	inStore := make(map[string]bool, len(fresh))
+	for _, r := range fresh {
+		inStore[r.ID] = true
+	}
+	for _, rv := range m.runs {
+		if rv.run.ID != "" && rv.events == nil && !rv.live && !inStore[rv.run.ID] {
+			rv.run.Stale = true // stays visible, but is no longer watched or answerable
+		}
+	}
 	if len(added) > 0 {
 		m.runs = append(added, m.runs...)
 		if selected != nil {
