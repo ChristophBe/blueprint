@@ -33,6 +33,8 @@ case "$prompt" in
       n=$(cat "$FAKE_DIR/reviews" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_DIR/reviews"
       if [ "$n" -ge "$APPROVE_AT" ]; then echo '{"verdict": "approved", "issues": []}'; else echo '{"verdict": "changes_requested", "issues": ["add docs"]}'; fi ;;
   *"Review the tests of this change"*) echo '{"verdict": "approved", "issues": []}' ;;
+  *"architecture and coding standards"*)
+      if [ "$ARCH_BREAKS" = 1 ]; then echo '{"verdict": "changes_requested", "issues": ["engine imports ui"]}'; else echo '{"verdict": "approved", "issues": []}'; fi ;;
   *"Write a pull request description"*) printf '%s\n' "$prompt" ;;
 esac
 `
@@ -341,6 +343,23 @@ func TestDevelopUnapprovedReviewStillOpensPR(t *testing.T) {
 	}
 	if _, err := os.Stat(p.worktree(r)); !os.IsNotExist(err) {
 		t.Errorf("worktree must be removed after the PR (%v)", err)
+	}
+	p.assertMainUntouched()
+}
+
+func TestDevelopArchitectureReviewGatesApproval(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	p.withCI("ARCH_BREAKS=1")
+	code, r := p.run(nil)
+	if code != 0 || r.Status != store.Success {
+		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	// code and test reviewers approve, the architecture reviewer never does
+	if loop, _ := r.Step("review_loop"); loop.Status != store.Failed || len(loop.Iterations) != 3 {
+		t.Errorf("review_loop = %s with %d passes", loop.Status, len(loop.Iterations))
+	}
+	if body := p.read("pr-body.md"); !strings.Contains(body, "engine imports ui") {
+		t.Errorf("PR body must carry the architecture finding: %q", body)
 	}
 	p.assertMainUntouched()
 }

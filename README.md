@@ -147,8 +147,10 @@ instruct it to relay the question to you instead.
 
 | Workflow | What it does |
 |----------|--------------|
-| `develop` | Takes a `prompt`, plans it, creates a feature branch in a separate git worktree, implements it, runs `make test` (fixing failures, 3 rounds), reviews the diff with a code and a test reviewer in parallel, both answering in JSON (fixing findings, 3 rounds), runs the tests again, pushes (while the PR text is written in parallel) and opens a PR against `main` with `gh`, waits for the GitHub Actions checks of the PR (fixing failures, 3 rounds, then asks for a hint), and removes the worktree when it is done (kept after a failure). |
+| `develop` | Takes a `prompt`, plans it, creates a feature branch in a separate git worktree, implements it, runs `make test` (fixing failures, 3 rounds), reviews the diff with a code, a test and an architecture reviewer in parallel, all answering in JSON (the architecture reviewer enforces `docs/ARCHITECTURE.md` and `docs/CODING_GUIDE.md`; fixing findings, 3 rounds), simplifies the result with `/simplify`, runs the tests again, pushes (while the PR text is written in parallel) and opens a PR against `main` with `gh`, waits for the GitHub Actions checks of the PR (fixing failures, 3 rounds, then asks for a hint), and removes the worktree when it is done (kept after a failure). |
 | `example`, `heal` | Small demos (an agent step; a retry loop). |
+
+The agent steps of `develop` run Claude skills: the repo-owned `dev-flow-plan`, `dev-flow-implement`, `dev-flow-arch-review`, `dev-flow-pr-body` and `dev-flow-standards` (in `.claude/skills/`, they must exist on the base branch) and the built-in `/code-review` and `/simplify`.
 
 `develop` needs `git`, `gh` (logged in) and `claude` on the `PATH`. The agent may edit files and run `git`, `go`
 and `make` in the worktree; planning, review and PR text use a read-only agent. Tests must pass before anything is
