@@ -370,6 +370,7 @@ func (r *runner) settle(s workflow.Step, res *store.StepResult, sc *scope, skipp
 // keeps its JSON text in Vars, so readers of Vars alone (stored run,
 // snapshots) never see a stale string; VarData shadows it in templates.
 func (r *runner) applySet(s workflow.Step, sc *scope) error {
+	r.setName(s, sc)
 	if len(s.Set)+len(s.SetJSON) == 0 {
 		return nil
 	}
@@ -419,6 +420,26 @@ func (r *runner) applySet(s workflow.Step, sc *scope) error {
 		}
 	})
 	return nil
+}
+
+// setName renames the run from the step's set_name. A name override of the run
+// wins; a name that fails to render or is empty keeps the old name and is
+// reported as a warning, it never fails the step.
+func (r *runner) setName(s workflow.Step, sc *scope) {
+	if s.SetName == "" || r.RunName != "" {
+		return
+	}
+	text, err := r.render(s.SetName, sc)
+	if err != nil {
+		r.warn(fmt.Sprintf("step %q set_name: %v", s.ID, err))
+		return
+	}
+	name := store.OneLine(text, store.MaxNameLen)
+	if name == "" {
+		r.warn(fmt.Sprintf("step %q set_name is empty; the run keeps its name", s.ID))
+		return
+	}
+	r.mutate(func() { r.run.Name = name })
 }
 
 // joinedError is the interface of errors.Join's result.
