@@ -128,7 +128,19 @@ type Run struct {
 	// Warnings are non-fatal problems, e.g. a run_name or description that
 	// failed to render.
 	Warnings []string `json:"warnings,omitempty"`
+	// Stale is set by Get and List (never stored) for a run that is stored as
+	// running or pending but whose owner stopped sending heartbeats: its
+	// process was killed or crashed, so it will never move on.
+	Stale bool `json:"-"`
 }
+
+// Heartbeat timing: a running engine touches the run's alive file every
+// HeartbeatEvery; a run nothing has written to for StaleAfter is stale.
+const (
+	HeartbeatEvery = 5 * time.Second
+	StaleAfter     = 20 * time.Second
+	aliveFile      = "alive"
+)
 
 // Limits for the one-line texts stored on a run: its name and step descriptions.
 const (
@@ -422,6 +434,63 @@ func (s Store) Save(r Run) error {
 	return nil
 }
 
+// Touch records that the engine of the run is alive.
+func (s Store) Touch(id string) error {
+	path := filepath.Join(s.Dir(id), aliveFile)
+	now := time.Now()
+	if err := os.Chtimes(path, now, now); err == nil {
+		return nil
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		return fmt.Errorf("touch run: %w", err)
+	}
+	return nil
+}
+
+// markStale sets r.Stale for an unfinished run without a recent sign of life:
+// neither its state nor its heartbeat was written lately.
+func (s Store) markStale(r *Run) {
+	r.Stale = false
+	if r.Status != Running && r.Status != Pending {
+		return
+	}
+	var last time.Time
+	for _, name := range []string{"run.json", aliveFile} {
+		if fi, err := os.Stat(filepath.Join(s.Dir(r.ID), name)); err == nil && fi.ModTime().After(last) {
+			last = fi.ModTime()
+		}
+	}
+	r.Stale = !last.IsZero() && time.Since(last) > StaleAfter
+}
+
+// Stamp is a cheap fingerprint of the stored runs (it only stats files). It
+// changes when a run is added or written, and every StaleAfter so that a run
+// whose owner vanished is noticed. Reload with List when it changes.
+func (s Store) Stamp() (string, error) {
+	entries, err := os.ReadDir(s.Root)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("stamp runs: %w", err)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d;", time.Now().UnixNano()/int64(StaleAfter))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		b.WriteString(e.Name())
+		for _, name := range []string{"run.json", aliveFile} {
+			if fi, err := os.Stat(filepath.Join(s.Dir(e.Name()), name)); err == nil {
+				fmt.Fprintf(&b, ":%d", fi.ModTime().UnixNano())
+			}
+		}
+		b.WriteByte(';')
+	}
+	return b.String(), nil
+}
+
 // Get loads a run by id.
 func (s Store) Get(id string) (Run, error) {
 	data, err := os.ReadFile(filepath.Join(s.Dir(id), "run.json"))
@@ -439,7 +508,9 @@ func (s Store) Get(id string) (Run, error) {
 	if err := dec.Decode(&r); err != nil {
 		return Run{}, fmt.Errorf("get run %s: %w", id, err)
 	}
-	return r.Normalize(), nil
+	r = r.Normalize()
+	s.markStale(&r)
+	return r, nil
 }
 
 // Normalize sanitizes the user-controlled texts of a run (name, step

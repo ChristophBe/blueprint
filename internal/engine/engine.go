@@ -229,6 +229,9 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	if err := r.save(); err != nil {
 		return run, err
 	}
+	if t, ok := e.Store.(toucher); ok {
+		defer heartbeat(t, run.ID)()
+	}
 	sc := &scope{}
 	err := r.steps(ctx, wf, wf.Steps, run.Steps, sc)
 	err = r.unwind(ctx, wf, sc, wf.Steps, run.Steps, err)
@@ -753,6 +756,31 @@ func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResul
 		return errRejected
 	}
 	return nil
+}
+
+// toucher is a Saver that can record a run's heartbeat.
+type toucher interface{ Touch(id string) error }
+
+// heartbeat marks the run alive until the returned stop is called, so other
+// processes can tell a running run from one whose process died.
+func heartbeat(t toucher, id string) (stop func()) {
+	_ = t.Touch(id)
+	done := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		tick := time.NewTicker(store.HeartbeatEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				_ = t.Touch(id)
+			}
+		}
+	}()
+	return func() { close(done); <-finished }
 }
 
 // await polls for the answer until it arrives or ctx is cancelled.

@@ -41,16 +41,49 @@ type (
 	// refreshMsg carries the stored runs, reloaded to pick up runs that other
 	// processes (CLI, MCP, another TUI) started or advanced.
 	refreshMsg struct {
-		runs []store.Run
-		err  error
+		runs      []store.Run
+		err       error
+		stamp     string // fingerprint of the store the runs were loaded at
+		unchanged bool   // the store did not change since the last load: runs is empty
 	}
 )
 
 const (
-	tickInterval    = 100 * time.Millisecond
-	refreshInterval = time.Second
-	baseTitle       = "dev-flow"
+	tickInterval = 100 * time.Millisecond
+	baseTitle    = "dev-flow"
+	// failedRefreshes is how many reloads in a row must fail before the user
+	// is told; a single failure is usually a run being written.
+	failedRefreshes = 3
+	refreshPrefix   = "refresh failed: "
 )
+
+// refreshInterval is how often the stored runs are looked at; tests shorten it.
+var refreshInterval = time.Second
+
+// stamper is implemented by a Backend that can tell cheaply whether the stored
+// runs changed, so that an idle session does not parse every run each second.
+type stamper interface {
+	Stamp() (string, error)
+}
+
+// loadRuns reloads the stored runs, or reports them unchanged when the backend
+// can tell that they are (prev is the stamp of the last load).
+func loadRuns(b Backend, prev string) refreshMsg {
+	stamp := ""
+	if st, ok := b.(stamper); ok {
+		if cur, err := st.Stamp(); err == nil {
+			if cur == prev && prev != "" {
+				return refreshMsg{stamp: cur, unchanged: true}
+			}
+			stamp = cur
+		}
+	}
+	runs, err := b.Runs()
+	if err != nil {
+		stamp = ""
+	}
+	return refreshMsg{runs: runs, err: err, stamp: stamp}
+}
 
 // now is the clock of elapsed times; tests replace it.
 var now = time.Now
@@ -61,11 +94,8 @@ func tick() tea.Cmd {
 
 // refresh reloads the stored runs after refreshInterval, off the UI goroutine.
 func (m Model) refresh() tea.Cmd {
-	b := m.backend
-	return tea.Tick(refreshInterval, func(time.Time) tea.Msg {
-		runs, err := b.Runs()
-		return refreshMsg{runs: runs, err: err}
-	})
+	b, prev := m.backend, m.stamp
+	return tea.Tick(refreshInterval, func(time.Time) tea.Msg { return loadRuns(b, prev) })
 }
 
 // startReq is returned once a workflow and all its inputs are chosen.
@@ -100,10 +130,16 @@ type runView struct {
 }
 
 // watching is true for a run another process is executing: it comes from the
-// store (this session has no event stream for it) and is not finished. Such a
-// run keeps refreshing and can be answered, but not cancelled.
+// store (this session has no event stream for it), is not finished and its
+// owner still sends heartbeats. Such a run keeps refreshing and can be
+// answered, but not cancelled.
 func (rv *runView) watching() bool {
-	return rv.events == nil && (rv.run.Status == store.Running || rv.run.Status == store.Pending)
+	return rv.events == nil && !rv.run.Stale && (rv.run.Status == store.Running || rv.run.Status == store.Pending)
+}
+
+// abandoned is true for a stored run that claims to run but whose process is gone.
+func (rv *runView) abandoned() bool {
+	return rv.events == nil && rv.run.Stale && (rv.run.Status == store.Running || rv.run.Status == store.Pending)
 }
 
 // active is true while the run is going, here or elsewhere.
@@ -253,6 +289,8 @@ type Model struct {
 	fq           textinput.Model // run filter text
 	filtering    bool            // the filter text is being edited
 	statusFilter int             // index into statusFilters
+	stamp        string          // fingerprint of the stored runs at the last reload
+	failedLoads  int             // reloads in a row that failed
 }
 
 // anyLive reports whether a run is still going, here or in another process.
@@ -386,12 +424,23 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		m.frame++
 		return m, tick()
 	case refreshMsg:
-		cmds := []tea.Cmd{m.refresh()}
 		if msg.err != nil {
-			m.notice = "refresh failed: " + msg.err.Error()
+			// A reload can fail for a moment (a run is being replaced); only a
+			// lasting problem is shown.
+			if m.failedLoads++; m.failedLoads >= failedRefreshes {
+				m.notice = refreshPrefix + msg.err.Error()
+			}
 		} else {
-			m.mergeRuns(msg.runs)
+			m.failedLoads = 0
+			if strings.HasPrefix(m.notice, refreshPrefix) {
+				m.notice = ""
+			}
+			m.stamp = msg.stamp
+			if !msg.unchanged {
+				m.mergeRuns(msg.runs)
+			}
 		}
+		cmds := []tea.Cmd{m.refresh()}
 		if !m.ticking && m.anyLive() {
 			m.ticking = true
 			cmds = append(cmds, tick())
@@ -426,9 +475,16 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 // and the selection stays on the same run.
 func (m *Model) mergeRuns(fresh []store.Run) {
 	byID := map[string]*runView{}
+	owned := map[string]bool{} // ids of runs this session executes
+	var starting []*runView    // session runs that have no id yet
 	for _, rv := range m.runs {
 		if rv.run.ID != "" {
 			byID[rv.run.ID] = rv
+			if rv.events != nil {
+				owned[rv.run.ID] = true
+			}
+		} else if rv.live {
+			starting = append(starting, rv)
 		}
 	}
 	var selected *runView
@@ -439,6 +495,9 @@ func (m *Model) mergeRuns(fresh []store.Run) {
 	for _, r := range fresh {
 		rv := byID[r.ID]
 		switch {
+		case rv == nil && (owned[r.Parent] || startedHere(starting, r)):
+			// a run of this session, or a call made by one: the engine's
+			// snapshots show it as soon as the first one arrives
 		case rv == nil:
 			added = append(added, &runView{key: m.nextKey, run: r})
 			m.nextKey++
@@ -458,6 +517,17 @@ func (m *Model) mergeRuns(fresh []store.Run) {
 		}
 	}
 	m.fixSel()
+}
+
+// startedHere reports whether a stored run may be one of the session runs that
+// did not get their id yet: it started after them.
+func startedHere(starting []*runView, r store.Run) bool {
+	for _, rv := range starting {
+		if !r.Started.Before(rv.run.Started) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m Model) find(key int) *runView {

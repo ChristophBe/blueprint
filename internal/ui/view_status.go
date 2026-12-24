@@ -36,6 +36,9 @@ func (m Model) statusLine(w int) string {
 		if rv.watching() {
 			left += dimStyle.Render(" · started elsewhere")
 		}
+		if rv.abandoned() {
+			left += dimStyle.Render(" · owner gone (no heartbeat)")
+		}
 	}
 	var right []string
 	if m.notice != "" {
