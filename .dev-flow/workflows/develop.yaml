@@ -11,8 +11,8 @@ params:
 vars: {branch: "", wt: "", title: ""}
 
 # Agent for steps that change code in the worktree; read-only agent for everything else.
-agent: 'claude -p --no-session-persistence --permission-mode acceptEdits --allowedTools "Bash(git:*) Bash(go:*) Bash(make:*)"'
-x-read-only-agent: &ro 'claude -p --no-session-persistence --permission-mode plan'
+agent: 'claude -p --no-session-persistence --permission-mode acceptEdits --allowedTools "Skill Bash(git:*) Bash(go:*) Bash(make:*)"'
+x-read-only-agent: &ro 'claude -p --no-session-persistence --permission-mode plan --allowedTools "Skill"'
 
 # Waits for the GitHub Actions checks of the PR (exit code of `gh pr checks --watch`: 0 = green).
 # Right after the push no checks are registered yet, so it waits for them to show up; a repository
@@ -54,7 +54,7 @@ steps:
           description: 'Plan, draft {{ .loop.index }}/{{ .loop.max }}'
           agent: *ro
           prompt: |
-            You are planning a change to the repository in the current directory.
+            /dev-flow-plan You are planning a change to the repository in the current directory.
             Task: {{ .params.prompt }}
             {{- if .steps.approve_plan.output }}
             Your previous plan was rejected. Previous plan:
@@ -114,7 +114,7 @@ steps:
     description: Implement the approved plan
     dir: '{{ .vars.wt }}'
     prompt: |
-      Implement this task in the current directory (a git worktree on a feature branch).
+      /dev-flow-implement Implement this task in the current directory (a git worktree on a feature branch).
       Task: {{ .params.prompt }}
       Plan:
       {{ .steps.plan.output }}
@@ -132,7 +132,7 @@ steps:
     allow_failure: true
     loop:
       max: 3
-      until: '{{ and (eq .steps.review_code.json.verdict "approved") (eq .steps.review_tests.json.verdict "approved") }}'
+      until: '{{ and (eq .steps.review_code.json.verdict "approved") (eq .steps.review_tests.json.verdict "approved") (eq .steps.review_arch.json.verdict "approved") }}'
       steps:
         - id: diff
           dir: '{{ .vars.wt }}'
@@ -146,7 +146,7 @@ steps:
                 agent: *ro
                 dir: '{{ .vars.wt }}'
                 prompt: |
-                  Review this change as a strict senior engineer. Look for bugs and missing error handling.
+                  /code-review Review this change as a strict senior engineer. Look for bugs and missing error handling.
                   Task: {{ .params.prompt }}
                   Reply with one JSON object and nothing else:
                   {"verdict": "approved" | "changes_requested", "issues": ["<concrete issue>", ...]}
@@ -166,18 +166,27 @@ steps:
                   Use "approved" with an empty list if the tests are good.
                   Diff against {{ .params.base }}:
                   {{ .steps.diff.output | trunc 60000 }}
+              - id: review_arch   # strict: any violation of docs/ARCHITECTURE.md or docs/CODING_GUIDE.md blocks the approval
+                output_format: json
+                agent: *ro
+                dir: '{{ .vars.wt }}'
+                prompt: |
+                  /dev-flow-arch-review Check the architecture and coding standards of this change.
+                  Task: {{ .params.prompt }}
+                  Diff against {{ .params.base }}:
+                  {{ .steps.diff.output | trunc 60000 }}
         - id: summary   # both verdicts in one step: results of parallel branches are not readable after the loop
           output_format: json
           dir: '{{ .vars.wt }}'
           run: |
             cat <<'DEVFLOW_EOF'
-            {{ dict "code" .steps.review_code.json "tests" .steps.review_tests.json | toJson }}
+            {{ dict "code" .steps.review_code.json "tests" .steps.review_tests.json "arch" .steps.review_arch.json | toJson }}
             DEVFLOW_EOF
         - id: fix_review
-          when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") }}'
+          when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") (ne .steps.review_arch.json.verdict "approved") }}'
           dir: '{{ .vars.wt }}'
           prompt: |
-            A code review found issues. Fix them in the current directory, then run `{{ .params.test_cmd }}` and make
+            /dev-flow-implement A code review found issues. Fix them in the current directory, then run `{{ .params.test_cmd }}` and make
             sure it passes. Do not commit and do not push.
             Code review:
             {{- range .steps.review_code.json.issues }}
@@ -187,10 +196,25 @@ steps:
             {{- range .steps.review_tests.json.issues }}
             - {{ . }}
             {{- end }}
+            Architecture review:
+            {{- range .steps.review_arch.json.issues }}
+            - {{ . }}
+            {{- end }}
         - id: commit_review
-          when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") }}'
+          when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") (ne .steps.review_arch.json.verdict "approved") }}'
           dir: '{{ .vars.wt }}'
           run: git add -A && { git diff --cached --quiet || git commit -m "Address review feedback"; }
+
+  - id: simplify   # built-in /simplify cleans up the final diff; before the tests, so they cover its result
+    allow_failure: true
+    dir: '{{ .vars.wt }}'
+    prompt: |
+      /simplify Simplify the changes of this branch against origin/{{ .params.base }}. Do not change behaviour.
+      Do not commit and do not push.
+
+  - id: commit_simplify
+    dir: '{{ .vars.wt }}'
+    run: git add -A && { git diff --cached --quiet || git commit -m "Simplify the change"; }
 
   - id: test_loop   # tests run after the review fixes, so they cover the final code; the agent fixes failures, at most 3 rounds
     allow_failure: true   # a still failing suite is reported by final_test with a hint
@@ -206,7 +230,7 @@ steps:
           when: '{{ eq .steps.test.status "failed" }}'
           dir: '{{ .vars.wt }}'
           prompt: |
-            `{{ .params.test_cmd }}` fails in the current directory. Fix the code (or the tests, if they are wrong)
+            /dev-flow-implement `{{ .params.test_cmd }}` fails in the current directory. Fix the code (or the tests, if they are wrong)
             so that it passes. Do not commit and do not push.
             Task: {{ .params.prompt }}
             Output of {{ .params.test_cmd }} (tail):
@@ -228,7 +252,7 @@ steps:
     when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
     dir: '{{ .vars.wt }}'
     prompt: |
-      `{{ .params.test_cmd }}` still fails in the current directory. A human gave this hint:
+      /dev-flow-implement `{{ .params.test_cmd }}` still fails in the current directory. A human gave this hint:
       {{ .steps.test_hint.output }}
       Task: {{ .params.prompt }}
       Output of {{ .params.test_cmd }} (tail):
@@ -257,7 +281,7 @@ steps:
           agent: *ro
           dir: '{{ .vars.wt }}'
           prompt: |
-            Write a pull request description in Markdown with the sections Summary, Changes, Testing and
+            /dev-flow-pr-body Write a pull request description in Markdown with the sections Summary, Changes, Testing and
             Review. Task: {{ .params.prompt }}
             Plan:
             {{ .steps.plan.output }}
@@ -265,6 +289,7 @@ steps:
             {{- if eq .steps.summary.status "success" }}
             Code review: {{ .steps.summary.json.code.verdict }}, issues: {{ .steps.summary.json.code.issues | toJson }}
             Test review: {{ .steps.summary.json.tests.verdict }}, issues: {{ .steps.summary.json.tests.issues | toJson }}
+            Architecture review: {{ .steps.summary.json.arch.verdict }}, issues: {{ .steps.summary.json.arch.issues | toJson }}
             {{- else }}
             no review result
             {{- end }}
@@ -303,7 +328,7 @@ steps:
           when: '{{ ne .steps.ci_check.status "success" }}'
           dir: '{{ .vars.wt }}'
           prompt: |
-            The GitHub Actions checks of the pull request fail. Fix the code so they pass, then run
+            /dev-flow-implement The GitHub Actions checks of the pull request fail. Fix the code so they pass, then run
             `{{ .params.test_cmd }}` (and `make lint` if the Makefile has that target). Do not commit and do not push.
             Task: {{ .params.prompt }}
             Checks:
@@ -344,7 +369,7 @@ steps:
     when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
     dir: '{{ .vars.wt }}'
     prompt: |
-      The GitHub Actions checks of the pull request still fail. A human gave this hint:
+      /dev-flow-implement The GitHub Actions checks of the pull request still fail. A human gave this hint:
       {{ .steps.ci_hint.output }}
       Task: {{ .params.prompt }}
       Checks:
