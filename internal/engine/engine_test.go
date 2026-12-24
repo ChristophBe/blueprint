@@ -50,6 +50,8 @@ func (m *memStore) Save(r store.Run) error {
 }
 func (m *memStore) Dir(id string) string { return "/runs/" + id }
 
+func (m *memStore) Touch(string) error { return nil }
+
 func wf(t *testing.T, y string) workflow.Workflow {
 	t.Helper()
 	w, err := workflow.Parse([]byte(y))

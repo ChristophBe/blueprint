@@ -136,11 +136,17 @@ type Run struct {
 
 // Heartbeat timing: a running engine touches the run's alive file every
 // HeartbeatEvery; a run nothing has written to for StaleAfter is stale.
+//
+// StaleAfter is generous (12 beats) so clock skew between machines sharing a
+// run dir, or a short suspend of the owner, does not make live runs look dead.
 const (
 	HeartbeatEvery = 5 * time.Second
-	StaleAfter     = 20 * time.Second
+	StaleAfter     = 60 * time.Second
 	aliveFile      = "alive"
 )
+
+// now is the clock of the stale detection; tests replace it.
+var now = time.Now
 
 // Limits for the one-line texts stored on a run: its name and step descriptions.
 const (
@@ -431,14 +437,19 @@ func (s Store) Save(r Run) error {
 		_ = os.Remove(tmp.Name())
 		return fmt.Errorf("save run: %w", err)
 	}
+	if r.Status != Running && r.Status != Pending {
+		_ = os.Remove(filepath.Join(s.Dir(r.ID), aliveFile)) // best effort: the heartbeat is over
+	}
 	return nil
 }
 
-// Touch records that the engine of the run is alive.
+// Touch records that the engine of the run is alive. It keeps an "alive" file
+// in the run dir; Save removes it once the run is finished. Nothing else reads
+// it, so it is no artifact of the run.
 func (s Store) Touch(id string) error {
 	path := filepath.Join(s.Dir(id), aliveFile)
-	now := time.Now()
-	if err := os.Chtimes(path, now, now); err == nil {
+	t := now()
+	if err := os.Chtimes(path, t, t); err == nil {
 		return nil
 	}
 	if err := os.WriteFile(path, nil, 0o644); err != nil {
@@ -460,12 +471,15 @@ func (s Store) markStale(r *Run) {
 			last = fi.ModTime()
 		}
 	}
-	r.Stale = !last.IsZero() && time.Since(last) > StaleAfter
+	r.Stale = !last.IsZero() && now().Sub(last) > StaleAfter
 }
 
 // Stamp is a cheap fingerprint of the stored runs (it only stats files). It
 // changes when a run is added or written, and every StaleAfter so that a run
-// whose owner vanished is noticed. Reload with List when it changes.
+// whose owner vanished is noticed (the time bucket is StaleAfter/2 long, so a
+// dead run is noticed at most StaleAfter/2 after it turned stale). Reload with
+// List when it changes. The cost is two stats per run, so O(runs) per call.
+// Unreadable run files are skipped: they just do not contribute to the stamp.
 func (s Store) Stamp() (string, error) {
 	entries, err := os.ReadDir(s.Root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -475,7 +489,7 @@ func (s Store) Stamp() (string, error) {
 		return "", fmt.Errorf("stamp runs: %w", err)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d;", time.Now().UnixNano()/int64(StaleAfter))
+	fmt.Fprintf(&b, "%d;", now().UnixNano()/int64(StaleAfter/2))
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue

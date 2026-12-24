@@ -64,6 +64,8 @@ func (m *syncStore) Save(r store.Run) error {
 }
 func (m *syncStore) Dir(id string) string { return "/runs/" + id }
 
+func (m *syncStore) Touch(string) error { return nil }
+
 // barrier blocks each caller until n callers have arrived, or fails after a timeout.
 func barrier(n int) func(ctx context.Context) error {
 	var mu sync.Mutex
@@ -483,6 +485,8 @@ func (m *failingStore) Save(r store.Run) error {
 	return nil
 }
 func (m *failingStore) Dir(id string) string { return "/runs/" + id }
+
+func (m *failingStore) Touch(string) error { return nil }
 
 // TestParallelCancelBetweenLaunchesFails: with max 1 the first branch succeeds,
 // the parent context is cancelled, and the unstarted branch is skipped. The
