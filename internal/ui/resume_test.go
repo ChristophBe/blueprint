@@ -62,6 +62,26 @@ func TestRefusedResumeKeepsTheStoredRun(t *testing.T) {
 	}
 }
 
+// A cancelled run whose final snapshot was dropped shows how the engine really
+// ended it, not always "stopped".
+func TestCancelledRunShowsHowItEnded(t *testing.T) {
+	for _, status := range []string{store.Stopped, store.Failed, store.Success} {
+		t.Run(status, func(t *testing.T) {
+			b := newBackend(parse(t, wfPlain))
+			b.cancelEnds = status
+			d := newDriver(t, b)
+			d.start("plain")
+			d.untilRun("plain-1")
+			d.typ("x")
+			d.typ("y")
+			d.until(func(string) bool { return !d.model().runs[0].live })
+			if got := d.model().runs[0].run.Status; got != status {
+				t.Errorf("status = %s, want %s", got, status)
+			}
+		})
+	}
+}
+
 func TestResumeKeyIsInTheHelp(t *testing.T) {
 	d := storedDriver(t, numbered(1))
 	d.typ("?")

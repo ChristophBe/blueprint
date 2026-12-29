@@ -244,7 +244,7 @@ func TestRunEndingAndStartingAgainKeepsOneTickChain(t *testing.T) {
 	key := m.runs[0].key
 
 	// the new run starts before the pending tick arrives: that tick is the chain
-	next, _ := m.Update(doneMsg{key})
+	next, _ := m.Update(doneMsg{key: key})
 	m = next.(Model)
 	m, cmd := startRun(t, m)
 	if cmdSize(cmd) != 1 {
@@ -257,7 +257,7 @@ func TestRunEndingAndStartingAgainKeepsOneTickChain(t *testing.T) {
 	}
 
 	// the tick arrives while nothing runs, then a run starts: a new chain begins
-	next, _ = m.Update(doneMsg{m.runs[0].key})
+	next, _ = m.Update(doneMsg{key: m.runs[0].key})
 	m = next.(Model)
 	next, cmd = m.Update(tickMsg{})
 	m = next.(Model)

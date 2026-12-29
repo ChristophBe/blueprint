@@ -36,7 +36,11 @@ type (
 		key int
 		run store.Run
 	}
-	doneMsg struct{ key int }
+	// doneMsg ends a run's event stream. It carries how the engine call ended.
+	doneMsg struct {
+		key int
+		end ended
+	}
 	// tickMsg advances the spinner and the elapsed times while a run is live.
 	tickMsg time.Time
 	// refreshMsg carries the stored runs, reloaded to pick up runs that other
@@ -128,6 +132,14 @@ const (
 	numFocus
 )
 
+// ended is what the engine call of a run returned: the final run as the engine
+// stored it (the last snapshot is dropped when the run was cancelled), or why a
+// resume was refused (then run has no id).
+type ended struct {
+	run     store.Run
+	refusal string
+}
+
 // runView is one entry of the sidebar: a live run of this session or a stored one.
 type runView struct {
 	key       int
@@ -141,7 +153,7 @@ type runView struct {
 	dismissed string          // identity (gateID) of the question whose dock was closed with esc
 	follow    bool            // the cursor tracks the step that is running
 	collapsed map[string]bool // step paths whose children are hidden
-	refusal   *string         // why a resume was refused; set before the run's events end
+	result    <-chan ended    // receives how the engine call ended, before events is closed
 }
 
 // watching is true for a run another process is executing: it comes from the
@@ -469,19 +481,19 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 			}
 			rv.clampCursor()
 			m.fixSel() // the new status may hide the run
-			return m, waitRun(rv.key, rv.events)
+			return m, waitRun(rv.key, rv.events, rv.result)
 		}
 	case doneMsg:
 		if rv := m.find(msg.key); rv != nil {
-			if rv.refusal != nil && *rv.refusal != "" {
+			if msg.end.refusal != "" {
 				// refused: the run is as stored, show why
-				m.notice = "resume refused: " + *rv.refusal
+				m.notice = "resume refused: " + msg.end.refusal
 				rv.live = false
 				rv.cancel()
 			} else {
-				rv.finish()
+				rv.finish(msg.end.run)
 			}
-			rv.refusal = nil
+			rv.result = nil
 			m.fixSel()
 		}
 	case tea.KeyMsg:
@@ -1002,15 +1014,18 @@ func (m *Model) startRun(req startReq) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := make(chan store.Run, 64)
 	backend := m.backend
+	result := make(chan ended, 1) // filled before ch is closed
 	go func() {
 		defer close(ch)
 		send := dropOldestSender(ctx, ch)
-		if run, err := backend.Run(ctx, req.workflow, req.params, send); run.ID == "" && err != nil {
+		run, err := backend.Run(ctx, req.workflow, req.params, send)
+		if run.ID == "" && err != nil {
 			send(store.Run{Workflow: req.workflow, Status: store.Failed, Error: err.Error()})
 		}
+		result <- ended{run: run}
 	}()
 	rv := &runView{
-		key: m.nextKey, events: ch, cancel: cancel, live: true, follow: true,
+		key: m.nextKey, events: ch, result: result, cancel: cancel, live: true, follow: true,
 		run: store.Run{Workflow: req.workflow, Params: req.params, Status: store.Pending, Started: time.Now()},
 	}
 	m.nextKey++
@@ -1022,9 +1037,9 @@ func (m *Model) startRun(req startReq) tea.Cmd {
 	m.focus = focusSteps
 	if !m.ticking {
 		m.ticking = true
-		return tea.Batch(waitRun(rv.key, ch), tick())
+		return tea.Batch(waitRun(rv.key, ch, result), tick())
 	}
-	return waitRun(rv.key, ch)
+	return waitRun(rv.key, ch, result)
 }
 
 // resume continues the selected stopped, failed or stale run in this session,
@@ -1038,25 +1053,28 @@ func (m Model) resume() (Model, tea.Cmd) {
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := make(chan store.Run, 64)
 	backend, id := m.backend, rv.run.ID
-	refusal := new(string) // written before ch is closed, read after: no race
+	result := make(chan ended, 1) // filled before ch is closed
 	go func() {
 		defer close(ch)
 		send := dropOldestSender(ctx, ch)
-		if run, err := backend.Resume(ctx, id, send); run.ID == "" && err != nil {
-			*refusal = err.Error()
+		run, err := backend.Resume(ctx, id, send)
+		end := ended{run: run}
+		if run.ID == "" && err != nil {
+			end.refusal = err.Error()
 		}
+		result <- end
 	}()
 	// rv.run stays as stored until the engine's first snapshot arrives; a
 	// refusal is shown as a notice (see doneMsg) and changes nothing.
-	rv.events, rv.cancel, rv.live, rv.cancelled, rv.follow, rv.refusal = ch, cancel, true, false, true, refusal
+	rv.events, rv.result, rv.cancel, rv.live, rv.cancelled, rv.follow = ch, result, cancel, true, false, true
 	m.statusFilter, m.filtering, m.full = 0, false, false
 	m.fq.SetValue("")
 	m.focus = focusSteps
 	if !m.ticking {
 		m.ticking = true
-		return m, tea.Batch(waitRun(rv.key, ch), tick())
+		return m, tea.Batch(waitRun(rv.key, ch, result), tick())
 	}
-	return m, waitRun(rv.key, ch)
+	return m, waitRun(rv.key, ch, result)
 }
 
 // dropOldestSender returns a send function that never blocks the engine (and
@@ -1081,12 +1099,19 @@ func dropOldestSender(ctx context.Context, ch chan store.Run) func(store.Run) {
 	}
 }
 
-func waitRun(key int, ch <-chan store.Run) tea.Cmd {
+// waitRun waits for the next snapshot of a run. When the stream ends it reports
+// how the engine call ended, as sent on result (nil: no report).
+func waitRun(key int, ch <-chan store.Run, result <-chan ended) tea.Cmd {
 	return func() tea.Msg {
 		if r, ok := <-ch; ok {
 			return runMsg{key, r}
 		}
-		return doneMsg{key}
+		select {
+		case end := <-result:
+			return doneMsg{key, end}
+		default:
+			return doneMsg{key: key}
+		}
 	}
 }
 
@@ -1098,16 +1123,22 @@ func (rv *runView) stop() {
 	}
 }
 
-// finish is called when the run's event stream ends.
-func (rv *runView) finish() {
+// finish is called when the run's event stream ends; final is the run the
+// engine returned. A cancelled run's final snapshot is dropped, so the returned
+// run tells how it really ended: stopped, or failed after its defers ran.
+func (rv *runView) finish(final store.Run) {
 	rv.live = false
 	if rv.cancel != nil {
 		rv.cancel()
 	}
+	unfinished := rv.run.Status == store.Running || rv.run.Status == store.Pending
+	if rv.cancelled && unfinished && final.ID == rv.run.ID && final.ID != "" {
+		rv.run = final
+		unfinished = rv.run.Status == store.Running || rv.run.Status == store.Pending
+	}
 	switch {
-	case rv.cancelled && (rv.run.Status == store.Running || rv.run.Status == store.Pending):
-		// the engine's final snapshot is dropped once the run's context is
-		// cancelled; the run is stopped and can be resumed
+	case rv.cancelled && unfinished:
+		// nothing better is stored: the run is stopped and can be resumed
 		rv.run.Status, rv.run.Error = store.Stopped, "cancelled"
 	case rv.run.Status == store.Running || rv.run.Status == store.Pending:
 		rv.run.Status, rv.run.Error = store.Failed, "interrupted"

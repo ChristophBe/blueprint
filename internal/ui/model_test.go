@@ -36,6 +36,11 @@ type fakeBackend struct {
 
 	resumed []string // ids passed to Resume
 	refuse  string   // when set, Resume is refused with this error
+
+	// cancelEnds, when set, is the status a cancelled Run ends with: the final
+	// snapshot is not sent (the UI drops it) but the returned run has it, like
+	// a run whose defers ran after the cancellation.
+	cancelEnds string
 }
 
 func newBackend(wfs []workflow.Workflow) *fakeBackend {
@@ -77,6 +82,10 @@ func (b *fakeBackend) Run(ctx context.Context, name string, params map[string]st
 	case <-ctx.Done():
 		run.Status, run.Error = store.Stopped, "context canceled"
 		run.Steps = []store.StepResult{{ID: "step", Status: store.Failed}} // never mutate an emitted slice
+		if b.cancelEnds != "" {
+			run.Status = b.cancelEnds
+			return run, nil
+		}
 	}
 	on(run)
 	return run, nil

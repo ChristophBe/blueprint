@@ -46,6 +46,75 @@ func TestLockIsExclusiveUntilReleasedOrAbandoned(t *testing.T) {
 	unlock()
 }
 
+// Taking over an expired claim leaves nothing behind, a fresh claim is never
+// taken, and a late release of a replaced claim does not remove the new one.
+func TestLockTakeoverIsClean(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	if err := s.Save(Run{ID: "r", Status: Stopped}); err != nil {
+		t.Fatal(err)
+	}
+	lock := filepath.Join(s.Dir("r"), "lock")
+	staleUnlock, err := s.Lock("r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(lock, old, old); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := s.Lock("r") // takes over
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleUnlock() // the old owner wakes up late
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatalf("the late release removed the new claim: %v", err)
+	}
+	if _, err := s.Lock("r"); err == nil {
+		t.Error("the new claim must hold")
+	}
+	unlock()
+	left, err := os.ReadDir(s.Dir("r"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range left {
+		if strings.HasPrefix(e.Name(), "lock") {
+			t.Errorf("%s left behind", e.Name())
+		}
+	}
+}
+
+func TestRemoveExpired(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	if err := removeExpired(path); err != nil {
+		t.Errorf("no file: %v", err)
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeExpired(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("a fresh claim was removed: %v", err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeExpired(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("the expired claim is still there: %v", err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}
+
 func TestStaleRunsAreMarked(t *testing.T) {
 	s := Store{Root: t.TempDir()}
 	for _, r := range []Run{

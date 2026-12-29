@@ -475,28 +475,70 @@ func (s Store) Touch(id string) error {
 }
 
 // lockExpiry is how long a claim from Lock holds before it counts as
-// abandoned (its owner died between Lock and unlock).
+// abandoned (its owner died between Lock and unlock). A claim is held for
+// milliseconds, so this only has to outlast a slow disk.
 const lockExpiry = 30 * time.Second
 
 // Lock claims the run for a short critical section, e.g. a resume that checks
-// the run and marks it running. It fails when another claim is held; the
-// returned func releases it. A claim older than lockExpiry is taken over.
+// the run and marks it running; hold it no longer than that. It fails when
+// another claim is held; the returned func releases it. A claim older than
+// lockExpiry is taken over.
 func (s Store) Lock(id string) (unlock func(), err error) {
 	path := filepath.Join(s.Dir(id), "lock")
 	for range 2 {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {
+			mine, serr := f.Stat()
 			_ = f.Close()
-			return func() { _ = os.Remove(path) }, nil
+			if serr != nil {
+				_ = os.Remove(path)
+				return nil, fmt.Errorf("lock run: %w", serr)
+			}
+			return func() {
+				// Only our own claim: after an expiry the file may be someone else's.
+				if cur, err := os.Stat(path); err == nil && os.SameFile(mine, cur) {
+					_ = os.Remove(path)
+				}
+			}, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
 			return nil, fmt.Errorf("lock run: %w", err)
 		}
-		if fi, serr := os.Stat(path); serr == nil && now().Sub(fi.ModTime()) > lockExpiry {
-			_ = os.Remove(path) // abandoned
+		if err := removeExpired(path); err != nil {
+			return nil, fmt.Errorf("lock run: %w", err)
 		}
 	}
 	return nil, fmt.Errorf("run %s is being resumed by another process", id)
+}
+
+// removeExpired removes the claim at path if it is older than lockExpiry. The
+// file is moved to a unique name first and checked to be the file that was
+// judged expired: removing by path could delete a fresh claim that another
+// process created after taking over the same expired one. A fresh claim moved
+// by mistake is put back; the window in which a third process could claim
+// meanwhile is tiny and only exists after a crash.
+func removeExpired(path string) error {
+	fi, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if now().Sub(fi.ModTime()) <= lockExpiry {
+		return nil
+	}
+	aside := path + "." + NewID()
+	if err := os.Rename(path, aside); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // someone else removed it
+		}
+		return err
+	}
+	if moved, err := os.Stat(aside); err == nil && !os.SameFile(fi, moved) {
+		_ = os.Link(aside, path) // fails if a claim exists again: then the moved one stays gone
+	}
+	return os.Remove(aside)
 }
 
 // markStale sets r.Stale for an unfinished run without a recent sign of life:

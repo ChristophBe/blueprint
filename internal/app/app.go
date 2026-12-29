@@ -94,11 +94,11 @@ func findWorkflow(wfs []workflow.Workflow, name string) (workflow.Workflow, bool
 func (a App) Resume(ctx context.Context, runID string, onUpdate func(store.Run)) (store.Run, error) {
 	prev, err := a.store().Get(runID)
 	if err != nil {
-		return store.Run{}, err
+		return store.Run{}, fmt.Errorf("resume run %s: %w", runID, err)
 	}
 	wfs, err := a.Workflows()
 	if err != nil {
-		return store.Run{}, err
+		return store.Run{}, fmt.Errorf("resume run %s: load workflows: %w", runID, err)
 	}
 	w, ok := findWorkflow(wfs, prev.Workflow)
 	if !ok {
