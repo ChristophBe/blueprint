@@ -6,7 +6,9 @@ params:
   prompt: {required: true}   # what to build or fix
   base: {default: main}      # branch the PR targets
   test_cmd: {default: make test}   # must pass before anything is pushed
-  issue: {default: ""}   # GitHub issue number (set by develop-issues): makes the branch name unique and the PR close the issue
+  # GitHub issue number (set by develop-issues): makes the branch name unique (a retry gets a -2, -3 suffix) and adds "Closes #N" to
+  # the PR. GitHub only closes the issue when the PR targets the repository's default branch, so with another base it stays open.
+  issue: {default: ""}
 
 # Run-scoped values set once and read everywhere (instead of repeating the templates).
 vars: {branch: "", wt: "", title: ""}
@@ -97,7 +99,14 @@ steps:
     set: {branch: '{{ .steps.branch.output | trim }}'}
     run: |
       {{- $first := .steps.naming.json.branch | toString | lower -}}
-      printf 'feature/%s' '{{ regexReplaceAll "[^a-z0-9-]+" $first "-" | trimAll "-" | default "change" | trunc 40 | trimAll "-" }}{{ if .params.issue }}-issue-{{ regexReplaceAll "[^0-9]+" (toString .params.issue) "" }}{{ end }}'
+      b='feature/{{ regexReplaceAll "[^a-z0-9-]+" $first "-" | trimAll "-" | default "change" | trunc 40 | trimAll "-" }}{{ if .params.issue }}-issue-{{ regexReplaceAll "[^0-9]+" (toString .params.issue) "" }}{{ end }}'
+      {{- if .params.issue }}
+      # a retry of an issue: an earlier attempt may have left this branch (kept worktree, or pushed before CI failed), so take the next free name
+      c=$b; n=1
+      while git show-ref --verify --quiet "refs/heads/$c" || git ls-remote --exit-code --heads origin "$c" >/dev/null 2>&1; do n=$((n+1)); c="$b-$n"; done
+      b=$c
+      {{- end }}
+      printf '%s' "$b"
 
   - id: branch_free   # a taken name would fail at `git worktree add` or at the push, after the work is done
     run: |
@@ -189,10 +198,8 @@ steps:
         - id: summary   # both verdicts in one step: results of parallel branches are not readable after the loop
           output_format: json
           dir: '{{ .vars.wt }}'
-          run: |
-            cat <<'DEVFLOW_EOF'
-            {{ dict "code" .steps.review_code.json "tests" .steps.review_tests.json "arch" .steps.review_arch.json | toJson }}
-            DEVFLOW_EOF
+          # reviewer text may quote the task (issue text): a single-quoted string, never a heredoc whose end marker it could contain
+          run: printf '%s\n' '{{ replace "'" `'\''` (dict "code" .steps.review_code.json "tests" .steps.review_tests.json "arch" .steps.review_arch.json | toJson) }}'
         - id: fix_review
           when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") (ne .steps.review_arch.json.verdict "approved") }}'
           dir: '{{ .vars.wt }}'
@@ -322,16 +329,12 @@ steps:
   - id: pr
     dir: '{{ .vars.wt }}'
     run: |
-      cat > "$DEV_FLOW_RUN_DIR/pr-body.md" <<'DEVFLOW_EOF'
-      {{ .steps.pr_body.output | trim }}
-      {{ if .params.issue }}
-      Closes #{{ regexReplaceAll "[^0-9]+" (toString .params.issue) "" }}
-      {{ end -}}
-      DEVFLOW_EOF
-      TITLE=$(cat <<'DEVFLOW_EOF'
-      {{ .vars.title }}
-      DEVFLOW_EOF
-      )
+      # the PR text is agent output and may quote the task (issue text): single-quoted strings, never a heredoc whose end marker it could contain
+      printf '%s\n' '{{ replace "'" `'\''` (.steps.pr_body.output | trim) }}' > "$DEV_FLOW_RUN_DIR/pr-body.md"
+      {{- if .params.issue }}
+      printf '\nCloses #%s\n' '{{ regexReplaceAll "[^0-9]+" (toString .params.issue) "" }}' >> "$DEV_FLOW_RUN_DIR/pr-body.md"
+      {{- end }}
+      TITLE='{{ replace "'" `'\''` .vars.title }}'
       gh pr create --base {{ .params.base }} --head '{{ .vars.branch }}' --title "$TITLE" --body-file "$DEV_FLOW_RUN_DIR/pr-body.md" 2>&1 || { echo; echo "gh failed. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
 
   - id: ci_loop   # wait for the GitHub Actions checks, let the agent fix failures, at most 3 rounds

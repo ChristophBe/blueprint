@@ -502,19 +502,6 @@ func TestCallLimitPerTree(t *testing.T) {
 	}
 }
 
-// An orchestrator that calls a workflow per work item must get past the old cap of 100 calls.
-func TestCallLimitAllowsMoreThanOldCap(t *testing.T) {
-	callee := wf(t, "name: callee\nsteps: [{id: a, run: echo x}]")
-	caller := wf(t, "name: caller\nsteps:\n  - id: l\n    loop:\n      max: 150\n      steps: [{id: c, call: callee}]\n")
-	ex := &fakeExec{}
-	if _, err := (Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(callee)}).Run(context.Background(), caller, nil); err != nil {
-		t.Fatal(err)
-	}
-	if len(ex.calls) != 150 {
-		t.Errorf("executed %d child steps, want 150", len(ex.calls))
-	}
-}
-
 // Nesting must not multiply the cap: every child run starts with the budget
 // of its caller, not with a fresh one.
 func TestCallLimitIsSharedByNestedCalls(t *testing.T) {

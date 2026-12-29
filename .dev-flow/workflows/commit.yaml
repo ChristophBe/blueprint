@@ -42,9 +42,5 @@ steps:
         {{- if $s }}{{ $subject = $s }}{{ end -}}
         {{- $body = .steps.message.json.body | default "" | toString | trim -}}
       {{- end -}}
-      git commit -F - <<'DEVFLOW_EOF'
-      {{ $type }}{{ if $scope }}({{ $scope }}){{ end }}: {{ $subject }}
-      {{ if $body }}
-      {{ $body }}
-      {{ end }}
-      DEVFLOW_EOF
+      {{- /* the message is agent output and may quote the task or the diff: single-quoted strings, never a heredoc whose end marker it could contain */ -}}
+      { printf '%s\n' '{{ $type }}{{ if $scope }}({{ $scope }}){{ end }}: {{ replace "'" `'\''` $subject }}'{{ if $body }}; printf '\n%s\n' '{{ replace "'" `'\''` $body }}'{{ end }}; } | git commit -F -

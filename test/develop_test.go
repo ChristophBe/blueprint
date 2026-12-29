@@ -15,8 +15,9 @@ import (
 
 // The fake tools are steered by env vars (see withCI): REVIEW_BREAKS, FIX_TESTS,
 // FAIL_ISSUE=<n> (with FIX_TESTS=1: the develop run of issue #n cannot fix its
-// tests; matches the prompt text "issue #<n>:", never when unset) and
-// ISSUES=<n> (how many issues the fake `gh issue list` returns, default 2).
+// tests; it matches the line "Body <n>", the body the issue tests give that issue,
+// never when unset), ISSUES_JSON (what the fake `gh issue list` prints; the issue
+// tests always set it) and ISSUES_FAIL=1 (the fake `gh issue list` exits with an error).
 const fakeClaude = `#!/bin/sh
 prompt=$(cat)
 echo "$*" >> "$FAKE_DIR/claude-args.log"
@@ -45,7 +46,7 @@ case "$prompt" in
   *"checks of the pull request"*) echo "ci fix" >> greet.txt; echo "fixed ci" ;;
   *"A human gave this hint"*) touch ok.txt; echo "applied the hint" ;;
   *"fails in the current directory"*)
-      if [ "$FIX_TESTS" = "1" ] && ! { [ -n "$FAIL_ISSUE" ] && echo "$prompt" | grep -q "issue #$FAIL_ISSUE:"; }; then touch ok.txt; echo "fixed the tests"; else echo "could not fix"; fi ;;
+      if [ "$FIX_TESTS" = "1" ] && ! { [ -n "$FAIL_ISSUE" ] && printf '%s\n' "$prompt" |grep -q "^Body $FAIL_ISSUE\$"; }; then touch ok.txt; echo "fixed the tests"; else echo "could not fix"; fi ;;
   *"A code review found issues"*) echo "reviewed" >> greet.txt; [ "$REVIEW_BREAKS" = 1 ] && rm -f ok.txt; echo addressed ;;
   *"Review this change"*)
       n=$(cat "$FAKE_DIR/reviews" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_DIR/reviews"
@@ -59,6 +60,7 @@ esac
 
 const fakeGH = `#!/bin/sh
 echo "$@" >> "$FAKE_DIR/gh.log"
+{ printf '%s\n' "$@"; echo '--'; } >> "$FAKE_DIR/gh-argv.log" # one argument per line, a call ends with --
 case "$1 $2" in
   "auth status") exit 0 ;;
   "pr checks")
@@ -71,15 +73,16 @@ case "$1 $2" in
     esac
     echo "checks registered"; exit 0 ;;
   "issue list")
-    n=${ISSUES:-2}; i=1; sep=""; printf '['
-    while [ "$i" -le "$n" ]; do printf '%s{"number": %d, "title": "Title %d", "body": "Body %d"}' "$sep" "$i" "$i" "$i"; sep=","; i=$((i+1)); done
-    echo ']'; exit 0 ;;
+    if [ "$ISSUES_FAIL" = 1 ]; then echo "gh: HTTP 502" >&2; exit 1; fi
+    printf '%s\n' "$ISSUES_JSON"; exit 0 ;;
   "run list") echo 4242; exit 0 ;;
   "run view") echo "lint: errcheck: unchecked error in x.go"; exit 0 ;;
 esac
-while [ $# -gt 0 ]; do
-  if [ "$1" = "--body-file" ]; then cp "$2" "$FAKE_DIR/pr-body.md"; fi
-  shift
+prev=""; head=""
+for a in "$@"; do
+  [ "$prev" = "--head" ] && head=$a
+  if [ "$prev" = "--body-file" ]; then cp "$a" "$FAKE_DIR/pr-body.md"; cp "$a" "$FAKE_DIR/pr-body-$(echo "$head" | tr / _).md"; fi
+  prev=$a
 done
 echo "Creating pull request for the branch"
 echo "https://github.com/example/repo/pull/7"
@@ -319,6 +322,13 @@ func TestDevelopHappyPath(t *testing.T) {
 	}
 	if body := p.read("pr-body.md"); !strings.Contains(body, "approved") || !strings.Contains(body, "create greet.txt") {
 		t.Errorf("PR body = %q", body)
+	}
+	// without the issue param: the plain branch name and no "Closes #"
+	if got := git(t, p.origin, "branch", "--list", "feature/*"); strings.Contains(got, "-issue-") {
+		t.Errorf("branch of a plain develop run has an issue suffix: %q", got)
+	}
+	if body := p.read("pr-body.md"); strings.Contains(body, "Closes #") {
+		t.Errorf("PR body closes an issue: %q", body)
 	}
 	// planning and review used the read-only agent, code changes the editing agent
 	args := p.read("claude-args.log")

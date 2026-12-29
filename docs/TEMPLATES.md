@@ -232,23 +232,38 @@ out of `max` fails right away instead of sleeping one more time first.
 An orchestrator is a workflow that loops over work items and `call`s another workflow for each
 (see `develop-issues`, which runs `develop` for every open issue of a milestone or label).
 
-- Neither a step nor a run has a timeout; a run may take hours. Only `wait` and `defer` have their
-  own time limits.
-- While the process runs, it sends a heartbeat (`store.HeartbeatEvery`), so a quiet run (a long
-  agent step, a gate nobody answered yet) is not reported as stale. A run with no sign of life for
-  `store.StaleAfter` is shown as stale (tested in `internal/store/stale_test.go`).
-- A run whose process died cannot be resumed: start it again. Its children stay as stored (see
-  [Calling workflows](#calling-workflows-call)).
-- A run and everything it calls may execute `maxCallsPerTree` (1000) calls together. A `develop`
-  run is one call plus the `commit` calls it makes, so the 50 issues of `develop-issues` fit easily.
+"Long-running" here means a process that stays alive for hours. It does not mean surviving a crash:
+
+- Neither a step nor a run has a timeout (`TestStepsAndCalledRunsHaveNoTimeout`); a run may take
+  hours. Only `wait` and `defer` have their own time limits.
+- While the process runs, it sends a heartbeat (`engine.HeartbeatEvery`, default
+  `store.HeartbeatEvery`), so a quiet run (a long agent step, a gate nobody answered yet) is not
+  reported as stale. A run with no sign of life for `store.StaleAfter` is shown as stale (tested in
+  `internal/store/stale_test.go` and `internal/engine/heartbeat_test.go`).
+- A run whose process died cannot be resumed and nothing continues an orchestrator after a crash:
+  start it again. Its children stay as stored (see [Calling workflows](#calling-workflows-call)).
+- A run and everything it calls may execute `maxCallsPerTree` (1000) calls together. One `develop`
+  run is at most 14 calls (itself and 13 `commit` calls, with every loop at its max), so the 50
+  issues of `develop-issues` need at most 700. `TestCallBudgetFitsDevelopIssues` counts this from
+  the workflow files and fails when they outgrow the cap.
 - Every call writes a run directory under `.dev-flow/runs/` (worktrees included) and nothing
   deletes them, so a big batch grows the disk use. Clean up old runs yourself.
 - A `loop` needs a literal `max` (no template), so the batch size of an orchestrator is capped by it
-  (`develop-issues`: 50 issues). `develop-issues` skips issues that already have a linked PR, so
-  running it again continues with the rest; it warns when the list hit the limit.
+  (`develop-issues`: 50 issues; the literal appears as `--limit 50`, `max: 50` and in the `report`
+  warning of the workflow, and here and in the README). `develop-issues` skips issues that already
+  have a linked PR, so running it again continues with the rest; it warns when the list hit the
+  limit. Issues that failed are listed again, and a retry gets a new branch (`-2`, `-3`) because
+  the failed attempt's branch and worktree stay. Failing issues use up the limit, so narrow or order
+  the list with the `search` param (`-p 'search=sort:created-asc -label:wontfix'`).
+- The `Closes #N` of the PR only closes the issue when the PR targets the repository's default
+  branch. The search `-linked:pr` is the only dedup: with another `base`, or after a PR was closed
+  without merging, the issue is listed and implemented again.
 - Issue text is untrusted input to an agent that can run commands: run `develop-issues` only
-  where everyone who can file an issue is trusted. Params are shell-quoted in the workflow
-  (`replace "'" "'\\''"`), since values are not escaped by the engine.
+  where everyone who can file an issue is trusted. The issue text only reaches agent prompts
+  (stdin) and `with` params, never a shell command. Params that do reach a shell, and agent output
+  that may quote the issue (PR text, commit message), are single-quoted in the workflow with
+  ``replace "'" `'\''` ``, since values are not escaped by the engine; a heredoc would end at a
+  `DEVFLOW_EOF` inside the text.
 - Finish a loop over a list cleanly with `until: '{{ ge .loop.index (len .steps.list.json) }}'`.
   With `until` set, a loop that reaches `max` fails; this way it ends after the last item instead.
   Guard the body with `when: '{{ gt (len .steps.list.json) 0 }}'` so an empty list does nothing.
