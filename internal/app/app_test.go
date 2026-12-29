@@ -268,6 +268,9 @@ func TestConcurrentResumesOfAStaleRun(t *testing.T) {
 	for range n {
 		if r := <-results; r.ID != "" {
 			started++
+			if r.Owner == "" || r.Owner == dead.Owner {
+				t.Errorf("owner = %q (was %q), want a new one", r.Owner, dead.Owner)
+			}
 			if r.Status != store.Success || r.Stale {
 				t.Errorf("resumed = %+v", r)
 			}

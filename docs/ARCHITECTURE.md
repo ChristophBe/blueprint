@@ -88,8 +88,14 @@ are not.
   that changed since the run started (`Run.Def` is a hash of the steps, nested ones included, and
   of the params, vars, `run_name` and agent; a run without `Def` is refused too). A resume stores a new
   `Run.Owner`; `runner.save` compares it with the stored one, so an engine that was only paused (stale
-  means no heartbeat for 60s, not dead) stops with an error instead of overwriting the resumed run. The
-  step it was running when it woke up still finishes; the check and the write are not atomic.
+  means no heartbeat for 60s, not dead) stops with an error instead of overwriting the resumed run. Every run
+  gets an owner when it starts. The save takes the same lock file as the claim and compares the owner
+  under it, so a save lands either before the claim or sees the new owner; it costs a lock file and a
+  read of run.json per save, the price of a guard that cannot be overtaken. The taken-over engine stops
+  at once: no defers (they would tear down what the resumed run uses), no status write, no `OnUpdate`.
+  Its error wraps `store.ErrTakenOver` and names the run; callers show it like any run error. The step it
+  was running when it woke up still finishes. A run stored by an older version (no `Def`) is refused
+  with the hint to start a new run.
   A run with a `defer` step that failed on its own has already unwound, so it cannot be resumed; only a
   `stopped` run (ctrl+c) keeps its defers pending.
   Nothing cleans up a stopped run that is never resumed: its resources stay until removed by

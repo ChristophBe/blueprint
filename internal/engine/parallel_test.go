@@ -63,6 +63,8 @@ func (m *syncStore) Save(r store.Run) error {
 	m.saves = append(m.saves, r)
 	return nil
 }
+func (m *syncStore) SaveOwned(r store.Run, _ string) error { return m.Save(r) }
+
 func (m *syncStore) Dir(id string) string { return "/runs/" + id }
 
 func (m *syncStore) Touch(string) error { return nil }
@@ -491,6 +493,8 @@ func (m *failingStore) Save(r store.Run) error {
 	}
 	return nil
 }
+func (m *failingStore) SaveOwned(r store.Run, _ string) error { return m.Save(r) }
+
 func (m *failingStore) Dir(id string) string { return "/runs/" + id }
 
 func (m *failingStore) Touch(string) error { return nil }

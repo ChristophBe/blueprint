@@ -35,6 +35,10 @@ const (
 // ErrNotFound is returned when a run does not exist.
 var ErrNotFound = errors.New("run not found")
 
+// ErrTakenOver is returned by SaveOwned when the stored run has another Owner:
+// a resume took the run over from an engine that was only paused.
+var ErrTakenOver = errors.New("run was resumed by another process")
+
 // StepResult is the stored outcome of one step. A loop step has no output of
 // its own: Max is its iteration limit and Iterations holds one entry per pass.
 type StepResult struct {
@@ -140,9 +144,9 @@ type Run struct {
 	// Def fingerprints the workflow steps the run started with; a resume is
 	// refused when the workflow changed since.
 	Def string `json:"def,omitempty"`
-	// Owner is set by a resume to a new token. An engine that sees another
-	// owner in the stored run has been taken over (it was paused, not dead) and
-	// must stop writing.
+	// Owner is a token of the engine that runs it: set when a run starts and
+	// renewed by every resume. An engine that finds another owner in the stored
+	// run has been taken over (it was paused, not dead) and must stop writing.
 	Owner string `json:"owner,omitempty"`
 }
 
@@ -462,6 +466,38 @@ func (s Store) Save(r Run) error {
 	return nil
 }
 
+// SaveOwned is a compare-and-swap on the run's Owner: it writes r like Save
+// unless the stored run has an Owner other than owner; then it writes nothing
+// and returns ErrTakenOver. A run not stored yet (the first save) is written. An
+// unreadable stored run is an error: the owner cannot be checked.
+//
+// The caller must hold the run's Lock: the check and the write are only atomic
+// with respect to others who take it. An engine saves under it, and so does a
+// resume while it sets the new owner, so a paused engine's save lands either
+// before the claim (the resume reads it) or after (it sees the new owner).
+func (s Store) SaveOwned(r Run, owner string) error {
+	if err := os.MkdirAll(s.Dir(r.ID), 0o755); err != nil {
+		return fmt.Errorf("save run: %w", err)
+	}
+	data, err := os.ReadFile(filepath.Join(s.Dir(r.ID), "run.json"))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("save run: %w", err)
+	default:
+		var stored struct {
+			Owner string `json:"owner"`
+		}
+		if err := json.Unmarshal(data, &stored); err != nil {
+			return fmt.Errorf("save run %s: read owner: %w", r.ID, err)
+		}
+		if stored.Owner != owner {
+			return fmt.Errorf("run %s: %w", r.ID, ErrTakenOver)
+		}
+	}
+	return s.Save(r)
+}
+
 // Touch records that the engine of the run is alive. It keeps an "alive" file
 // in the run dir; Save removes it once the run is finished. Nothing else reads
 // it, so it is no artifact of the run.
@@ -491,6 +527,10 @@ const lockExpiry = 30 * time.Second
 // another claim is held; the returned func releases it. A claim older than
 // lockExpiry is taken over.
 func (s Store) Lock(id string) (unlock func(), err error) {
+	// The first save of a run takes the claim before its directory exists.
+	if err := os.MkdirAll(s.Dir(id), 0o755); err != nil {
+		return nil, fmt.Errorf("lock run: %w", err)
+	}
 	path := filepath.Join(s.Dir(id), "lock")
 	for range 2 {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)

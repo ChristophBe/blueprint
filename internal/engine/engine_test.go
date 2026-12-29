@@ -37,25 +37,74 @@ func (f *fakeExec) Exec(_ context.Context, command, stdin string, _ []string) (s
 	return "", nil
 }
 
+// memStore is a goroutine-safe in-memory Saver. Read saves directly only once
+// the run is over; while it runs use last, saveCount and takeOver.
 type memStore struct {
+	mu     sync.Mutex
 	saves  []store.Run
 	failOn int // fail the Nth save (1-based), 0 = never
 	locked map[string]bool
 }
 
 func (m *memStore) Save(r store.Run) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.saves = append(m.saves, r)
 	if m.failOn == len(m.saves) {
 		return errors.New("disk full")
 	}
 	return nil
 }
+
+// SaveOwned refuses a run when the latest saved one has another Owner than owner.
+func (m *memStore) SaveOwned(r store.Run, owner string) error {
+	m.mu.Lock()
+	for i := len(m.saves) - 1; i >= 0; i-- {
+		if m.saves[i].ID == r.ID {
+			if m.saves[i].Owner != owner {
+				m.mu.Unlock()
+				return fmt.Errorf("run %s: %w", r.ID, store.ErrTakenOver)
+			}
+			break
+		}
+	}
+	m.mu.Unlock()
+	return m.Save(r)
+}
+
+// last returns the latest saved state.
+func (m *memStore) last() store.Run {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.saves[len(m.saves)-1].Clone()
+}
+
+// saveCount returns how many saves were made.
+func (m *memStore) saveCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.saves)
+}
+
+// takeOver simulates another process resuming the stored run: it saves the
+// latest state under a new owner and returns the number of saves then.
+func (m *memStore) takeOver(owner string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	taken := m.saves[len(m.saves)-1].Clone()
+	taken.Owner = owner
+	m.saves = append(m.saves, taken)
+	return len(m.saves)
+}
+
 func (m *memStore) Dir(id string) string { return "/runs/" + id }
 
 func (m *memStore) Touch(string) error { return nil }
 
 // Get returns the latest saved snapshot of the run.
 func (m *memStore) Get(id string) (store.Run, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for i := len(m.saves) - 1; i >= 0; i-- {
 		if m.saves[i].ID == id {
 			return m.saves[i].Clone(), nil
@@ -66,6 +115,8 @@ func (m *memStore) Get(id string) (store.Run, error) {
 
 // Lock fails while another claim on the run is held.
 func (m *memStore) Lock(id string) (func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.locked[id] {
 		return nil, errors.New("being resumed")
 	}
@@ -73,7 +124,11 @@ func (m *memStore) Lock(id string) (func(), error) {
 		m.locked = map[string]bool{}
 	}
 	m.locked[id] = true
-	return func() { delete(m.locked, id) }, nil
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(m.locked, id)
+	}, nil
 }
 
 // noResume gives fakes that never resume the Get and Lock a Saver needs.
@@ -229,7 +284,11 @@ func (s *scriptExec) Exec(ctx context.Context, command, stdin string, env []stri
 func (s *scriptExec) snapshot() ([]call, [][]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.Clone(s.calls), slices.Clone(s.envs)
+	envs := make([][]string, len(s.envs))
+	for i, e := range s.envs {
+		envs[i] = slices.Clone(e)
+	}
+	return slices.Clone(s.calls), envs
 }
 
 func runWith(t *testing.T, ex Executor, yaml string, params map[string]string) (store.Run, error) {

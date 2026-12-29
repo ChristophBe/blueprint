@@ -44,7 +44,9 @@ var streamInterval = 100 * time.Millisecond
 // are what Resume needs to re-read a run under a claim (store.Store implements
 // them all).
 type Saver interface {
-	Save(store.Run) error
+	// SaveOwned writes the run unless the stored run has an Owner other than
+	// owner; it then fails with store.ErrTakenOver. The caller holds Lock.
+	SaveOwned(r store.Run, owner string) error
 	Dir(id string) string
 	// Get returns the stored run.
 	Get(id string) (store.Run, error)
@@ -226,6 +228,7 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 		return run, err
 	}
 	run.Def = def
+	run.Owner = store.NewID() // see save
 	return e.start(ctx, wf, run, false)
 }
 
@@ -270,7 +273,7 @@ func (e Engine) claim(wf workflow.Workflow, prev store.Run) (store.Run, error) {
 	run.Owner = store.NewID() // an engine that was paused, not dead, loses the run (see save)
 	restart(wf.Steps, run.Steps)
 	// The run now shows as alive, so a second resume is refused.
-	if err := e.Store.Save(run); err != nil {
+	if err := e.Store.SaveOwned(run, prev.Owner); err != nil {
 		return store.Run{}, fmt.Errorf("resume run %s: %w", id, err)
 	}
 	return run, nil
@@ -294,7 +297,7 @@ func checkResumable(wf workflow.Workflow, prev store.Run) error {
 		}
 	}
 	if prev.Def == "" {
-		return fmt.Errorf("run %s cannot be resumed: it has no workflow fingerprint (stored by an older version)", prev.ID)
+		return fmt.Errorf("run %s cannot be resumed: it has no workflow fingerprint (stored by an older version); start a new run", prev.ID)
 	}
 	def, err := definition(wf)
 	if err != nil {
@@ -398,6 +401,11 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 	defer stop()
 	sc := &scope{}
 	err := r.steps(ctx, wf, wf.Steps, run.Steps, sc, resumed)
+	if errors.Is(err, store.ErrTakenOver) {
+		// Another process resumed the run and owns it now: no defers (they would
+		// tear down what it uses) and no status write (it would overwrite it).
+		return run, err
+	}
 	// A stopped run keeps its defers pending: they would remove what a resume needs.
 	stopped := err != nil && ctx.Err() != nil && isKill(err)
 	if stopped {
@@ -453,33 +461,46 @@ func pending(steps []workflow.Step) []store.StepResult {
 	return out
 }
 
-// errTakenOver is returned by save once another engine has resumed the run.
-var errTakenOver = errors.New("run was resumed by another process")
-
 // save stores a snapshot of the run and notifies OnUpdate. It refuses to write
 // once the stored run has another Owner: a resume took the run over while this
 // engine was paused (laptop sleep, SIGSTOP), so it must not overwrite it. The
-// check and the write are not atomic; the window is a single save.
+// error then wraps store.ErrTakenOver and names the run.
 func (r *runner) save() error {
 	r.notify.Lock()
 	defer r.notify.Unlock()
 	r.mu.Lock()
 	snap := r.run.Clone()
 	r.mu.Unlock()
-	switch stored, err := r.Store.Get(snap.ID); {
-	case errors.Is(err, store.ErrNotFound): // first save
-	case err != nil:
-		return err
-	case stored.Owner != snap.Owner:
-		return errTakenOver
-	}
-	if err := r.Store.Save(snap); err != nil {
+	if err := r.saveOwned(snap); err != nil {
 		return err
 	}
 	if r.OnUpdate != nil {
 		r.OnUpdate(snap)
 	}
 	return nil
+}
+
+// ownerWait bounds how long a save waits for a resume that holds the claim.
+const ownerWait = 5 * time.Second
+
+// saveOwned writes snap under the run's claim, so that it cannot interleave with
+// a resume taking the run over (see store.Store.SaveOwned). A claim is held for
+// a moment only; a save that finds it taken waits.
+func (r *runner) saveOwned(snap store.Run) error {
+	var unlock func()
+	deadline := time.Now().Add(ownerWait)
+	for {
+		var err error
+		if unlock, err = r.Store.Lock(snap.ID); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("save run %s: %w", snap.ID, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	defer unlock()
+	return r.Store.SaveOwned(snap, snap.Owner)
 }
 
 // update is save for use inside steps: a store failure aborts the whole run.
