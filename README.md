@@ -182,6 +182,12 @@ make test    # gofmt, vet, unit + e2e tests (also run by GitHub Actions)
 make lint    # golangci-lint, default linters (also run by GitHub Actions)
 ```
 
+The e2e tests in `test/` run the real binary, one file per feature: params and names, `call`, gates
+(`pending`/`answer`), `resume` and stop, structured output, timeout/retry/backoff, defer in loops, vars
+and `when`, the CLI output and exit codes, plus parallel, wait, MCP and the TUI. They use shell steps
+only (no `claude`, `gh` or network). A new test starts from `projectWith` + `runJSON` (`test/e2e_test.go`);
+a run that must stay alive (gates, ctrl+c) uses `startBg` and `waitFor` (`test/helpers_test.go`).
+
 GitHub Actions (`.github/workflows/`) runs `make test` and `golangci-lint` on every push to `main` and every pull request.
 
 Layout (see [coding guide](docs/CODING_GUIDE.md)):
