@@ -43,7 +43,7 @@ case "$prompt" in
         *"Feedback to address"*) echo "1. create greet.txt (draft $np, revised: $(echo "$prompt" | sed -n '/Feedback to address/{n;p;}'))" ;;
         *) echo "1. create greet.txt (draft $np)" ;;
       esac ;;
-  *"short kebab-case"*) printf 'Sure, here it is: {"branch": "Add Greeting!!", "type": "feat", "scope": "greeting", "subject": "add greeting feature.", "summary": "Greeting feature"}\n' ;;
+  *"short kebab-case"*) printf 'Sure, here it is: {"branch": "Add Greeting!!", "type": "feat", "scope": "greeting", "subject": "add greeting feature.", "summary": "Greeting feature", "title": "feat(greeting): add greeting feature"}\n' ;;
   *"Implement this task"*) echo hello > greet.txt; [ "$REVIEW_BREAKS" = 1 ] && touch ok.txt; echo implemented ;;
   *"checks of the pull request"*) echo "ci fix" >> greet.txt; echo "fixed ci" ;;
   *"A human gave this hint"*) touch ok.txt; echo "applied the hint" ;;
