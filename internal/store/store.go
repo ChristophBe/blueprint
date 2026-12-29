@@ -62,6 +62,9 @@ type StepResult struct {
 	// pending while registered, runs at scope exit and is skipped if it never
 	// registered or never got to run (e.g. after a store error).
 	Deferred []StepResult `json:"deferred,omitempty"`
+	// Attempt is the number of the current (or last) attempt of a step with
+	// retry; 0 for steps without one.
+	Attempt int `json:"attempt,omitempty"`
 	// Branches holds the results of a parallel step's branches, one per step of
 	// the block, in declaration order.
 	Branches []StepResult `json:"branches,omitempty"`

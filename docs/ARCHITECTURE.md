@@ -54,7 +54,14 @@ result so later steps, the user and AI tools can use it. Three front ends share 
    Inside defers the outcome is `.run.status` / `.run.error` and the env vars
    `DEV_FLOW_RUN_STATUS` / `DEV_FLOW_RUN_ERROR` (the error is capped at 32 KiB).
    A step's `set_name` renames the run (`runner.setName`) unless the run was started with a name override.
-5. A failing step stops the run (`failed`, later steps stay `pending`) unless it has
+6. `runner.execute` runs the step body through `runner.attempts`: up to `1 + retry.max` attempts, each
+   under `context.WithTimeout` when the step has a `timeout` (a deadline error becomes
+   `timeout after <d>`, only while the outer ctx is still live). An outer cancellation, a
+   `parseError` and a `fatalError` are never retried. Between attempts it waits
+   `workflow.Retry.DelayFor(n)` through `Sleep`/`defaultSleep`, clears the output and records the
+   attempt in `StepResult.Attempt`, so front ends need no per-kind case. `when`, `set` and
+   `set_name` are outside the loop and run once.
+7. A failing step stops the run (`failed`, later steps stay `pending`) unless it has
    `allow_failure`. The run is always returned and stored.
 6. When the context is cancelled (ctrl+c, TUI cancel) the run ends as `stopped`, not `failed`, and
    its defers do not run, see "Stop and resume".
@@ -107,7 +114,9 @@ calls pass it up level by level, see `store.Run.Gate`), so the TUI answers it on
 Static checks (`workflow.ValidateCalls`, run by `Load`) reject unknown targets and cycles;
 `maxCallDepth` and the call budget shared by the whole call tree (`MaxCallsPerTree`, overridable
 per engine with `Engine.CallLimit` in tests) are the runtime backstops; how an orchestrator is sized
-against the cap is in [TEMPLATES.md](TEMPLATES.md). A child records its caller in `Run.Parent`; if the parent's process dies the
+against the cap is in [TEMPLATES.md](TEMPLATES.md). With `retry`, each attempt starts a fresh child run (earlier children stay
+stored, `StepResult.Call` points to the latest) and counts against the budget; a `timeout`
+cancels the child through the derived context. A child records its caller in `Run.Parent`; if the parent's process dies the
 child is left as stored (nothing stops it). Resuming the parent runs the call step again as a new
 child; the old child is not continued.
 
