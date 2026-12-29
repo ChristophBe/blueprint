@@ -137,19 +137,3 @@ func TestResumeRefusedWithoutAFingerprint(t *testing.T) {
 		t.Errorf("run = %+v err = %v calls = %v", run, err, calls)
 	}
 }
-
-// A defer step that failed on its own has already unwound the run: it undid
-// what the finished steps made, so the run cannot be resumed.
-func TestResumeRefusedAfterADeferFailedOnItsOwn(t *testing.T) {
-	y := "name: w\nsteps:\n  - {id: d, defer: {steps: [{id: c, run: cleanup}]}}\n  - {id: a, run: one}"
-	st := &memStore{}
-	run, err := Engine{Exec: failing("cleanup"), Store: st}.Run(context.Background(), wf(t, y), nil)
-	if err == nil || run.Status != store.Failed {
-		t.Fatalf("run = %+v err = %v, want a failed run", run, err)
-	}
-	ex := &scriptExec{}
-	got, err := Engine{Exec: ex, Store: st}.Resume(context.Background(), wf(t, y), run)
-	if err == nil || !strings.Contains(err.Error(), "already ran") || got.ID != "" || len(cmds(ex)) != 0 {
-		t.Errorf("run = %+v err = %v calls = %v", got, err, cmds(ex))
-	}
-}

@@ -73,7 +73,7 @@ make build
 ./bin/blueprint list [--json]
 ./bin/blueprint run fix-bug -p issue=TestFoo [--json] [--quiet]
 ./bin/blueprint runs [--json]
-./bin/blueprint resume <run-id> [--json] [--quiet]   # continue a stopped or dead run (see below)
+./bin/blueprint resume <run-id> [--json] [--quiet]   # continue a stopped, failed or dead run (refusals: see below)
 ./bin/blueprint result <run-id> [step]   # raw stored output (default: last step)
 ./bin/blueprint pending [--json]      # steps waiting for a human answer
 ./bin/blueprint answer <run-id> <step> [text...] [--reject]   # answer an input/approve step
@@ -86,9 +86,15 @@ ctrl+c (or `x` in the TUI) **stops** a run: its status is `stopped`, its defers 
 the `develop` worktree stays) and every step keeps its saved result. `blueprint resume <run-id>`
 continues a `stopped` or dead run, or a `failed` one whose defers have not run, under the same id:
 finished steps are kept, the first unfinished step and the ones after it run again. Steps should
-therefore be safe to run twice. A resume is refused, and changes nothing, for a finished or live run, a
-`failed` run whose defers ran, a run stored by an older version without a workflow fingerprint (start a
-new run), a workflow edited since the run started and a child run (resume its parent). Nothing cleans up a stopped run: resume it, or remove its resources
+therefore be safe to run twice. A resume is refused, and changes nothing, for:
+
+- a finished or live run;
+- a run whose defers already ran;
+- a workflow edited since the run started;
+- a run stored by an older version, without a workflow fingerprint (start a new run);
+- a child run (resume its parent).
+
+Nothing cleans up a stopped run: resume it, or remove its resources
 by hand (for `develop`: `git worktree remove --force <worktree>`).
 
 `run` reports progress on **stderr** while it works: `▶ step`, the step's output

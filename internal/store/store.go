@@ -468,17 +468,19 @@ func (s Store) Save(r Run) error {
 
 // SaveOwned is a compare-and-swap on the run's Owner: it writes r like Save
 // unless the stored run has an Owner other than owner; then it writes nothing
-// and returns ErrTakenOver. A run not stored yet (the first save) is written. An
-// unreadable stored run is an error: the owner cannot be checked.
+// and returns ErrTakenOver. A run not stored yet (the first save) is written.
+//
+// A stored run.json that cannot be read or parsed is an error, never
+// overwritten: the owner is unknown, so a write could destroy a run that another
+// process owns. Save replaces the file atomically (temp file and rename), so such
+// a file does not come from an interrupted save. A run stored without an owner
+// (older versions) is only written by a caller that passes "", as a resume does.
 //
 // The caller must hold the run's Lock: the check and the write are only atomic
 // with respect to others who take it. An engine saves under it, and so does a
 // resume while it sets the new owner, so a paused engine's save lands either
 // before the claim (the resume reads it) or after (it sees the new owner).
 func (s Store) SaveOwned(r Run, owner string) error {
-	if err := os.MkdirAll(s.Dir(r.ID), 0o755); err != nil {
-		return fmt.Errorf("save run: %w", err)
-	}
 	data, err := os.ReadFile(filepath.Join(s.Dir(r.ID), "run.json"))
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -517,18 +519,46 @@ func (s Store) Touch(id string) error {
 	return nil
 }
 
-// lockExpiry is how long a claim from Lock holds before it counts as
+// LockExpiry is how long a claim from Lock holds before it counts as
 // abandoned (its owner died between Lock and unlock). A claim is held for
-// milliseconds, so this only has to outlast a slow disk.
-const lockExpiry = 30 * time.Second
+// milliseconds, so this only has to outlast a slow disk. It is exported so that
+// a caller that waits for a claim can outlast a leftover one.
+const LockExpiry = 30 * time.Second
+
+// Beat is Touch for the engine that owns the run: it fails with ErrTakenOver,
+// and touches nothing, once the stored run has another Owner. The check is not
+// under the claim, so it only narrows the window in which a paused engine that
+// woke up keeps the alive file of a resumed run fresh; SaveOwned is the guard.
+func (s Store) Beat(id, owner string) error {
+	data, err := os.ReadFile(filepath.Join(s.Dir(id), "run.json"))
+	if err != nil {
+		return fmt.Errorf("touch run: %w", err)
+	}
+	var stored struct {
+		Owner string `json:"owner"`
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return fmt.Errorf("touch run %s: read owner: %w", id, err)
+	}
+	if stored.Owner != owner {
+		return fmt.Errorf("run %s: %w", id, ErrTakenOver)
+	}
+	return s.Touch(id)
+}
 
 // Lock claims the run for a short critical section, e.g. a resume that checks
 // the run and marks it running; hold it no longer than that. It fails when
-// another claim is held; the returned func releases it. A claim older than
-// lockExpiry is taken over.
+// another claim is held, or with ErrNotFound when the run has no directory (it
+// is not stored yet): Lock creates nothing. The returned func releases the
+// claim. A claim older than LockExpiry is taken over.
 func (s Store) Lock(id string) (unlock func(), err error) {
-	// The first save of a run takes the claim before its directory exists.
-	if err := os.MkdirAll(s.Dir(id), 0o755); err != nil {
+	if id == "" || id == "." || id == ".." || id != filepath.Base(id) {
+		return nil, fmt.Errorf("lock run: invalid id %q", id)
+	}
+	if fi, err := os.Stat(s.Dir(id)); err != nil || !fi.IsDir() {
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("lock run: %w: %s", ErrNotFound, id)
+		}
 		return nil, fmt.Errorf("lock run: %w", err)
 	}
 	path := filepath.Join(s.Dir(id), "lock")
@@ -561,7 +591,7 @@ func (s Store) Lock(id string) (unlock func(), err error) {
 	return nil, fmt.Errorf("run %s is being resumed by another process", id)
 }
 
-// removeExpired removes the claim at path if it is older than lockExpiry. The
+// removeExpired removes the claim at path if it is older than LockExpiry. The
 // file is moved to a unique name first and checked to be the file that was
 // judged expired: removing by path could delete a fresh claim that another
 // process created after taking over the same expired one. A fresh claim moved
@@ -575,7 +605,7 @@ func removeExpired(path string) error {
 	if err != nil {
 		return err
 	}
-	if now().Sub(fi.ModTime()) <= lockExpiry {
+	if now().Sub(fi.ModTime()) <= LockExpiry {
 		return nil
 	}
 	aside := path + "." + NewID()

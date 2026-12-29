@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,6 +221,8 @@ func TestResumeRefusals(t *testing.T) {
 		{ID: "more", Workflow: "demo", Status: store.Failed, Steps: steps("one", "two", "three")},
 		{ID: "renamed", Workflow: "demo", Status: store.Stopped, Steps: steps("one", "zwei")},
 		{ID: "child", Workflow: "demo", Status: store.Stopped, Parent: "mother", Steps: steps("one", "two")},
+		// stored by an older version: it has no workflow fingerprint (Def)
+		{ID: "legacy", Workflow: "demo", Status: store.Stopped, Steps: steps("one", "two")},
 	}
 	for _, r := range runs {
 		must(t, st.Save(r))
@@ -232,6 +235,7 @@ func TestResumeRefusals(t *testing.T) {
 		{"more", "changed"},
 		{"renamed", "changed"},
 		{"child", "called by run mother"},
+		{"legacy", "start a new run"},
 		{"missing", "not found"},
 	}
 	for _, tt := range tests {
@@ -239,6 +243,16 @@ func TestResumeRefusals(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tt.want) || r.ID != "" {
 			t.Errorf("%s: run = %+v err = %v, want %q", tt.id, r, err, tt.want)
 		}
+	}
+	// a refused resume leaves the stored run as it was
+	for _, want := range runs {
+		got, err := st.Get(want.ID)
+		if err != nil || got.Status != want.Status || got.Owner != "" || got.Error != "" {
+			t.Errorf("%s: stored = %+v err = %v, want it unchanged (%s)", want.ID, got, err, want.Status)
+		}
+	}
+	if _, err := os.Stat(st.Dir("missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a resume of an unknown run left a directory behind: %v", err)
 	}
 }
 

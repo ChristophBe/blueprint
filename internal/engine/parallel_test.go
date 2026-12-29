@@ -57,17 +57,16 @@ type syncStore struct {
 	saves []store.Run
 }
 
-func (m *syncStore) Save(r store.Run) error {
+func (m *syncStore) SaveOwned(r store.Run, _ string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.saves = append(m.saves, r)
 	return nil
 }
-func (m *syncStore) SaveOwned(r store.Run, _ string) error { return m.Save(r) }
 
 func (m *syncStore) Dir(id string) string { return "/runs/" + id }
 
-func (m *syncStore) Touch(string) error { return nil }
+func (m *syncStore) Beat(string, string) error { return nil }
 
 // barrier blocks each caller until n callers have arrived, or fails after a timeout.
 func barrier(n int) func(ctx context.Context) error {
@@ -487,17 +486,16 @@ type failingStore struct {
 	failWhen func(store.Run) bool
 }
 
-func (m *failingStore) Save(r store.Run) error {
+func (m *failingStore) SaveOwned(r store.Run, _ string) error {
 	if m.failWhen(r) {
 		return errors.New("disk full")
 	}
 	return nil
 }
-func (m *failingStore) SaveOwned(r store.Run, _ string) error { return m.Save(r) }
 
 func (m *failingStore) Dir(id string) string { return "/runs/" + id }
 
-func (m *failingStore) Touch(string) error { return nil }
+func (m *failingStore) Beat(string, string) error { return nil }
 
 // TestParallelCancelBetweenLaunchesFails: with max 1 the first branch succeeds,
 // the parent context is cancelled, and the unstarted branch is skipped. The

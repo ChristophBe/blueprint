@@ -44,32 +44,27 @@ type memStore struct {
 	saves  []store.Run
 	failOn int // fail the Nth save (1-based), 0 = never
 	locked map[string]bool
-}
-
-func (m *memStore) Save(r store.Run) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.saves = append(m.saves, r)
-	if m.failOn == len(m.saves) {
-		return errors.New("disk full")
-	}
-	return nil
+	// lockFails makes the next Lock calls fail, as if a resume held the claim.
+	lockFails int
 }
 
 // SaveOwned refuses a run when the latest saved one has another Owner than owner.
 func (m *memStore) SaveOwned(r store.Run, owner string) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	for i := len(m.saves) - 1; i >= 0; i-- {
 		if m.saves[i].ID == r.ID {
 			if m.saves[i].Owner != owner {
-				m.mu.Unlock()
 				return fmt.Errorf("run %s: %w", r.ID, store.ErrTakenOver)
 			}
 			break
 		}
 	}
-	m.mu.Unlock()
-	return m.Save(r)
+	m.saves = append(m.saves, r)
+	if m.failOn == len(m.saves) {
+		return errors.New("disk full")
+	}
+	return nil
 }
 
 // last returns the latest saved state.
@@ -99,7 +94,20 @@ func (m *memStore) takeOver(owner string) int {
 
 func (m *memStore) Dir(id string) string { return "/runs/" + id }
 
-func (m *memStore) Touch(string) error { return nil }
+// Beat fails when the latest saved state of the run has another owner.
+func (m *memStore) Beat(id, owner string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.saves) - 1; i >= 0; i-- {
+		if m.saves[i].ID == id {
+			if m.saves[i].Owner != owner {
+				return fmt.Errorf("run %s: %w", id, store.ErrTakenOver)
+			}
+			break
+		}
+	}
+	return nil
+}
 
 // Get returns the latest saved snapshot of the run.
 func (m *memStore) Get(id string) (store.Run, error) {
@@ -117,6 +125,10 @@ func (m *memStore) Get(id string) (store.Run, error) {
 func (m *memStore) Lock(id string) (func(), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.lockFails > 0 {
+		m.lockFails--
+		return nil, errors.New("being resumed")
+	}
 	if m.locked[id] {
 		return nil, errors.New("being resumed")
 	}

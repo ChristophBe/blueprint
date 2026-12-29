@@ -49,15 +49,13 @@ type predStore struct {
 	fail func(store.Run) bool
 }
 
-func (p *predStore) Save(r store.Run) error {
-	_ = p.memStore.Save(r)
+func (p *predStore) SaveOwned(r store.Run, owner string) error {
+	_ = p.memStore.SaveOwned(r, owner)
 	if p.fail(r) {
 		return errors.New("disk full")
 	}
 	return nil
 }
-
-func (p *predStore) SaveOwned(r store.Run, _ string) error { return p.Save(r) }
 
 const deferFlow = `
 name: w

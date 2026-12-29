@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +17,10 @@ type toucherFake struct {
 	err error
 }
 
-func (f *toucherFake) Touch(string) error { f.n.Add(1); return f.err }
+func (f *toucherFake) Beat(string, string) error { f.n.Add(1); return f.err }
+
+// beat is the heartbeat function of the fake for run "r".
+func (f *toucherFake) beat() error { return f.Beat("r", "o") }
 
 func shortBeat(t *testing.T) {
 	t.Helper()
@@ -28,7 +32,7 @@ func shortBeat(t *testing.T) {
 func TestHeartbeatBeatsUntilStopped(t *testing.T) {
 	shortBeat(t)
 	f := &toucherFake{}
-	stop := heartbeat(f, "r", func(error) { t.Error("unexpected error") })
+	stop := heartbeat(f.beat, func(error) { t.Error("unexpected error") }, func() { t.Error("unexpected takeover") })
 	if f.n.Load() < 1 {
 		t.Fatal("no beat when the run starts")
 	}
@@ -51,11 +55,11 @@ func TestHeartbeatReportsErrors(t *testing.T) {
 	shortBeat(t)
 	f := &toucherFake{err: errors.New("disk full")}
 	var reported atomic.Int64
-	stop := heartbeat(f, "r", func(err error) {
+	stop := heartbeat(f.beat, func(err error) {
 		if err == f.err {
 			reported.Add(1)
 		}
-	})
+	}, func() { t.Error("unexpected takeover") })
 	stop()
 	if reported.Load() == 0 {
 		t.Error("failing heartbeat is swallowed")
@@ -67,7 +71,20 @@ type countingStore struct {
 	toucherFake
 }
 
-func (c *countingStore) Touch(id string) error { return c.toucherFake.Touch(id) }
+func (c *countingStore) Beat(id, owner string) error { return c.toucherFake.Beat(id, owner) }
+
+// A heartbeat that finds the run taken over reports it as a takeover, not as a
+// failing heartbeat, so the run can stop.
+func TestHeartbeatReportsATakeover(t *testing.T) {
+	shortBeat(t)
+	f := &toucherFake{err: fmt.Errorf("run r: %w", store.ErrTakenOver)}
+	var taken, failed atomic.Int64
+	stop := heartbeat(f.beat, func(error) { failed.Add(1) }, func() { taken.Add(1) })
+	stop()
+	if taken.Load() == 0 || failed.Load() != 0 {
+		t.Errorf("taken = %d failed = %d, want a takeover and no failure", taken.Load(), failed.Load())
+	}
+}
 
 func TestRunHeartbeatsAndWarnsWhenItFails(t *testing.T) {
 	shortBeat(t)
