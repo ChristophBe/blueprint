@@ -1,3 +1,5 @@
+<p align="center"><img src="branding/logo-wordmark.svg" alt="Blueprint" height="64"></p>
+
 # Blueprint
 
 Define fixed workflows per project that mix AI CLI tools (e.g. `claude -p`) with ordinary
