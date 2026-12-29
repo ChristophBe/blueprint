@@ -488,15 +488,18 @@ func (s Store) Lock(id string) (unlock func(), err error) {
 	for range 2 {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {
-			mine, serr := f.Stat()
-			_ = f.Close()
-			if serr != nil {
+			// A unique token identifies the claim: file systems reuse inode
+			// numbers, so os.SameFile could mistake a later claim for this one.
+			token := NewID()
+			_, werr := f.WriteString(token)
+			cerr := f.Close()
+			if err := errors.Join(werr, cerr); err != nil {
 				_ = os.Remove(path)
-				return nil, fmt.Errorf("lock run: %w", serr)
+				return nil, fmt.Errorf("lock run: %w", err)
 			}
 			return func() {
 				// Only our own claim: after an expiry the file may be someone else's.
-				if cur, err := os.Stat(path); err == nil && os.SameFile(mine, cur) {
+				if cur, err := os.ReadFile(path); err == nil && string(cur) == token {
 					_ = os.Remove(path)
 				}
 			}, nil
