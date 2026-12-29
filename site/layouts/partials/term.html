@@ -1,0 +1,5 @@
+{{- /* A terminal window. Args: title, body (HTML, already escaped; spans .ok .err .dim .warn allowed). */ -}}
+<figure class="term" role="img" aria-label="{{ .title }}">
+  <figcaption><span class="dots" aria-hidden="true"></span>{{ .title }}</figcaption>
+  <pre><code>{{ .body | safeHTML }}</code></pre>
+</figure>

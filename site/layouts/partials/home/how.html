@@ -1,0 +1,22 @@
+<section class="wrap block" id="how">
+  <h2>How it works</h2>
+  <ol class="steps">
+    <li><h3>Define</h3><p>Write steps in YAML. A <code>run</code> step is a shell command, a <code>prompt</code> step goes to your agent (<code>claude -p</code> by default, or any command).</p></li>
+    <li><h3>Run</h3><p>Start it from the TUI, the CLI, or let an AI tool start it over MCP. Each step's output feeds the next through templates.</p></li>
+    <li><h3>Verify and resume</h3><p>Results are stored per step. A command, not the AI, decides success. If a run stops, resume it: finished steps are kept.</p></li>
+  </ol>
+  {{ highlight `name: fix-bug
+description: Reproduce, fix and verify a bug
+params:
+  issue: {required: true}
+agent: claude -p
+steps:
+  - id: reproduce            # deterministic: a shell command
+    run: go test ./... -run {{.params.issue}}
+  - id: fix                  # flexible: the agent reads the failure
+    prompt: |
+      Fix this failure:
+      {{.steps.reproduce.output}}
+  - id: verify               # deterministic: the check that decides
+    run: go test ./...` "yaml" "" }}
+</section>

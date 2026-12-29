@@ -1,41 +1,10 @@
 {{ define "main" }}
-<section class="hero">
-  <div class="wrap">
-    <h1>Fixed workflows for AI CLIs and shell commands.</h1>
-    <p class="lead">Define them once in YAML, then run them from a TUI, the CLI, or let an AI tool drive them over MCP.</p>
-    <div class="cta">
-      <a class="btn primary" href="{{ "docs/templates/" | relURL }}">Read the docs</a>
-      <a class="btn" href="{{ site.Params.repo }}">View on GitHub</a>
-    </div>
-    <pre class="install"><code>git clone {{ site.Params.repo }}.git
-cd blueprint &amp;&amp; make build
-./bin/blueprint</code></pre>
-  </div>
-</section>
-
-<section class="wrap features">
-  <div class="card"><h3>YAML workflows</h3><p>Steps run shell commands or prompt an agent. Results are stored and feed later steps through Go templates with Sprig.</p></div>
-  <div class="card"><h3>Loops, retries, gates</h3><p>Repeat until a condition holds, retry with backoff, run cleanup with <code>defer</code>, and pause for human input or approval.</p></div>
-  <div class="card"><h3>Interactive TUI</h3><p>Start workflows and follow several runs at once, with live output, answers to gates, and resume for stopped runs.</p></div>
-  <div class="card"><h3>CLI and MCP</h3><p>Script it with <code>--json</code> output and exit codes, or expose workflows to an AI tool over an MCP server.</p></div>
-</section>
-
-<section class="wrap sample">
-  <h2>Example</h2>
-  {{ highlight `name: fix-bug
-description: Reproduce, fix and verify a bug
-params:
-  issue: {required: true}
-agent: claude -p
-steps:
-  - id: reproduce
-    run: go test ./... -run {{.params.issue}}
-  - id: fix
-    prompt: |
-      Fix this failure:
-      {{.steps.reproduce.output}}
-  - id: verify
-    run: go test ./...` "yaml" "" }}
-  <p>Save it as <code>.blueprint/workflows/fix-bug.yaml</code> and run <code>blueprint run fix-bug -p issue=TestFoo</code>.</p>
-</section>
+{{ partial "home/hero.html" . }}
+{{ partial "home/problem.html" . }}
+{{ partial "home/how.html" . }}
+{{ partial "home/showcase.html" . }}
+{{ partial "home/usecases.html" . }}
+{{ partial "home/benefits.html" . }}
+{{ partial "home/quickstart.html" . }}
+{{ partial "home/cta.html" . }}
 {{ end }}
