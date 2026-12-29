@@ -96,6 +96,10 @@ func (a App) Resume(ctx context.Context, runID string, onUpdate func(store.Run))
 	if err != nil {
 		return store.Run{}, fmt.Errorf("resume run %s: %w", runID, err)
 	}
+	if prev.Parent != "" {
+		// a child belongs to its caller's call step; run alone it has no caller
+		return store.Run{}, fmt.Errorf("run %s was called by run %s and cannot be resumed on its own: resume run %s", runID, prev.Parent, prev.Parent)
+	}
 	wfs, err := a.Workflows()
 	if err != nil {
 		return store.Run{}, fmt.Errorf("resume run %s: load workflows: %w", runID, err)

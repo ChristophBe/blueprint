@@ -304,15 +304,11 @@ func checkResumable(wf workflow.Workflow, prev store.Run) error {
 	return nil
 }
 
-// deferRan reports whether a registered defer step has run its body, which
-// only happens when the run unwound.
+// deferRan reports whether a defer step has started its body, which only
+// happens when the run unwound. A defer that was never registered or never got
+// to run ends pending or skipped and did nothing.
 func deferRan(res store.StepResult) bool {
-	for _, d := range res.Deferred {
-		if d.Status != store.Pending {
-			return true
-		}
-	}
-	return false
+	return res.Status == store.Running || res.Status == store.Success || res.Status == store.Failed
 }
 
 // definition fingerprints what a run's steps depend on: the steps (nested ones
@@ -356,6 +352,9 @@ func restart(steps []workflow.Step, results []store.StepResult) {
 
 // start runs the steps of run (new or resumed) and stores the outcome.
 func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, resumed bool) (store.Run, error) {
+	if resumed {
+		e.RunName = ""
+	}
 	if e.budget == nil {
 		e.budget = &callBudget{limit: cmp.Or(e.CallLimit, MaxCallsPerTree)}
 	}
@@ -368,7 +367,10 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 	// The name is rendered after run.ID is set (`.run.id` is available in run_name)
 	// and before the first r.save(), so the stored run carries it from the start.
 	// Keep it before r.save().
-	if e.RunName != "" && !resumed { // a resumed run keeps its saved name
+	// A resumed run keeps its saved name and ignores RunName, also for set_name.
+	// A set_name step that finished is not run again; one that is run again
+	// renames the run as usual.
+	if e.RunName != "" {
 		if run.Name = store.OneLine(e.RunName, store.MaxNameLen); run.Name == "" {
 			// only whitespace or control characters: say so instead of silently
 			// falling back to the workflow's run_name
@@ -397,7 +399,10 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 	// A stopped run keeps its defers pending: they would remove what a resume needs.
 	stopped := err != nil && ctx.Err() != nil && isKill(err)
 	if stopped {
-		r.mutate(func() { reopenCut(wf.Steps, run.Steps) })
+		var cut *stepError
+		if errors.As(err, &cut) {
+			r.mutate(func() { reopenCut(wf.Steps, run.Steps, cut.ID) })
+		}
 	} else {
 		err = r.unwind(ctx, wf, sc, wf.Steps, run.Steps, err)
 	}
@@ -423,18 +428,15 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 	return run, r.save()
 }
 
-// reopenCut makes the top-level step that the cancellation cut off unfinished
-// again. Steps run in order, so it is the last one that left pending. An
-// allow_failure step is stored as failed, which a resume would keep as finished.
-func reopenCut(steps []workflow.Step, results []store.StepResult) {
-	for i := len(results) - 1; i >= 0; i-- {
-		if results[i].Status == store.Pending {
-			continue
-		}
-		if steps[i].AllowFailure && results[i].Status == store.Failed {
+// reopenCut makes the top-level step id, which the cancellation cut off,
+// unfinished again. An allow_failure step is stored as failed, which a resume
+// would keep as finished. A step that failed on its own and finished before the
+// cancellation arrived between steps is not named by the run's error: it stays.
+func reopenCut(steps []workflow.Step, results []store.StepResult, id string) {
+	for i, s := range steps {
+		if s.ID == id && s.AllowFailure && results[i].Status == store.Failed {
 			results[i] = pending(steps[i : i+1])[0]
 		}
-		return
 	}
 }
 
@@ -1194,28 +1196,34 @@ launch:
 // every member must be a kill, so a real failure next to a cancelled sibling
 // is not taken for a stop.
 func isKill(err error) bool {
-	switch u := err.(type) {
-	case nil:
+	if err == nil {
 		return false
-	case interface{ Unwrap() []error }:
-		errs := u.Unwrap()
+	}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		errs := j.Unwrap()
 		for _, e := range errs {
 			if !isKill(e) {
 				return false
 			}
 		}
 		return len(errs) > 0
-	case interface{ Unwrap() error }:
-		return isKill(u.Unwrap())
 	}
-	if errors.Is(err, context.Canceled) {
+	// The error itself first, without looking into what it wraps (a wrapped
+	// join must still be judged member by member): a wrapper may match through
+	// its own Is method. Then whatever it wraps.
+	if err == context.Canceled {
 		return true
 	}
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		if ws, ok := ee.Sys().(syscall.WaitStatus); ok {
-			return ws.Signaled()
+	if is, ok := err.(interface{ Is(error) bool }); ok && is.Is(context.Canceled) {
+		return true
+	}
+	if ee, ok := err.(*exec.ExitError); ok {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return true
 		}
+	}
+	if u, ok := err.(interface{ Unwrap() error }); ok {
+		return isKill(u.Unwrap())
 	}
 	return false
 }
