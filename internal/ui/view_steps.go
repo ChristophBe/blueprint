@@ -111,6 +111,9 @@ func (m Model) stepLine(rv *runView, row store.Row, w int) string {
 	if s.Max > 0 {
 		tail += fmt.Sprintf("  ↻ %d/%d", len(s.Iterations), s.Max)
 	}
+	if s.Attempt > 1 {
+		tail += fmt.Sprintf("  attempt %d", s.Attempt)
+	}
 	if s.Call != "" {
 		line += dimStyle.Render("  → " + s.CallWorkflow + " " + s.Call)
 	}

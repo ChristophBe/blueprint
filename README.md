@@ -35,6 +35,8 @@ steps:
   `{{.steps.<id>.json.<field>}}`, and `set_json` stores structured vars (see
   [structured output](docs/TEMPLATES.md#structured-output)).
 - `when:` skips a step, `allow_failure: true` lets the run continue after a failure, and
+  `timeout: 5m` and `retry: {max, delay, backoff}` limit and repeat a `run`, `prompt` or `call` step
+  (see [retry and timeout](docs/TEMPLATES.md#retry-and-timeout)), and
   `loop: {max, until}` repeats steps until a result or counter condition is met
   (see [template reference](docs/TEMPLATES.md#loops)).
 - `defer: {steps}` registers cleanup steps that run LIFO when the workflow (or loop iteration)

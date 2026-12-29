@@ -683,32 +683,88 @@ func (r *runner) execute(ctx context.Context, wf workflow.Workflow, s workflow.S
 	}
 	// a fresh start: a result that is run again must not keep the old Ended
 	r.mutate(func() {
-		res.Status, res.Started, res.Ended, res.Data = store.Running, time.Now().UTC(), time.Time{}, nil
+		res.Status, res.Started, res.Ended, res.Data, res.Attempt = store.Running, time.Now().UTC(), time.Time{}, nil, 0
 	})
 	if err := r.update(); err != nil {
 		return false, err
 	}
-	if s.Loop != nil {
-		return false, r.loop(ctx, wf, s, res, sc)
-	}
-	if s.Parallel != nil {
-		return false, r.parallel(ctx, wf, s, res, sc)
-	}
-	if s.Wait != "" {
-		return false, r.wait(ctx, s, res, sc)
-	}
-	if s.Call != "" {
-		if err := r.call(ctx, s, res, sc); err != nil {
-			return false, err
+	return false, r.attempts(ctx, wf, s, res, sc)
+}
+
+// attempts runs the step body, again after a failure while the step's retry
+// allows it, each attempt under the step's timeout. A cancelled ctx, a parse
+// error and a store error are never retried. Between attempts it waits the
+// retry delay (through Sleep, so tests need not wait).
+func (r *runner) attempts(ctx context.Context, wf workflow.Workflow, s workflow.Step, res *store.StepResult, sc *scope) error {
+	var timeout time.Duration
+	if s.Timeout != "" {
+		d, err := workflow.ParseTimeout(s.Timeout)
+		if err != nil {
+			return err
 		}
-		return false, r.parseOutput(s, res)
+		timeout = d
+	}
+	total := 1
+	if s.Retry != nil {
+		total += s.Retry.Max
+	}
+	sleep := r.Sleep
+	if sleep == nil {
+		sleep = defaultSleep
+	}
+	var err error
+	for n := 1; n <= total; n++ {
+		if n > 1 {
+			if err := sleep(ctx, s.Retry.DelayFor(n-1)); err != nil {
+				return err
+			}
+		}
+		if s.Retry != nil {
+			r.mutate(func() { res.Attempt, res.Output = n, "" })
+			if err := r.update(); err != nil {
+				return err
+			}
+		}
+		actx, cancel := ctx, context.CancelFunc(func() {})
+		if timeout > 0 {
+			actx, cancel = context.WithTimeout(ctx, timeout)
+		}
+		err = r.runBody(actx, wf, s, res, sc)
+		expired := actx.Err() != nil && ctx.Err() == nil
+		cancel()
+		var fatal fatalError
+		var perr parseError
+		if err == nil || ctx.Err() != nil || errors.As(err, &fatal) || errors.As(err, &perr) {
+			return err
+		}
+		if expired {
+			err = fmt.Errorf("timeout after %s", timeout)
+		}
+	}
+	return err
+}
+
+// runBody runs one attempt of the step.
+func (r *runner) runBody(ctx context.Context, wf workflow.Workflow, s workflow.Step, res *store.StepResult, sc *scope) error {
+	switch {
+	case s.Loop != nil:
+		return r.loop(ctx, wf, s, res, sc)
+	case s.Parallel != nil:
+		return r.parallel(ctx, wf, s, res, sc)
+	case s.Wait != "":
+		return r.wait(ctx, s, res, sc)
+	case s.Call != "":
+		if err := r.call(ctx, s, res, sc); err != nil {
+			return err
+		}
+		return r.parseOutput(s, res)
 	}
 	out, err := r.exec(ctx, wf, s, sc, res)
 	r.mutate(func() { res.Output = out })
 	if err != nil {
-		return false, err
+		return err
 	}
-	return false, r.parseOutput(s, res)
+	return r.parseOutput(s, res)
 }
 
 // parseOutput stores the parsed output of a step with output_format as its

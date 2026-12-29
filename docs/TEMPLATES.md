@@ -22,6 +22,8 @@ steps:                        # required, run in order
 - Each step has exactly one of `run` (shell command, executed with `sh -c`), `prompt`
   (text sent on stdin to `agent`), `loop`, `defer` (see below), `input` or `approve` (see [Human gates](#human-gates)), `wait` (see [Wait](#wait)), `parallel` (see [Parallel](#parallel)), or `call` (see [Calling workflows](#calling-workflows)).
 - Any step may have `when` (condition) and `allow_failure: true`.
+- `timeout: 5m` and `retry: {max, delay, backoff}` limit and repeat a `run`, `prompt` or `call` step
+  (`timeout` also a `parallel` block); see [Retry and timeout](#retry-and-timeout).
 - `dir: '{{.run.dir}}/worktree'` runs a `run`/`prompt` step inside that directory (templated; a relative
   path is relative to the project).
 - `wait: 30s` sleeps for a duration (see [Wait](#wait); `dir`, `agent` and `default` are rejected).
@@ -86,6 +88,31 @@ steps:                        # required, run in order
   again from their start, including a `loop`, `parallel` or `call` step that was cut off.
   **Write steps so that running them twice is safe (idempotent):** a step that was interrupted
   may have done part of its work, e.g. use `git worktree add` only if the directory is missing.
+
+## Retry and timeout
+```yaml
+- id: deploy
+  run: ./deploy.sh
+  timeout: 5m            # per attempt, a Go duration (at most 24h)
+  retry:
+    max: 3               # extra attempts after the first (1 to 20)
+    delay: 2s            # base delay, default 1s
+    backoff: exponential # fixed (default) | linear | exponential
+    max_delay: 1m        # optional cap on the delay
+```
+- Both apply to `run`, `prompt` and `call` steps; `parallel` accepts `timeout` only. Input, approve,
+  wait, loop and defer reject them. Durations are static (not templated) and checked at load time.
+- The delay before retry *n* (1 is the first retry): `fixed` = `delay`, `linear` = `n × delay`,
+  `exponential` = `delay × 2^(n-1)`, never more than `max_delay`.
+- A retry runs the step body again; `when`, `set`, `set_json` and `set_name` run once, after the last
+  attempt, and `allow_failure` applies to the final outcome. The step's output is that of the last attempt.
+- A timeout limits one attempt. When it fires the attempt is cancelled and fails with
+  `timeout after <duration>`; that failure is retried like any other.
+- Cancelling the run (ctrl+c) is never retried, and neither is a failed `output_format` parse.
+- `StepResult.attempt` in `run.json` holds the attempt number (shown as `attempt N` in the TUI).
+- A retried `call` step starts a fresh child run per attempt; earlier children stay as stored
+  runs, and the step points to the latest. Every attempt counts against the call budget. A timeout
+  cancels the running child.
 
 ## Loops
 ```yaml

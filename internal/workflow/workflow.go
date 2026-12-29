@@ -66,6 +66,10 @@ type Step struct {
 	Default      string `yaml:"default" json:"default,omitempty"` // answer used when an input is left empty
 	Defer        *Defer `yaml:"defer" json:"defer,omitempty"`
 	Wait         string `yaml:"wait" json:"wait,omitempty"` // duration to sleep (templated)
+	// Timeout (a Go duration) limits one attempt of a run, prompt, call or
+	// parallel step; Retry runs a failed run, prompt or call step again.
+	Timeout string `yaml:"timeout" json:"timeout,omitempty"`
+	Retry   *Retry `yaml:"retry" json:"retry,omitempty"`
 	// Parallel runs its steps concurrently; see Parallel.
 	Parallel *Parallel `yaml:"parallel" json:"parallel,omitempty"`
 
@@ -93,6 +97,48 @@ func (s Step) SetKeys() []string { return slices.Sorted(maps.Keys(s.Set)) }
 
 // SetJSONKeys returns the names in SetJSON in sorted order.
 func (s Step) SetJSONKeys() []string { return slices.Sorted(maps.Keys(s.SetJSON)) }
+
+// Retry runs a failed step again, up to Max extra attempts. Delay (default 1s)
+// is the base wait between attempts, Backoff (fixed, linear or exponential;
+// default fixed) how it grows and MaxDelay an optional cap.
+type Retry struct {
+	Max      int    `yaml:"max" json:"max"`
+	Delay    string `yaml:"delay" json:"delay,omitempty"`
+	Backoff  string `yaml:"backoff" json:"backoff,omitempty"`
+	MaxDelay string `yaml:"max_delay" json:"max_delay,omitempty"`
+}
+
+// Retry limits and defaults.
+const (
+	MaxRetries        = 20
+	DefaultRetryDelay = time.Second
+)
+
+// DelayFor returns the wait before retry number attempt (1 is the first retry).
+// Durations are checked at load time, so a bad value falls back to the default
+// here. The result never exceeds MaxDelay (or MaxWait).
+func (r Retry) DelayFor(attempt int) time.Duration {
+	base := DefaultRetryDelay
+	if d, err := parseDuration("retry delay", r.Delay); err == nil {
+		base = d
+	}
+	limit := MaxWait
+	if d, err := parseDuration("retry max_delay", r.MaxDelay); err == nil {
+		limit = d
+	}
+	d := base
+	switch r.Backoff {
+	case "linear":
+		for i := 1; i < attempt && d < limit; i++ {
+			d += base
+		}
+	case "exponential":
+		for i := 1; i < attempt && d < limit; i++ {
+			d *= 2
+		}
+	}
+	return min(d, limit)
+}
 
 // Defer holds steps that run when the enclosing scope (the workflow or one loop
 // iteration) ends, in reverse order, whether or not the scope succeeded. A defer
@@ -265,18 +311,67 @@ const MaxWait = 24 * time.Hour
 // ParseWait parses the duration of a wait step (surrounding space is ignored).
 // It is used for static values at load time and for rendered templates at run
 // time, so both follow the same rules: positive and at most MaxWait.
-func ParseWait(text string) (time.Duration, error) {
+func ParseWait(text string) (time.Duration, error) { return parseDuration("wait", text) }
+
+// ParseTimeout parses a step's timeout with the rules of ParseWait.
+func ParseTimeout(text string) (time.Duration, error) { return parseDuration("timeout", text) }
+
+func parseDuration(what, text string) (time.Duration, error) {
 	text = strings.TrimSpace(text)
 	d, err := time.ParseDuration(text)
 	switch {
 	case err != nil:
-		return 0, fmt.Errorf("invalid wait duration %q (use a duration like 30s): %w", text, err)
+		return 0, fmt.Errorf("invalid %s duration %q (use a duration like 30s): %w", what, text, err)
 	case d <= 0:
-		return 0, fmt.Errorf("invalid wait duration %q: must be positive", text)
+		return 0, fmt.Errorf("invalid %s duration %q: must be positive", what, text)
 	case d > MaxWait:
-		return 0, fmt.Errorf("invalid wait duration %q: must be at most %s", text, MaxWait)
+		return 0, fmt.Errorf("invalid %s duration %q: must be at most %s", what, text, MaxWait)
 	}
 	return d, nil
+}
+
+// retryStep checks the timeout and retry of a step.
+func retryStep(s Step) error {
+	if s.Timeout == "" && s.Retry == nil {
+		return nil
+	}
+	if s.Run == "" && s.Prompt == "" && s.Call == "" && (s.Parallel == nil || s.Retry != nil) {
+		return fmt.Errorf("step %q: timeout and retry only apply to run, prompt and call steps (parallel takes only timeout)", s.ID)
+	}
+	if s.Timeout != "" {
+		if _, err := ParseTimeout(s.Timeout); err != nil {
+			return fmt.Errorf("step %q: %w", s.ID, err)
+		}
+	}
+	r := s.Retry
+	if r == nil {
+		return nil
+	}
+	if r.Max < 1 || r.Max > MaxRetries {
+		return fmt.Errorf("step %q: retry max must be between 1 and %d", s.ID, MaxRetries)
+	}
+	switch r.Backoff {
+	case "", "fixed", "linear", "exponential":
+	default:
+		return fmt.Errorf("step %q: unknown retry backoff %q (fixed, linear or exponential)", s.ID, r.Backoff)
+	}
+	delay := DefaultRetryDelay
+	var err error
+	if r.Delay != "" {
+		if delay, err = parseDuration("retry delay", r.Delay); err != nil {
+			return fmt.Errorf("step %q: %w", s.ID, err)
+		}
+	}
+	if r.MaxDelay != "" {
+		maxDelay, err := parseDuration("retry max_delay", r.MaxDelay)
+		if err != nil {
+			return fmt.Errorf("step %q: %w", s.ID, err)
+		}
+		if maxDelay < delay {
+			return fmt.Errorf("step %q: retry max_delay %s is below the delay %s", s.ID, maxDelay, delay)
+		}
+	}
+	return nil
 }
 
 func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
@@ -288,6 +383,9 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 	}
 	if kinds != 1 {
 		return fmt.Errorf("step %q: set exactly one of run, prompt, loop, defer, parallel, input, approve, wait or call", s.ID)
+	}
+	if err := retryStep(s); err != nil {
+		return err
 	}
 	if s.With != nil && s.Call == "" {
 		return fmt.Errorf("step %q: with only applies to call steps", s.ID)
