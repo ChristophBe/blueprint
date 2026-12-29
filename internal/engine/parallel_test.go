@@ -83,7 +83,12 @@ func barrier(n int) func(ctx context.Context) error {
 		case <-all:
 			return nil
 		case <-ctx.Done():
-			return ctx.Err()
+			select {
+			case <-all: // everyone arrived: select picks at random when both are ready
+				return nil
+			default:
+				return ctx.Err()
+			}
 		case <-time.After(5 * time.Second):
 			return errors.New("barrier timeout: branches do not run concurrently")
 		}
@@ -585,9 +590,15 @@ steps:
 }
 
 // TestParallelTwoRealFailuresBothReported: failures for their own reasons are
-// never dropped as cascade, however close together they happen.
+// never dropped as cascade, however close together they happen. The barrier
+// makes both branches run before either fails: otherwise the first failure
+// could cancel the block before the second branch was launched.
 func TestParallelTwoRealFailuresBothReported(t *testing.T) {
+	wait := barrier(2)
 	ex := &syncExec{fn: func(ctx context.Context, c string) (string, error) {
+		if err := wait(ctx); err != nil {
+			return "", err
+		}
 		return "", errors.New("bad " + c)
 	}}
 	_, err := runParallel(t, ex, `
