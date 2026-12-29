@@ -27,7 +27,7 @@ enableRobotsTXT = true
     url = "https://github.com/ChristophBe/blueprint"
     weight = 20
 
-# The repo's docs/ folder is the single source for the documentation pages.
+# The repo's docs/ folder is the single source for the usage documentation.
 [module]
   [[module.mounts]]
     source = "content"
@@ -35,6 +35,8 @@ enableRobotsTXT = true
   [[module.mounts]]
     source = "../docs"
     target = "content/docs"
+    # only the usage docs; ARCHITECTURE.md and CODING_GUIDE.md are for contributors
+    files = ["TEMPLATES.md", "TUI.md"]
   [[module.mounts]]
     source = "layouts"
     target = "layouts"
@@ -51,9 +53,7 @@ enableRobotsTXT = true
 
 # Titles and order of the pages mounted from docs/ (they carry no front matter).
 [params.docs]
-  order = ["templates", "tui", "architecture", "coding_guide"]
+  order = ["templates", "tui"]
   [params.docs.titles]
     templates = "Workflow templates"
     tui = "The TUI"
-    architecture = "Architecture"
-    coding_guide = "Coding guide"
