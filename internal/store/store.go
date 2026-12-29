@@ -481,23 +481,31 @@ func (s Store) Save(r Run) error {
 // resume while it sets the new owner, so a paused engine's save lands either
 // before the claim (the resume reads it) or after (it sees the new owner).
 func (s Store) SaveOwned(r Run, owner string) error {
-	data, err := os.ReadFile(filepath.Join(s.Dir(r.ID), "run.json"))
+	stored, err := s.storedOwner(r.ID)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
-		return fmt.Errorf("save run: %w", err)
-	default:
-		var stored struct {
-			Owner string `json:"owner"`
-		}
-		if err := json.Unmarshal(data, &stored); err != nil {
-			return fmt.Errorf("save run %s: read owner: %w", r.ID, err)
-		}
-		if stored.Owner != owner {
-			return fmt.Errorf("run %s: %w", r.ID, ErrTakenOver)
-		}
+		return fmt.Errorf("save run %s: %w", r.ID, err)
+	case stored != owner:
+		return fmt.Errorf("run %s: %w", r.ID, ErrTakenOver)
 	}
 	return s.Save(r)
+}
+
+// storedOwner reads the Owner of the stored run. A missing run.json is
+// reported as os.ErrNotExist.
+func (s Store) storedOwner(id string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(s.Dir(id), "run.json"))
+	if err != nil {
+		return "", err
+	}
+	var stored struct {
+		Owner string `json:"owner"`
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return "", fmt.Errorf("read owner: %w", err)
+	}
+	return stored.Owner, nil
 }
 
 // Touch records that the engine of the run is alive. It keeps an "alive" file
@@ -530,17 +538,11 @@ const LockExpiry = 30 * time.Second
 // under the claim, so it only narrows the window in which a paused engine that
 // woke up keeps the alive file of a resumed run fresh; SaveOwned is the guard.
 func (s Store) Beat(id, owner string) error {
-	data, err := os.ReadFile(filepath.Join(s.Dir(id), "run.json"))
+	stored, err := s.storedOwner(id)
 	if err != nil {
-		return fmt.Errorf("touch run: %w", err)
+		return fmt.Errorf("touch run %s: %w", id, err)
 	}
-	var stored struct {
-		Owner string `json:"owner"`
-	}
-	if err := json.Unmarshal(data, &stored); err != nil {
-		return fmt.Errorf("touch run %s: read owner: %w", id, err)
-	}
-	if stored.Owner != owner {
+	if stored != owner {
 		return fmt.Errorf("run %s: %w", id, ErrTakenOver)
 	}
 	return s.Touch(id)
