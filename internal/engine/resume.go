@@ -14,7 +14,7 @@ import (
 // step on with those of wf, and refreshes the fingerprints. It is used instead
 // of checkResumable when Engine.Fix is set; checkFixable does the checks.
 func fixRun(wf workflow.Workflow, prev, run store.Run) (store.Run, error) {
-	k, err := checkFixable(wf, prev)
+	k, defs, err := checkFixable(wf, prev)
 	if err != nil {
 		return store.Run{}, err
 	}
@@ -22,9 +22,7 @@ func fixRun(wf workflow.Workflow, prev, run store.Run) (store.Run, error) {
 	if run.Def, err = definition(wf); err != nil {
 		return store.Run{}, fmt.Errorf("resume run %s: %w", prev.ID, err)
 	}
-	if run.StepDefs, err = stepDefs(wf.Steps); err != nil {
-		return store.Run{}, fmt.Errorf("resume run %s: %w", prev.ID, err)
-	}
+	run.StepDefs = defs
 	const warning = "resumed with a changed workflow"
 	if run.Def != prev.Def && !slices.Contains(run.Warnings, warning) {
 		run.Warnings = append(run.Warnings, warning)
@@ -81,28 +79,29 @@ func checkResumable(wf workflow.Workflow, prev store.Run) error {
 }
 
 // checkFixable reports why prev cannot be resumed with the changed wf, or
-// returns k: the number of leading steps that are kept. They are the steps
-// before the first unfinished one, and they must be unchanged.
-func checkFixable(wf workflow.Workflow, prev store.Run) (int, error) {
+// returns k: the number of leading steps that are kept, and the fingerprints of
+// wf's steps. The kept steps are the ones before the first unfinished one, and
+// they must be unchanged.
+func checkFixable(wf workflow.Workflow, prev store.Run) (int, []string, error) {
 	if err := checkStatus(prev); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	// a defer that was registered holds the results of its body
 	if err := checkDefers(prev, func(i int) bool { return len(prev.Steps[i].Deferred) > 0 }); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if err := checkSetup(wf, prev); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defs, err := stepDefs(wf.Steps)
 	if err != nil {
-		return 0, fmt.Errorf("resume run %s: %w", prev.ID, err)
+		return 0, nil, fmt.Errorf("resume run %s: %w", prev.ID, err)
 	}
 	k := keptPrefix(wf, prev, defs)
 	if err := verifyPrefix(wf, prev, defs, k); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return k, nil
+	return k, defs, nil
 }
 
 // checkSetup reports a missing fingerprint or an edit to what a resume takes
