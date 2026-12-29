@@ -74,7 +74,8 @@ listed by `App.Pending` like any running run, and copied to the call step as `Ca
 calls pass it up level by level, see `store.Run.Gate`), so the TUI answers it on the child run.
 Static checks (`workflow.ValidateCalls`, run by `Load`) reject unknown targets and cycles;
 `maxCallDepth` and the call budget shared by the whole call tree (`maxCallsPerTree`) are the
-runtime backstops. A child records its caller in `Run.Parent`; if the parent's process dies the
+runtime backstops; `maxCallsPerTree` is sized for orchestrators that call a workflow per work item
+(hundreds of calls), so it only stops runaway recursion. A child records its caller in `Run.Parent`; if the parent's process dies the
 child is left as stored (nothing stops it).
 
 ## The TUI session

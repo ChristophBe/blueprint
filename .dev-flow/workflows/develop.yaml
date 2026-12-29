@@ -6,6 +6,7 @@ params:
   prompt: {required: true}   # what to build or fix
   base: {default: main}      # branch the PR targets
   test_cmd: {default: make test}   # must pass before anything is pushed
+  issue: {default: ""}   # GitHub issue number (set by develop-issues): makes the branch name unique and the PR close the issue
 
 # Run-scoped values set once and read everywhere (instead of repeating the templates).
 vars: {branch: "", wt: "", title: ""}
@@ -96,7 +97,7 @@ steps:
     set: {branch: '{{ .steps.branch.output | trim }}'}
     run: |
       {{- $first := .steps.naming.json.branch | toString | lower -}}
-      printf 'feature/%s' '{{ regexReplaceAll "[^a-z0-9-]+" $first "-" | trimAll "-" | default "change" | trunc 40 | trimAll "-" }}'
+      printf 'feature/%s' '{{ regexReplaceAll "[^a-z0-9-]+" $first "-" | trimAll "-" | default "change" | trunc 40 | trimAll "-" }}{{ if .params.issue }}-issue-{{ regexReplaceAll "[^0-9]+" (toString .params.issue) "" }}{{ end }}'
 
   - id: branch_free   # a taken name would fail at `git worktree add` or at the push, after the work is done
     run: |
@@ -323,6 +324,9 @@ steps:
     run: |
       cat > "$DEV_FLOW_RUN_DIR/pr-body.md" <<'DEVFLOW_EOF'
       {{ .steps.pr_body.output | trim }}
+      {{ if .params.issue }}
+      Closes #{{ regexReplaceAll "[^0-9]+" (toString .params.issue) "" }}
+      {{ end -}}
       DEVFLOW_EOF
       TITLE=$(cat <<'DEVFLOW_EOF'
       {{ .vars.title }}
