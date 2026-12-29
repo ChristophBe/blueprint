@@ -232,6 +232,9 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	if run.StepDefs, err = stepDefs(wf.Steps); err != nil {
 		return run, err
 	}
+	if run.Setup, err = setup(wf); err != nil {
+		return run, err
+	}
 	return e.start(ctx, wf, run, false)
 }
 
@@ -271,25 +274,13 @@ func (e Engine) claim(wf workflow.Workflow, prev store.Run) (store.Run, error) {
 	run := prev.Clone()
 	run.Status, run.Error, run.Stale = store.Running, "", false
 	if e.Fix {
-		k, err := checkFixable(wf, prev)
-		if err != nil {
+		if run, err = fixRun(wf, prev, run); err != nil {
 			return store.Run{}, err
 		}
-		run.Steps = append(run.Steps[:k], pending(wf.Steps[k:])...)
-		restart(wf.Steps, run.Steps)
-		if run.Def, err = definition(wf); err != nil {
-			return store.Run{}, fmt.Errorf("resume run %s: %w", id, err)
-		}
-		if run.StepDefs, err = stepDefs(wf.Steps); err != nil {
-			return store.Run{}, fmt.Errorf("resume run %s: %w", id, err)
-		}
-		run.Warnings = append(run.Warnings, "resumed with a changed workflow")
-	} else {
-		if err := checkResumable(wf, prev); err != nil {
-			return store.Run{}, err
-		}
-		restart(wf.Steps, run.Steps)
+	} else if err := checkResumable(wf, prev); err != nil {
+		return store.Run{}, err
 	}
+	restart(wf.Steps, run.Steps)
 	// The run now shows as alive, so a second resume is refused.
 	if err := e.Store.Save(run); err != nil {
 		return store.Run{}, fmt.Errorf("resume run %s: %w", id, err)
@@ -297,10 +288,51 @@ func (e Engine) claim(wf workflow.Workflow, prev store.Run) (store.Run, error) {
 	return run, nil
 }
 
-// checkResumable reports why prev cannot be resumed with wf, or nil.
-func checkResumable(wf workflow.Workflow, prev store.Run) error {
+// fixRun replaces the steps of run (a copy of prev) from the first unfinished
+// step on with those of wf, and refreshes the fingerprints.
+func fixRun(wf workflow.Workflow, prev, run store.Run) (store.Run, error) {
+	k, err := checkFixable(wf, prev)
+	if err != nil {
+		return store.Run{}, err
+	}
+	run.Steps = append(run.Steps[:k], pending(wf.Steps[k:])...)
+	if run.Def, err = definition(wf); err != nil {
+		return store.Run{}, fmt.Errorf("resume run %s: %w", prev.ID, err)
+	}
+	if run.StepDefs, err = stepDefs(wf.Steps); err != nil {
+		return store.Run{}, fmt.Errorf("resume run %s: %w", prev.ID, err)
+	}
+	const warning = "resumed with a changed workflow"
+	if run.Def != prev.Def && !slices.Contains(run.Warnings, warning) {
+		run.Warnings = append(run.Warnings, warning)
+	}
+	return run, nil
+}
+
+// checkStatus reports why prev cannot be resumed by its state, or nil.
+func checkStatus(prev store.Run) error {
 	if !prev.Resumable() {
 		return fmt.Errorf("run %s is %s and cannot be resumed", prev.ID, prev.Status)
+	}
+	return nil
+}
+
+// checkDefers reports a defer of prev that already ran, or nil: the defers
+// undid what the finished steps made (e.g. removed a worktree). isDefer tells
+// which stored steps are defers.
+func checkDefers(prev store.Run, isDefer func(i int) bool) error {
+	for i, res := range prev.Steps {
+		if isDefer(i) && deferRan(res) {
+			return fmt.Errorf("run %s cannot be resumed: its defer %q already ran", prev.ID, res.ID)
+		}
+	}
+	return nil
+}
+
+// checkResumable reports why prev cannot be resumed with wf, or nil.
+func checkResumable(wf workflow.Workflow, prev store.Run) error {
+	if err := checkStatus(prev); err != nil {
+		return err
 	}
 	if len(prev.Steps) != len(wf.Steps) {
 		return fmt.Errorf("workflow %q changed since run %s: it had %d steps, now %d", wf.Name, prev.ID, len(prev.Steps), len(wf.Steps))
@@ -309,10 +341,9 @@ func checkResumable(wf workflow.Workflow, prev store.Run) error {
 		if prev.Steps[i].ID != s.ID {
 			return fmt.Errorf("workflow %q changed since run %s: step %d was %q, now %q", wf.Name, prev.ID, i+1, prev.Steps[i].ID, s.ID)
 		}
-		if s.Defer != nil && deferRan(prev.Steps[i]) {
-			// the defers undid what the finished steps made (e.g. removed a worktree)
-			return fmt.Errorf("run %s cannot be resumed: its defer %q already ran", prev.ID, s.ID)
-		}
+	}
+	if err := checkDefers(prev, func(i int) bool { return wf.Steps[i].Defer != nil }); err != nil {
+		return err
 	}
 	if prev.Def != "" {
 		def, err := definition(wf)
@@ -328,32 +359,44 @@ func checkResumable(wf workflow.Workflow, prev store.Run) error {
 
 // checkFixable reports why prev cannot be resumed with the changed wf, or
 // returns k: the number of leading steps that are kept. They are the steps
-// before the first unfinished one, and they must be unchanged.
+// before the first unfinished one, and they must be unchanged. The params,
+// vars, run name and agent must be unchanged too: a resume keeps the stored
+// params and vars, so an edit to them would not take effect.
 func checkFixable(wf workflow.Workflow, prev store.Run) (int, error) {
-	if !prev.Resumable() {
-		return 0, fmt.Errorf("run %s is %s and cannot be resumed", prev.ID, prev.Status)
+	if err := checkStatus(prev); err != nil {
+		return 0, err
 	}
-	for _, res := range prev.Steps {
-		if len(res.Deferred) > 0 && deferRan(res) {
-			return 0, fmt.Errorf("run %s cannot be resumed: its defer %q already ran", prev.ID, res.ID)
-		}
+	// a defer that was registered holds the results of its body
+	if err := checkDefers(prev, func(i int) bool { return len(prev.Steps[i].Deferred) > 0 }); err != nil {
+		return 0, err
+	}
+	if len(prev.StepDefs) != len(prev.Steps) || prev.Setup == "" {
+		return 0, fmt.Errorf("run %s has no step fingerprints and cannot be resumed with --fix", prev.ID)
+	}
+	cur, err := setup(wf)
+	if err != nil {
+		return 0, fmt.Errorf("resume run %s: %w", prev.ID, err)
+	}
+	if cur != prev.Setup {
+		return 0, fmt.Errorf("workflow %q changed since run %s: its params, vars, run_name or agent changed, which --fix does not apply", wf.Name, prev.ID)
 	}
 	defs, err := stepDefs(wf.Steps)
 	if err != nil {
 		return 0, fmt.Errorf("resume run %s: %w", prev.ID, err)
 	}
-	if len(prev.StepDefs) != len(prev.Steps) {
-		return 0, fmt.Errorf("run %s has no step fingerprints and cannot be resumed with --fix", prev.ID)
-	}
-	// k is the first unfinished step of the stored run (defers do not count).
-	// allow_failure only counts when the step is unchanged, so an edit that
-	// adds it to the failed step does not keep the failure.
+	// k is the first unfinished step of the stored run. A step is finished only
+	// when it is unchanged (so its kind is the stored one, and an edit that adds
+	// allow_failure to the failed step does not keep the failure); a defer step
+	// never ends the prefix. A changed step that succeeded or was skipped also
+	// counts, and the check below then refuses the change.
 	k := 0
 	for ; k < len(prev.Steps); k++ {
 		res := prev.Steps[k]
 		same := k < len(wf.Steps) && defs[k] == prev.StepDefs[k]
-		isDefer := k < len(wf.Steps) && wf.Steps[k].Defer != nil
-		if !isDefer && res.Status != store.Success && res.Status != store.Skipped && !(same && finished(res, wf.Steps[k])) {
+		if same && (wf.Steps[k].Defer != nil || finished(res, wf.Steps[k])) {
+			continue
+		}
+		if res.Status != store.Success && res.Status != store.Skipped {
 			break
 		}
 	}
@@ -372,13 +415,37 @@ func checkFixable(wf workflow.Workflow, prev store.Run) (int, error) {
 func stepDefs(steps []workflow.Step) ([]string, error) {
 	out := make([]string, len(steps))
 	for i, s := range steps {
-		b, err := json.Marshal(s)
-		if err != nil {
+		var err error
+		if out[i], err = fingerprint(s); err != nil {
 			return nil, fmt.Errorf("fingerprint step %q: %w", s.ID, err)
 		}
-		out[i] = fmt.Sprintf("%x", sha256.Sum256(b))
 	}
 	return out, nil
+}
+
+// fingerprint hashes the JSON form of v.
+func fingerprint(v any) (string, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b)), nil
+}
+
+// setup fingerprints what a resume takes from the stored run instead of the
+// workflow: the params and their defaults, the vars, the run name template and
+// the agent.
+func setup(wf workflow.Workflow) (string, error) {
+	d, err := fingerprint(struct {
+		Params  map[string]workflow.Param
+		Agent   string
+		RunName string
+		Vars    map[string]string
+	}{wf.Params, wf.Agent, wf.RunName, wf.Vars})
+	if err != nil {
+		return "", fmt.Errorf("fingerprint workflow %q: %w", wf.Name, err)
+	}
+	return d, nil
 }
 
 // deferRan reports whether a defer step has started its body, which only
@@ -393,7 +460,7 @@ func deferRan(res store.StepResult) bool {
 // the agent. A resume uses the stored params and vars, so it must notice an edit
 // to any of them. The description is left out: it does not change what runs.
 func definition(wf workflow.Workflow) (string, error) {
-	b, err := json.Marshal(struct {
+	d, err := fingerprint(struct {
 		Params  map[string]workflow.Param
 		Agent   string
 		RunName string
@@ -403,7 +470,7 @@ func definition(wf workflow.Workflow) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("fingerprint workflow %q: %w", wf.Name, err)
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(b)), nil
+	return d, nil
 }
 
 // finished reports whether a resumed run keeps the result of step s: it
