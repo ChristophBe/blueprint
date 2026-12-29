@@ -219,6 +219,7 @@ func TestResumeRefusals(t *testing.T) {
 		{ID: "gone", Workflow: "nope", Status: store.Failed, Steps: steps("one", "two")},
 		{ID: "more", Workflow: "demo", Status: store.Failed, Steps: steps("one", "two", "three")},
 		{ID: "renamed", Workflow: "demo", Status: store.Stopped, Steps: steps("one", "zwei")},
+		{ID: "child", Workflow: "demo", Status: store.Stopped, Parent: "mother", Steps: steps("one", "two")},
 	}
 	for _, r := range runs {
 		must(t, st.Save(r))
@@ -230,6 +231,7 @@ func TestResumeRefusals(t *testing.T) {
 		{"gone", "unknown workflow"},
 		{"more", "changed"},
 		{"renamed", "changed"},
+		{"child", "called by run mother"},
 		{"missing", "not found"},
 	}
 	for _, tt := range tests {

@@ -129,10 +129,14 @@ steps:
       BR='{{ .vars.branch }}'
       if [ -e "$WT/.git" ]; then
         echo "worktree $WT already exists"
-      elif git show-ref --verify --quiet "refs/heads/$BR"; then
-        git worktree prune && git worktree add "$WT" "$BR"
       else
-        git worktree add -b "$BR" "$WT" 'origin/{{ .params.base }}'
+        # a half-made directory of an interrupted run would make `git worktree add` fail
+        rm -rf "$WT" && git worktree prune || exit 1
+        if git show-ref --verify --quiet "refs/heads/$BR"; then
+          git worktree add "$WT" "$BR"   # branch_free saw the name free at the start, so this is the interrupted run's
+        else
+          git worktree add -b "$BR" "$WT" 'origin/{{ .params.base }}'
+        fi
       fi
 
   - id: cleanup   # runs when the workflow ends, also after a failure (not after ctrl+c: a stopped run keeps its worktree for `dev-flow resume`); only registered once the worktree exists
