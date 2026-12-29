@@ -1,6 +1,6 @@
 name: commit
 description: Commit the changes of a directory with a Conventional Commits message that describes the diff
-# Called by `develop` for every commit. Needs git and claude. Nothing to commit is not an error.
+# Called by `develop` and its child workflows for every commit. Needs git and claude. Nothing to commit is not an error.
 params:
   dir: {required: true}    # git working directory (trusted: it is inserted into shell commands)
   task: {required: true}   # what the change is for, as context for the message
@@ -18,6 +18,8 @@ steps:
     when: '{{ ne (.steps.stage.output | trim) "" }}'
     allow_failure: true
     output_format: json
+    timeout: 5m
+    retry: {max: 2, delay: 3s}   # a bad answer or a failed agent call is retried before the generic message is used
     prompt: |
       /dev-flow-commit Write the commit message for the staged diff below.
       Task: {{ .params.task }}
@@ -30,6 +32,7 @@ steps:
   - id: commit
     when: '{{ ne (.steps.stage.output | trim) "" }}'
     dir: '{{ .params.dir }}'
+    retry: {max: 2, delay: 1s}   # e.g. a stale index.lock from a parallel git process
     run: |
       {{- $types := list "feat" "fix" "refactor" "docs" "test" "chore" "perf" "build" "ci" "style" -}}
       {{- $type := "chore" -}}{{- $scope := "" -}}{{- $subject := "update files" -}}{{- $body := "" -}}
@@ -44,3 +47,10 @@ steps:
       {{- end -}}
       {{- /* the message is agent output and may quote the task or the diff: single-quoted strings, never a heredoc whose end marker it could contain */ -}}
       { printf '%s\n' '{{ $type }}{{ if $scope }}({{ $scope }}){{ end }}: {{ replace "'" `'\''` $subject }}'{{ if $body }}; printf '\n%s\n' '{{ replace "'" `'\''` $body }}'{{ end }}; } | git commit -F -
+
+  - id: verify   # the commit must exist and nothing may be left over, or the next phase would work on a dirty tree
+    when: '{{ ne (.steps.stage.output | trim) "" }}'
+    dir: '{{ .params.dir }}'
+    run: |
+      [ -z "$(git status --porcelain)" ] || { echo "uncommitted changes after the commit:"; git status --short; exit 1; }
+      git log -1 --format='committed %h %s'
