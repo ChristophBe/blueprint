@@ -1011,19 +1011,14 @@ func (m *Model) syncGate() {
 
 // start runs the workflow in the background and selects the new run.
 func (m *Model) startRun(req startReq) tea.Cmd {
-	ctx, cancel := context.WithCancel(context.Background())
-	ch := make(chan store.Run, 64)
 	backend := m.backend
-	result := make(chan ended, 1) // filled before ch is closed
-	go func() {
-		defer close(ch)
-		send := dropOldestSender(ctx, ch)
+	ch, result, cancel := spawn(func(ctx context.Context, send func(store.Run)) ended {
 		run, err := backend.Run(ctx, req.workflow, req.params, send)
 		if run.ID == "" && err != nil {
 			send(store.Run{Workflow: req.workflow, Status: store.Failed, Error: err.Error()})
 		}
-		result <- ended{run: run}
-	}()
+		return ended{run: run}
+	})
 	rv := &runView{
 		key: m.nextKey, events: ch, result: result, cancel: cancel, live: true, follow: true,
 		run: store.Run{Workflow: req.workflow, Params: req.params, Status: store.Pending, Started: time.Now()},
@@ -1050,20 +1045,15 @@ func (m Model) resume() (Model, tea.Cmd) {
 		m.notice = "no resumable run selected"
 		return m, nil
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	ch := make(chan store.Run, 64)
 	backend, id := m.backend, rv.run.ID
-	result := make(chan ended, 1) // filled before ch is closed
-	go func() {
-		defer close(ch)
-		send := dropOldestSender(ctx, ch)
+	ch, result, cancel := spawn(func(ctx context.Context, send func(store.Run)) ended {
 		run, err := backend.Resume(ctx, id, send)
 		end := ended{run: run}
 		if run.ID == "" && err != nil {
 			end.refusal = err.Error()
 		}
-		result <- end
-	}()
+		return end
+	})
 	// rv.run stays as stored until the engine's first snapshot arrives; a
 	// refusal is shown as a notice (see doneMsg) and changes nothing.
 	rv.events, rv.result, rv.cancel, rv.live, rv.cancelled, rv.follow = ch, result, cancel, true, false, true
@@ -1075,6 +1065,20 @@ func (m Model) resume() (Model, tea.Cmd) {
 		return m, tea.Batch(waitRun(rv.key, ch, result), tick())
 	}
 	return m, waitRun(rv.key, ch, result)
+}
+
+// spawn runs call in the background with a send function for run snapshots. It
+// returns the snapshot stream, the channel that receives how call ended (filled
+// before the stream is closed) and the func that cancels call.
+func spawn(call func(ctx context.Context, send func(store.Run)) ended) (<-chan store.Run, <-chan ended, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan store.Run, 64)
+	result := make(chan ended, 1)
+	go func() {
+		defer close(ch)
+		result <- call(ctx, dropOldestSender(ctx, ch))
+	}()
+	return ch, result, cancel
 }
 
 // dropOldestSender returns a send function that never blocks the engine (and
@@ -1131,16 +1135,15 @@ func (rv *runView) finish(final store.Run) {
 	if rv.cancel != nil {
 		rv.cancel()
 	}
-	unfinished := rv.run.Status == store.Running || rv.run.Status == store.Pending
-	if rv.cancelled && unfinished && final.ID == rv.run.ID && final.ID != "" {
+	unfinished := func() bool { return rv.run.Status == store.Running || rv.run.Status == store.Pending }
+	if rv.cancelled && unfinished() && final.ID == rv.run.ID && final.ID != "" {
 		rv.run = final
-		unfinished = rv.run.Status == store.Running || rv.run.Status == store.Pending
 	}
 	switch {
-	case rv.cancelled && unfinished:
+	case rv.cancelled && unfinished():
 		// nothing better is stored: the run is stopped and can be resumed
 		rv.run.Status, rv.run.Error = store.Stopped, "cancelled"
-	case rv.run.Status == store.Running || rv.run.Status == store.Pending:
+	case unfinished():
 		rv.run.Status, rv.run.Error = store.Failed, "interrupted"
 	}
 }
