@@ -1,13 +1,14 @@
-<section class="hero">
+<section class="section hero" id="top">
   <div class="wrap hero-grid">
     <div>
       <h1>Reliable AI workflows from fixed steps.</h1>
-      <p class="lead">Blueprint runs a workflow you define in YAML: deterministic CLI tools where the result must be exact, an AI agent where judgement is needed, and a command that checks every result before the next step.</p>
+      <p class="lead">Combine deterministic CLI tools with flexible AI agents in one YAML workflow.</p>
       <div class="cta">
-        <a class="btn primary" href="#quickstart">Get started</a>
+        <a class="btn btn--primary" href="#quickstart">Get started</a>
         <a class="btn" href="{{ "docs/templates/" | relURL }}">Read the docs</a>
       </div>
     </div>
+    <div class="frame">
     {{ partial "term.html" (dict "title" "blueprint run heal" "body" `<span class="dim">▶</span> retry
 <span class="dim">▶</span> attempt
 <span class="ok">✓</span> attempt <span class="dim">(0s)</span>
@@ -25,5 +26,6 @@ run 20261229-132149-58e55a: <span class="ok">success</span>
   <span class="ok">success</span>  retry <span class="dim">(3/5 iterations)</span>
   <span class="dim">skipped</span>  giveup
   <span class="ok">success</span>  report`) }}
+    </div>
   </div>
 </section>

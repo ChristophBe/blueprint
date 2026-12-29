@@ -1,14 +1,16 @@
-<section class="wrap block" id="why">
-  <h2>AI alone is unpredictable. Scripts alone are rigid.</h2>
-  <div class="two">
-    <div>
-      <h3>Only an AI agent</h3>
-      <p>It decides the order, skips checks, and does the task slightly differently each time. You review everything, because nothing verified it.</p>
+<section class="section section--alt" id="why">
+  <div class="wrap">
+    {{ partial "sec-head.html" (dict "eyebrow" "Why Blueprint" "title" "AI alone is unpredictable. Scripts alone are rigid." "align" "center") }}
+    <div class="compare">
+      <div class="panel panel--muted">
+        <h3>Only an AI agent</h3>
+        <p>It picks the order, skips checks and varies from run to run. Nothing verifies its work.</p>
+      </div>
+      <div class="panel panel--muted">
+        <h3>Only scripts</h3>
+        <p>Exact and repeatable, but they cannot read a failure, choose a fix or write a message.</p>
+      </div>
     </div>
-    <div>
-      <h3>Only scripts</h3>
-      <p>Tests, linters and <code>git</code> are exact and repeatable, but they cannot read a failure, choose a fix or write a commit message.</p>
-    </div>
+    <p class="bridge">Blueprint fixes the process, lets the agent work inside it, and has a command decide whether each step worked.</p>
   </div>
-  <p class="bridge">Blueprint gives you both: <strong>you</strong> fix the process, the agent handles the open-ended steps inside it, and a command decides whether each step worked.</p>
 </section>

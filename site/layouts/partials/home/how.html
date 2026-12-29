@@ -1,11 +1,14 @@
-<section class="wrap block" id="how">
-  <h2>How it works</h2>
-  <ol class="steps">
-    <li><h3>Define</h3><p>Write steps in YAML. A <code>run</code> step is a shell command, a <code>prompt</code> step goes to your agent (<code>claude -p</code> by default, or any command).</p></li>
-    <li><h3>Run</h3><p>Start it from the TUI, the CLI, or let an AI tool start it over MCP. Each step's output feeds the next through templates.</p></li>
-    <li><h3>Verify and resume</h3><p>Results are stored per step. A command, not the AI, decides success. If a run stops, resume it: finished steps are kept.</p></li>
-  </ol>
-  {{ highlight `name: fix-bug
+<section class="section" id="how">
+  <div class="wrap">
+    {{ partial "sec-head.html" (dict "eyebrow" "How it works" "title" "Define it once. Run it anywhere." "lead" "Steps are either commands or prompts. A command checks the result." "align" "center") }}
+    <ol class="steps">
+      <li><span class="num">1</span><h3>Define</h3><p>Write steps in YAML: <code>run</code> for commands, <code>prompt</code> for your agent.</p></li>
+      <li><span class="num">2</span><h3>Run</h3><p>Start from the TUI, the CLI or over MCP. Each output feeds the next step.</p></li>
+      <li><span class="num">3</span><h3>Verify and resume</h3><p>Results are stored. A stopped run resumes where it left off.</p></li>
+    </ol>
+    <div class="narrow">
+      <div class="frame">
+        {{ highlight `name: fix-bug
 description: Reproduce, fix and verify a bug
 params:
   issue: {required: true}
@@ -19,4 +22,7 @@ steps:
       {{.steps.reproduce.output}}
   - id: verify               # deterministic: the check that decides
     run: go test ./...` "yaml" "" }}
+      </div>
+    </div>
+  </div>
 </section>

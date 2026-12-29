@@ -1,10 +1,10 @@
-<section class="wrap block" id="quickstart">
-  <h2>Quick start</h2>
-  <p class="lead-sm">Needs Go to build, and an agent CLI such as <code>claude</code> for <code>prompt</code> steps.</p>
-  <ol class="qs">
-    <li><h3>Build</h3>{{ highlight `git clone https://github.com/ChristophBe/blueprint.git
-cd blueprint && make build` "sh" "" }}</li>
-    <li><h3>Add a workflow</h3><p>Save as <code>.blueprint/workflows/example.yaml</code> in your project.</p>{{ highlight `name: example
+<section class="section" id="quickstart">
+  <div class="wrap">
+    {{ partial "sec-head.html" (dict "eyebrow" "Quick start" "title" "Running in three steps." "lead" "Needs Go to build, and an agent CLI such as claude for prompt steps." "align" "center") }}
+    <ol class="qs narrow">
+      <li><span class="num">1</span><div><h3>Build</h3><div class="frame">{{ highlight `git clone https://github.com/ChristophBe/blueprint.git
+cd blueprint && make build` "sh" "" }}</div></div></li>
+      <li><span class="num">2</span><div><h3>Add a workflow</h3><p>Save it as <code>.blueprint/workflows/example.yaml</code>.</p><div class="frame">{{ highlight `name: example
 description: Echo a greeting, then let the agent react to it
 params:
   who: {default: World}
@@ -15,8 +15,9 @@ steps:
   - id: react
     prompt: |
       Reply with one short sentence reacting to this message:
-      {{.steps.greet.output}}` "yaml" "" }}</li>
-    <li><h3>Run it</h3>{{ highlight `./bin/blueprint                  # interactive TUI
-./bin/blueprint run example -p who=Ada` "sh" "" }}</li>
-  </ol>
+      {{.steps.greet.output}}` "yaml" "" }}</div></div></li>
+      <li><span class="num">3</span><div><h3>Run it</h3><div class="frame">{{ highlight `./bin/blueprint                  # interactive TUI
+./bin/blueprint run example -p who=Ada` "sh" "" }}</div></div></li>
+    </ol>
+  </div>
 </section>
