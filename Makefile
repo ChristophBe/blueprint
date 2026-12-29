@@ -1,4 +1,4 @@
-.PHONY: build test vet lint
+.PHONY: build test vet lint site site-serve
 build:
 	go build -o bin/blueprint ./cmd/blueprint
 vet:
@@ -17,3 +17,8 @@ test: vet
 	go test ./...
 	go test -race ./internal/... ./cmd/...
 	go test -race -skip 'TestTUI' ./test
+
+site:
+	hugo --source site --minify
+site-serve:
+	hugo server --source site

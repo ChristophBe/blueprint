@@ -1,0 +1,9 @@
+{{ define "main" }}
+<div class="wrap docs">
+  {{ partial "docs-nav.html" . }}
+  <article class="prose">
+    <h1>{{ partial "doctitle.html" . }}</h1>
+    {{ .Content | replaceRE `^\s*<h1[^>]*>.*?</h1>` "" | safeHTML }}
+  </article>
+</div>
+{{ end }}

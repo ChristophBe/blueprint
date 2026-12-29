@@ -1,0 +1,10 @@
+{{- $cur := . -}}
+{{- $pages := (site.GetPage "/docs").Pages -}}
+<aside class="side"><nav>
+  <a href="{{ "docs/" | relURL }}" class="side-title">Documentation</a>
+  {{- range site.Params.docs.order }}{{ $k := . }}
+    {{- range $pages }}{{ if eq (lower .File.ContentBaseName) $k }}
+  <a href="{{ .RelPermalink }}"{{ if eq . $cur }} class="active"{{ end }}>{{ partial "doctitle.html" . }}</a>
+    {{- end }}{{ end }}
+  {{- end }}
+</nav></aside>
