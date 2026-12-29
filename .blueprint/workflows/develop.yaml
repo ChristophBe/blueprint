@@ -140,8 +140,8 @@ steps:
       {{ .steps.plan.output }}
       Add or update tests. Run `{{ .params.test_cmd }}` and make it pass. Do not commit and do not push.
 
-  - id: commit_impl   # Conventional Commits message from the diff, see commit.yaml
-    call: commit
+  - id: commit_impl   # Conventional Commits message from the diff, see develop-commit.yaml
+    call: develop-commit
     with:
       dir: '{{ .vars.wt }}'
       task: '{{ .params.prompt }}'
