@@ -1,0 +1,25 @@
+<section class="section" id="ai">
+  <div class="wrap">
+    {{ partial "sec-head.html" (dict "title" "Built to be used by AI tools." "lead" "Blueprint ships an MCP server, so your assistant runs your process instead of inventing one." "align" "center") }}
+    <div class="feature">
+      <div class="feature-copy">
+        <h3>Your workflows become its tools</h3>
+        <p>An assistant such as Claude Code lists workflows, starts them, follows the runs and reads step results, including parsed JSON.</p>
+        <p>When a workflow reaches an approval, the assistant hands the question to you. The AI works; a person signs off.</p>
+        <a class="more" href="{{ "docs/mcp/" | relURL }}">Read the MCP guide →</a>
+      </div>
+      <div class="frame">
+        <ul class="tools" aria-label="MCP tools">
+          <li><code>list_workflows</code><span>What can I run?</span></li>
+          <li><code>run_workflow</code><span>Start one, get its run back</span></li>
+          <li><code>get_run</code><span>Follow a run, step by step</span></li>
+          <li><code>get_result</code><span>Read a step's output or JSON</span></li>
+          <li><code>list_pending</code><span>Which steps wait for a human?</span></li>
+          <li><code>answer_step</code><span>Relay the human's answer</span></li>
+          <li><code>resume_run</code><span>Continue a stopped run</span></li>
+          <li><code>list_runs</code><span>Browse stored runs</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>

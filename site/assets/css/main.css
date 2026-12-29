@@ -27,11 +27,10 @@ h1,h2,h3{line-height:1.2;letter-spacing:-.015em}
 .site-header nav a:hover{color:var(--fg)}
 .anchors{display:none;gap:var(--s4)}
 @media (min-width:900px){.anchors{display:flex}}
-.site-footer{border-top:1px solid var(--line);padding:var(--s5) 0;color:var(--muted);font-size:14px}
+.site-footer{padding:var(--s5) 0;color:var(--muted);font-size:14px}
 
 /* Pattern: section (+ alt band) */
 .section{padding:var(--section-y) 0;scroll-margin-top:var(--header-h)}
-.section+.section{border-top:1px solid var(--line)}
 
 /* Pattern: section header */
 .sec-head{max-width:680px;margin:0 0 var(--s6)}
@@ -69,7 +68,7 @@ h1,h2,h3{line-height:1.2;letter-spacing:-.015em}
 
 /* Pattern: compare */
 .compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s5)}
-.panel{border-top:1px solid var(--line);padding:var(--s4) 0 0}
+.panel{padding:0}
 .panel h3{margin:0 0 var(--s2);font-size:20px}
 .panel p{margin:0;color:var(--muted)}
 .bridge{margin:var(--s6) auto 0;max-width:620px;text-align:center;font-size:20px;line-height:1.5}
@@ -93,9 +92,16 @@ h1,h2,h3{line-height:1.2;letter-spacing:-.015em}
 .chips a,.chips span{font-size:15px;color:var(--muted);text-decoration:none}
 .chips a:hover{color:var(--accent);text-decoration:underline}
 
+/* Pattern: list of tools */
+.tools{list-style:none;margin:0;padding:0;display:grid;gap:var(--s3)}
+.tools li{display:grid;grid-template-columns:150px minmax(0,1fr);gap:var(--s4);align-items:baseline}
+.tools code{font-size:14px;background:var(--code);border-radius:4px;padding:2px 8px;justify-self:start}
+.tools span{color:var(--muted);font-size:15px}
+.feature p+p{margin-top:var(--s3)}
+
 /* Pattern: card */
 .cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s5)}
-.card{display:flex;flex-direction:column;border-top:1px solid var(--line);padding:var(--s4) 0 0}
+.card{display:flex;flex-direction:column;padding:0}
 .card h3{margin:0 0 var(--s3);font-size:20px}
 .card p{margin:0;color:var(--muted)}
 .card .highlight{margin:var(--s4) 0 0}
@@ -109,7 +115,7 @@ h1,h2,h3{line-height:1.2;letter-spacing:-.015em}
 .qs p{margin:0 0 var(--s3);color:var(--muted)}
 
 /* Pattern: CTA band */
-.cta-band{border-top:1px solid var(--line);text-align:center;padding:var(--s7) 0}
+.cta-band{text-align:center;padding:var(--s7) 0}
 .cta-band h2{margin:0;font-size:clamp(28px,4vw,38px)}
 .cta-band .cta{justify-content:center}
 
