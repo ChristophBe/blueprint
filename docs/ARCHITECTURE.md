@@ -73,11 +73,9 @@ is not passed down, so a consumer only sees snapshots of the run it started. The
 listed by `App.Pending` like any running run, and copied to the call step as `CallGate` (nested
 calls pass it up level by level, see `store.Run.Gate`), so the TUI answers it on the child run.
 Static checks (`workflow.ValidateCalls`, run by `Load`) reject unknown targets and cycles;
-`maxCallDepth` and the call budget shared by the whole call tree (`maxCallsPerTree`) are the
-runtime backstops. `maxCallsPerTree` (1000) is sized for orchestrators that call a workflow per
-work item: one `develop` run is at most 14 calls and `develop-issues` has at most 50 of them
-(`TestCallBudgetFitsDevelopIssues` measures this from the workflow files), so the cap only stops
-runaway recursion. A child records its caller in `Run.Parent`; if the parent's process dies the
+`maxCallDepth` and the call budget shared by the whole call tree (`MaxCallsPerTree`, overridable
+per engine with `Engine.CallLimit` in tests) are the runtime backstops; how an orchestrator is sized
+against the cap is in [TEMPLATES.md](TEMPLATES.md). A child records its caller in `Run.Parent`; if the parent's process dies the
 child is left as stored (nothing stops it).
 
 ## The TUI session
@@ -95,4 +93,5 @@ dropped snapshots; the gate dock opens and closes by itself from the selected ru
 - `engine` depends only on small interfaces (`Executor`, `Saver`); `ui` only on `Backend`. Tests use fakes.
 - AI tools talk to dev-flow via MCP or the CLI, and dev-flow talks to AI tools by running their CLI.
   Agents need no special integration: an AI step is just a command.
-- No parallelism, branching, loops or plugins. Add them only when a real workflow needs them.
+- No branching or plugins. Loops, `parallel` blocks and `call` steps exist because real workflows
+  need them; add anything further only when a real workflow needs it.

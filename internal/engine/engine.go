@@ -3,6 +3,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -86,6 +87,8 @@ type Engine struct {
 	// Resolver finds the workflow of a call step by name. Without it call
 	// steps fail.
 	Resolver func(name string) (workflow.Workflow, bool)
+	// CallLimit (optional) replaces MaxCallsPerTree; tests use a small one.
+	CallLimit int
 
 	depth  int         // nesting of call steps above this run
 	parent string      // run id of the calling run, if any
@@ -201,7 +204,7 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 		Steps: pending(wf.Steps), Parent: e.parent,
 	}
 	if e.budget == nil {
-		e.budget = &callBudget{}
+		e.budget = &callBudget{limit: cmp.Or(e.CallLimit, MaxCallsPerTree)}
 	}
 	if len(wf.Vars) > 0 {
 		run.Vars = make(map[string]string, len(wf.Vars))
@@ -633,30 +636,28 @@ func (r *runner) call(ctx context.Context, s workflow.Step, res *store.StepResul
 	return callError(s.ID, target.Name, cr.ID, err, pub.failure())
 }
 
-// maxCallsPerTree caps the call steps executed by a run and everything it
-// calls (loops included): every call writes a full run directory. One counter
+// MaxCallsPerTree is the default cap (see Engine.CallLimit) on the call steps
+// executed by a run and everything it calls (loops included): every call writes a full run directory. One counter
 // is shared by the whole call tree, so nesting cannot multiply the cap. It is
-// sized for orchestrators that call a workflow per work item: one develop run
-// is at most 14 calls (itself plus 13 commits, counted from develop.yaml with
-// every loop at its max; TestCallBudgetFitsDevelopIssues keeps this true), so
-// the 50 issues of develop-issues need at most 700. It still stops runaway
-// recursion.
-const maxCallsPerTree = 1000
+// sized for orchestrators that call a workflow per work item and still stops
+// runaway recursion (the worked example is in docs/TEMPLATES.md).
+const MaxCallsPerTree = 1000
 
-// callBudget counts the calls of one call tree.
+// callBudget counts the calls of one call tree against a limit.
 type callBudget struct {
-	mu sync.Mutex
-	n  int
+	mu    sync.Mutex
+	n     int
+	limit int
 }
 
-// countCall counts a call against maxCallsPerTree.
+// countCall counts a call against the limit of the call tree.
 func (r *runner) countCall() error {
 	b := r.budget
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.n++
-	if b.n > maxCallsPerTree {
-		return fmt.Errorf("more than %d calls in one call tree", maxCallsPerTree)
+	if b.n > b.limit {
+		return fmt.Errorf("more than %d calls in one call tree", b.limit)
 	}
 	return nil
 }

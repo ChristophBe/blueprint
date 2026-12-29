@@ -34,7 +34,9 @@ case "$prompt" in
         *"failing tests"*) subject="repair failing tests" ;;
         *) subject="repair failing CI checks" ;;
       esac
-      printf '{"type": "FIX", "scope": "Greet!", "subject": "%s.", "body": "Changes in: %s"}\n' "$subject" "$files" ;;
+      # the body quotes the task (issue text) like a real agent may; JSON-escaped, so quotes, $(...) and DEVFLOW_EOF reach the commit step as data
+      task=$(echo "$prompt" | sed -n 's/^Task: //p' | head -1 | sed 's/\\/\\\\/g; s/"/\\"/g')
+      printf '{"type": "FIX", "scope": "Greet!", "subject": "%s.", "body": "Changes in: %s\\nTask: %s"}\n' "$subject" "$files" "$task" ;;
   *"planning a change"*)
       np=$(cat "$FAKE_DIR/plans" 2>/dev/null || echo 0); np=$((np+1)); echo "$np" > "$FAKE_DIR/plans" # every draft differs
       case "$prompt" in
@@ -53,7 +55,7 @@ case "$prompt" in
       if [ "$n" -ge "$APPROVE_AT" ]; then echo '{"verdict": "approved", "issues": []}'; else echo '{"verdict": "changes_requested", "issues": ["add docs"]}'; fi ;;
   *"Review the tests of this change"*) echo '{"verdict": "approved", "issues": []}' ;;
   *"architecture and coding standards"*)
-      if [ "$ARCH_BREAKS" = 1 ]; then echo '{"verdict": "changes_requested", "issues": ["engine imports ui"]}'; else echo '{"verdict": "approved", "issues": []}'; fi ;;
+      if [ "$ARCH_BREAKS" = 1 ]; then printf '%s\n' '{"verdict": "changes_requested", "issues": ["engine imports ui '"'"'q'"'"' $(touch injected) DEVFLOW_EOF"]}'; else echo '{"verdict": "approved", "issues": []}'; fi ;;
   *"Write a pull request description"*) printf '%s\n' "$prompt" ;;
 esac
 `
@@ -408,8 +410,12 @@ func TestDevelopArchitectureReviewGatesApproval(t *testing.T) {
 	if loop, _ := r.Step("review_loop"); loop.Status != store.Failed || len(loop.Iterations) != 3 {
 		t.Errorf("review_loop = %s with %d passes", loop.Status, len(loop.Iterations))
 	}
-	if body := p.read("pr-body.md"); !strings.Contains(body, "engine imports ui") {
+	// the finding holds a quote, $(...) and a heredoc marker: it must reach the PR text unchanged and run nothing
+	if body := p.read("pr-body.md"); !strings.Contains(body, "engine imports ui 'q' $(touch injected) DEVFLOW_EOF") {
 		t.Errorf("PR body must carry the architecture finding: %q", body)
+	}
+	if f := find(t, p.dir, "injected"); f != "" {
+		t.Errorf("a review finding was run as shell code: %s exists", f)
 	}
 	p.assertMainUntouched()
 }

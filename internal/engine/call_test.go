@@ -491,14 +491,15 @@ func TestCallChildStoreErrorIsFatal(t *testing.T) {
 
 func TestCallLimitPerTree(t *testing.T) {
 	callee := wf(t, "name: callee\nsteps: [{id: a, run: echo x}]")
-	caller := wf(t, fmt.Sprintf("name: caller\nsteps:\n  - id: l\n    loop:\n      max: %d\n      steps: [{id: c, call: callee}]\n", maxCallsPerTree+1))
+	const limit = 5
+	caller := wf(t, fmt.Sprintf("name: caller\nsteps:\n  - id: l\n    loop:\n      max: %d\n      steps: [{id: c, call: callee}]\n", limit+1))
 	ex := &fakeExec{}
-	_, err := Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(callee)}.Run(context.Background(), caller, nil)
+	_, err := Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(callee), CallLimit: limit}.Run(context.Background(), caller, nil)
 	if err == nil || !strings.Contains(err.Error(), "calls in one call tree") {
 		t.Fatalf("err = %v", err)
 	}
-	if len(ex.calls) != maxCallsPerTree {
-		t.Errorf("executed %d child steps, want %d", len(ex.calls), maxCallsPerTree)
+	if len(ex.calls) != limit {
+		t.Errorf("executed %d child steps, want %d", len(ex.calls), limit)
 	}
 }
 
@@ -507,14 +508,15 @@ func TestCallLimitPerTree(t *testing.T) {
 func TestCallLimitIsSharedByNestedCalls(t *testing.T) {
 	leaf := wf(t, "name: leaf\nsteps: [{id: a, run: echo x}]")
 	mid := wf(t, "name: mid\nsteps: [{id: l1, call: leaf}, {id: l2, call: leaf}]")
-	caller := wf(t, fmt.Sprintf("name: caller\nsteps:\n  - id: l\n    loop:\n      max: %d\n      steps: [{id: c, call: mid}]\n", maxCallsPerTree))
+	const limit = 6
+	caller := wf(t, fmt.Sprintf("name: caller\nsteps:\n  - id: l\n    loop:\n      max: %d\n      steps: [{id: c, call: mid}]\n", limit))
 	ex := &fakeExec{}
-	_, err := Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(leaf, mid)}.Run(context.Background(), caller, nil)
+	_, err := Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(leaf, mid), CallLimit: limit}.Run(context.Background(), caller, nil)
 	if err == nil || !strings.Contains(err.Error(), "calls in one call tree") {
 		t.Fatalf("err = %v", err)
 	}
-	if len(ex.calls) >= maxCallsPerTree { // each leaf runs one command; calls to mid run none
-		t.Errorf("executed %d leaf steps, the whole tree is capped at %d calls", len(ex.calls), maxCallsPerTree)
+	if len(ex.calls) >= limit { // each leaf runs one command; calls to mid run none
+		t.Errorf("executed %d leaf steps, the whole tree is capped at %d calls", len(ex.calls), limit)
 	}
 }
 

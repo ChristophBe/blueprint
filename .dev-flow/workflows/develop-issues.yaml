@@ -5,9 +5,11 @@ description: Orchestrator - implement the open GitHub issues of a milestone or l
 # Limit: at most 50 issues per run (the literal loop max below; `--limit 50` and the warning in `report` must match it).
 # Issues that already have a linked PR are skipped (the PR of `develop` says "Closes #N"), so run it again for the rest.
 # `-linked:pr` is the only dedup: with a `base` other than the default branch the merge does not close the issue, and an
-# issue whose PR was closed unmerged is listed (and implemented) again. A failed issue is listed again too; its retry gets
-# a new branch (-2, -3 ...) and the failed attempt's branch and worktree stay. Issues that keep failing use up the 50
-# slots: narrow or order the list with `search` (e.g. `sort:created-asc`, or `-label:wontfix`).
+# issue whose PR was closed unmerged is listed (and implemented) again. A failed issue gets the label `dev-flow-failed`
+# and is left out of the list, so it neither uses up the 50 slots nor piles up branches and worktrees; remove the label
+# to retry it (the retry gets a new branch -2, -3 ...; the failed attempt's branch and worktree stay). Narrow or order
+# the list with `search` (e.g. `sort:created-asc`, or `-label:wontfix`).
+# The run fails after the report when any issue failed, so a caller or CI check sees it.
 # SECURITY: issue titles and bodies go into the prompt of an agent that edits files, runs commands and opens PRs.
 # Use it only where everyone who can file an issue is trusted, or narrow it with a label only maintainers can set.
 run_name: 'develop-issues: {{ .params.milestone | default .params.label | default "open issues" }}'
@@ -24,7 +26,7 @@ steps:
   - id: issues   # a JSON array: .steps.issues.json; values are shell-quoted ('  becomes '\'')
     output_format: json
     run: >-
-      gh issue list --state open --limit 50 --search '-linked:pr{{ if .params.search }} {{ replace "'" `'\''` .params.search }}{{ end }}' --json number,title,body
+      gh issue list --state open --limit 50 --search '-linked:pr -label:dev-flow-failed{{ if .params.search }} {{ replace "'" `'\''` .params.search }}{{ end }}' --json number,title,body
       {{- if .params.milestone }} --milestone '{{ replace "'" `'\''` .params.milestone }}'{{ end }}
       {{- if .params.label }} --label '{{ replace "'" `'\''` .params.label }}'{{ end }}
 
@@ -51,8 +53,14 @@ steps:
           when: '{{ gt (len .steps.issues.json) 0 }}'
           # the line is the step output (a number and a fixed word, nothing quoted from user input); set appends it
           # with an explicit newline, so lines never run together
+          # a failed issue is labelled (best effort) so that the next run does not list it again
           run: |
-            echo "#{{ (index .steps.issues.json (sub .loop.index 1)).number }}: {{ if eq .steps.develop.status "success" }}success{{ else }}failed{{ end }}"
+            {{- $n := (index .steps.issues.json (sub .loop.index 1)).number }}
+            {{- if ne .steps.develop.status "success" }}
+            gh label create dev-flow-failed --force --description "develop-issues: the attempt failed; remove the label to retry" >/dev/null 2>&1 || true
+            gh issue edit {{ $n }} --add-label dev-flow-failed >/dev/null 2>&1 || true
+            {{- end }}
+            echo "#{{ $n }}: {{ if eq .steps.develop.status "success" }}success{{ else }}failed{{ end }}"
           set:
             summary: '{{ .vars.summary }}{{ .steps.record.output | trim }}{{ "\n" }}'
 
@@ -61,6 +69,10 @@ steps:
       cat <<'DEVFLOW_EOF'
       {{ if .vars.summary }}Issues (success = PR opened):
       {{ .vars.summary | trim }}{{ else }}No open issues found.{{ end }}
-      {{ if ge (len .steps.issues.json) 50 }}Warning: 50 issues were listed, the limit of one run, so more may be left. Run it again or narrow the list with the search param.
+      {{ if ge (len .steps.issues.json) 50 }}Warning: 50 issues were listed, the limit of one run, so there may be more. Run it again or narrow the list with the search param.
       {{ end -}}
       DEVFLOW_EOF
+
+  - id: verdict   # the run fails when an issue failed, so a caller or CI check does not have to read the report
+    run: |
+      {{ if contains ": failed" .vars.summary }}echo "some issues failed, see the report"; exit 1{{ else }}echo "all issues done"{{ end }}

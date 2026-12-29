@@ -4,8 +4,8 @@ description: Plan, implement, test, review and open a PR for a task, in a separa
 run_name: 'develop: {{ .params.prompt | trunc 50 }}'
 params:
   prompt: {required: true}   # what to build or fix
-  base: {default: main}      # branch the PR targets
-  test_cmd: {default: make test}   # must pass before anything is pushed
+  base: {default: main}      # branch the PR targets (letters, digits and . _ / - only; checked in preflight)
+  test_cmd: {default: make test}   # must pass before anything is pushed (trusted: it runs as a shell command)
   # GitHub issue number (set by develop-issues): makes the branch name unique (a retry gets a -2, -3 suffix) and adds "Closes #N" to
   # the PR. GitHub only closes the issue when the PR targets the repository's default branch, so with another base it stays open.
   issue: {default: ""}
@@ -45,6 +45,7 @@ steps:
     run: |
       for t in git gh claude; do command -v "$t" >/dev/null || { echo "$t is not on the PATH"; exit 1; }; done
       gh auth status >/dev/null 2>&1 || { echo "gh is not logged in: run gh auth login"; exit 1; }
+      case '{{ .params.base }}' in ''|*[!A-Za-z0-9._/-]*|-*) echo "base must match [A-Za-z0-9._/-]+ and not start with -"; exit 1 ;; esac
       git fetch origin '{{ .params.base }}' 2>&1 || { echo "cannot fetch origin/{{ .params.base }}"; exit 1; }
       echo "base origin/{{ .params.base }} is $(git rev-parse --short 'origin/{{ .params.base }}')"
 
@@ -103,7 +104,13 @@ steps:
       {{- if .params.issue }}
       # a retry of an issue: an earlier attempt may have left this branch (kept worktree, or pushed before CI failed), so take the next free name
       c=$b; n=1
-      while git show-ref --verify --quiet "refs/heads/$c" || git ls-remote --exit-code --heads origin "$c" >/dev/null 2>&1; do n=$((n+1)); c="$b-$n"; done
+      # ls-remote exits 2 when the branch is missing; any other failure (128: network or auth) must not hand out a name
+      while :; do
+        if git show-ref --verify --quiet "refs/heads/$c"; then r=0; else git ls-remote --exit-code --heads origin "$c" >/dev/null 2>&1; r=$?; fi
+        [ "$r" -eq 2 ] && break
+        [ "$r" -eq 0 ] || { echo "cannot check origin for branch $c (git ls-remote exit $r)" >&2; exit 1; }
+        n=$((n+1)); c="$b-$n"
+      done
       b=$c
       {{- end }}
       printf '%s' "$b"
@@ -335,7 +342,7 @@ steps:
       printf '\nCloses #%s\n' '{{ regexReplaceAll "[^0-9]+" (toString .params.issue) "" }}' >> "$DEV_FLOW_RUN_DIR/pr-body.md"
       {{- end }}
       TITLE='{{ replace "'" `'\''` .vars.title }}'
-      gh pr create --base {{ .params.base }} --head '{{ .vars.branch }}' --title "$TITLE" --body-file "$DEV_FLOW_RUN_DIR/pr-body.md" 2>&1 || { echo; echo "gh failed. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
+      gh pr create --base '{{ .params.base }}' --head '{{ .vars.branch }}' --title "$TITLE" --body-file "$DEV_FLOW_RUN_DIR/pr-body.md" 2>&1 || { echo; echo "gh failed. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
 
   - id: ci_loop   # wait for the GitHub Actions checks, let the agent fix failures, at most 3 rounds
     allow_failure: true   # still red after the rounds: ci_recheck decides
