@@ -637,10 +637,11 @@ func (r *runner) call(ctx context.Context, s workflow.Step, res *store.StepResul
 }
 
 // MaxCallsPerTree is the default cap (see Engine.CallLimit) on the call steps
-// executed by a run and everything it calls (loops included): every call writes a full run directory. One counter
-// is shared by the whole call tree, so nesting cannot multiply the cap. It is
-// sized for orchestrators that call a workflow per work item and still stops
-// runaway recursion (the worked example is in docs/TEMPLATES.md).
+// executed by a run and everything it calls (loops included): every call
+// writes a full run directory. One counter is shared by the whole call tree,
+// so nesting cannot multiply the cap. It is sized for orchestrators that call
+// a workflow per work item and still stops runaway recursion (the worked
+// example is in docs/TEMPLATES.md).
 const MaxCallsPerTree = 1000
 
 // callBudget counts the calls of one call tree against a limit.
