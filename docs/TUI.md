@@ -24,7 +24,7 @@ scrolling, native selection).
 | 60–99 | runs \| detail (steps over output) |
 | < 60 | one pane at a time, `tab` cycles |
 
-Minimum size is 20×8; `View()` always has exactly `height` lines of at most `width` cells.
+Minimum size is 20×8.
 Meaning is never carried by colour alone: statuses have an icon and a word, the focused pane
 is marked `▶` and reversed. `NO_COLOR` is respected (lipgloss).
 

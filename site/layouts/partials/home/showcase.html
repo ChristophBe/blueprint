@@ -1,13 +1,14 @@
-<section class="wrap block" id="features">
-  <h2>What you can build with it</h2>
+<section class="section section--alt" id="features">
+  <div class="wrap">
+    {{ partial "sec-head.html" (dict "eyebrow" "Features" "title" "Built for processes that must not go wrong." "lead" "Loops, gates and checks around the AI steps.") }}
 
-  <div class="feat">
-    <div>
-      <h3>Self-healing loops</h3>
-      <p>Run the tests, let the agent fix failures, run them again, for a bounded number of rounds. The loop ends when a command says <code>success</code>, never when the AI says it is done.</p>
-      <a href="{{ "docs/templates/#loops" | relURL }}">Loops in the docs →</a>
-    </div>
-    {{ highlight `- id: test_loop
+    <div class="feature">
+      <div class="feature-copy">
+        <h3>Self-healing loops</h3>
+        <p>Test, let the agent fix, test again, for a bounded number of rounds. A command ends the loop, not the AI.</p>
+        <a class="more" href="{{ "docs/templates/#loops" | relURL }}">Loops →</a>
+      </div>
+      <div class="frame">{{ highlight `- id: test_loop
   loop:
     max: 3
     until: '{{ eq .steps.test.status "success" }}'
@@ -19,76 +20,76 @@
         when: '{{ eq .steps.test.status "failed" }}'
         prompt: |
           make test fails. Fix the code.
-          {{ .steps.test.output | trunc -6000 }}` "yaml" "" }}
-  </div>
-
-  <div class="feat">
-    <div>
-      <h3>Humans stay in control</h3>
-      <p><code>approve</code> and <code>input</code> steps pause the run until someone answers: approve a plan before anything is built, or give the agent a hint when automatic fixes ran out. Answer in the TUI, the CLI or over MCP.</p>
-      <a href="{{ "docs/templates/#human-gates" | relURL }}">Human gates →</a>
+          {{ .steps.test.output | trunc -6000 }}` "yaml" "" }}</div>
     </div>
-    {{ highlight `- id: approve_plan
+
+    <div class="feature">
+      <div class="feature-copy">
+        <h3>Humans stay in control</h3>
+        <p>Pause for an approval or a hint before anything irreversible. Answer in the TUI, the CLI or over MCP.</p>
+        <a class="more" href="{{ "docs/templates/#human-gates" | relURL }}">Human gates →</a>
+      </div>
+      <div class="frame">{{ highlight `- id: approve_plan
   allow_failure: true
   approve: |
     Approve this plan?
 - id: hint
   when: '{{ ne .steps.test.status "success" }}'
-  input: "Hint for the agent?"` "yaml" "" }}
-  </div>
-
-  <div class="feat">
-    <div>
-      <h3>Structured, checkable AI output</h3>
-      <p>Ask a step for JSON and read its fields in later steps, in <code>when</code> conditions and loop limits. Output is parsed even when the agent wraps it in prose or a code fence.</p>
-      <a href="{{ "docs/templates/#structured-output" | relURL }}">Structured output →</a>
+  input: "Hint for the agent?"` "yaml" "" }}</div>
     </div>
-    {{ highlight `- id: scan
+
+    <div class="feature">
+      <div class="feature-copy">
+        <h3>Checkable AI output</h3>
+        <p>Ask a step for JSON and use its fields in conditions and loop limits, even when the agent wraps it in prose.</p>
+        <a class="more" href="{{ "docs/templates/#structured-output" | relURL }}">Structured output →</a>
+      </div>
+      <div class="frame">{{ highlight `- id: scan
   run: ./scan.sh        # prints JSON
   output_format: json
 - id: use
   when: '{{ gt .steps.scan.json.count 0 }}'
-  run: ./report.sh` "yaml" "" }}
-  </div>
-
-  <div class="feat">
-    <div>
-      <h3>Retries and timeouts</h3>
-      <p>Network calls and agent steps fail sometimes. Give them a timeout and a retry policy with fixed, linear or exponential backoff, instead of babysitting the run.</p>
-      <a href="{{ "docs/templates/#retry-and-timeout" | relURL }}">Retry and timeout →</a>
+  run: ./report.sh` "yaml" "" }}</div>
     </div>
-    {{ highlight `- id: fetch_base
+
+    <div class="feature">
+      <div class="feature-copy">
+        <h3>Retries and timeouts</h3>
+        <p>Give flaky network and agent steps a timeout and a backoff policy instead of babysitting them.</p>
+        <a class="more" href="{{ "docs/templates/#retry-and-timeout" | relURL }}">Retry and timeout →</a>
+      </div>
+      <div class="frame">{{ highlight `- id: fetch_base
   timeout: 5m
   retry:
     max: 3
     delay: 2s
     backoff: exponential
-  run: git fetch origin main` "yaml" "" }}
-  </div>
-
-  <div class="feat">
-    <div>
-      <h3>One terminal for all your runs</h3>
-      <p>Start workflows and follow several runs at once: steps, live output, and a dock for questions that wait for you. Earlier runs stay listed, and <code>R</code> resumes a stopped one.</p>
-      <a href="{{ "docs/tui/" | relURL }}">The TUI →</a>
+  run: git fetch origin main` "yaml" "" }}</div>
     </div>
-    {{ partial "term.html" (dict "title" "blueprint" "body" `<span class="dim">▶ runs</span>         │ <span class="dim">steps</span>             │ <span class="dim">output: check</span>
+
+    <div class="feature">
+      <div class="feature-copy">
+        <h3>One terminal for all runs</h3>
+        <p>Follow several runs at once, answer waiting questions and resume stopped runs.</p>
+        <a class="more" href="{{ "docs/tui/" | relURL }}">The TUI →</a>
+      </div>
+      <div class="frame">{{ partial "term.html" (dict "title" "blueprint" "body" `<span class="dim">▶ runs</span>         │ <span class="dim">steps</span>             │ <span class="dim">output: check</span>
 <b>&gt;</b> <span class="warn">●</span> heal 21:48 │ heal  running    │ live output of
   <span class="ok">✓</span> flow 20:48 │ <b>&gt;</b> <span class="warn">●</span> retry ↻ 2/5 │ the selected
   <span class="err">✗</span> failing    │     <span class="ok">✓</span> attempt   │ step
                │     <span class="warn">●</span> check     │
 
 <span class="warn">●</span> running · 1/3 steps       <span class="warn">⚠ 1 run needs answer</span>
-<span class="dim">↑/↓ move • tab pane • n new • R resume • ? help</span>`) }}
-  </div>
+<span class="dim">↑/↓ move • tab pane • n new • R resume • ? help</span>`) }}</div>
+    </div>
 
-  <h3 class="also-title">Also included</h3>
-  <ul class="also">
-    <li><a href="{{ "docs/templates/#parallel" | relURL }}">Parallel steps</a></li>
-    <li><a href="{{ "docs/templates/#calling-workflows" | relURL }}">Calling workflows from workflows</a></li>
-    <li><a href="{{ "docs/templates/#defer" | relURL }}">Cleanup with <code>defer</code></a></li>
-    <li><a href="{{ "docs/templates/#variables" | relURL }}">Run-scoped variables</a></li>
-    <li><a href="{{ "docs/templates/#wait" | relURL }}">Wait and polling</a></li>
-    <li>CLI with <code>--json</code> and exit codes</li>
-  </ul>
+    <ul class="chips" aria-label="More features">
+      <li><a href="{{ "docs/templates/#parallel" | relURL }}">Parallel steps</a></li>
+      <li><a href="{{ "docs/templates/#calling-workflows" | relURL }}">Call workflows</a></li>
+      <li><a href="{{ "docs/templates/#defer" | relURL }}">Cleanup with defer</a></li>
+      <li><a href="{{ "docs/templates/#variables" | relURL }}">Variables</a></li>
+      <li><a href="{{ "docs/templates/#wait" | relURL }}">Wait and polling</a></li>
+      <li><span>CLI with --json</span></li>
+    </ul>
+  </div>
 </section>

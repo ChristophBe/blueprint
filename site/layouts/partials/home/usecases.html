@@ -1,23 +1,24 @@
-<section class="wrap block" id="usecases">
-  <h2>Use cases</h2>
-  <div class="cards">
-    <article class="uc">
-      <h3>From task to pull request</h3>
-      <p>The <code>develop</code> workflow in this repository plans a change, asks you to approve the plan, implements it in a separate git worktree, runs the tests with automatic fix rounds, reviews the diff with three agents in parallel, opens the PR and fixes failing CI.</p>
-      <p class="uc-note">Fixed order, human sign-off on the plan, tests as the gate before anything is pushed.</p>
-      <a href="{{ site.Params.repo }}/blob/main/.blueprint/workflows/develop.yaml">Read develop.yaml →</a>
-    </article>
-    <article class="uc">
-      <h3>Let your AI tool run your process</h3>
-      <p><code>blueprint mcp</code> exposes your workflows to Claude Code or any MCP client. The assistant starts, resumes and answers workflows instead of improvising the steps itself.</p>
-      {{ highlight `claude mcp add blueprint \
+<section class="section" id="usecases">
+  <div class="wrap">
+    {{ partial "sec-head.html" (dict "eyebrow" "Use cases" "title" "What teams build with it." "align" "center") }}
+    <div class="cards">
+      <article class="card">
+        <h3>From task to pull request</h3>
+        <p>Plan with approval, implement in a worktree, test with fix rounds, review in parallel, open the PR.</p>
+        <a class="more" href="{{ site.Params.repo }}/blob/main/.blueprint/workflows/develop.yaml">develop.yaml →</a>
+      </article>
+      <article class="card">
+        <h3>Let your AI tool run it</h3>
+        <p>Expose workflows to Claude Code or any MCP client, so it runs your process instead of improvising.</p>
+        {{ highlight `claude mcp add blueprint \
   -- /path/to/blueprint mcp` "sh" "" }}
-      <a href="{{ site.Params.repo }}#let-claude-code-use-it">MCP tools →</a>
-    </article>
-    <article class="uc">
-      <h3>Work through a backlog</h3>
-      <p><code>develop-issues</code> takes the open issues of a milestone or label and starts one <code>develop</code> run and PR per issue. A failed issue does not stop the batch, and issues that already have a PR are skipped when you run it again.</p>
-      <a href="{{ site.Params.repo }}/blob/main/.blueprint/workflows/develop-issues.yaml">Read develop-issues.yaml →</a>
-    </article>
+        <a class="more" href="{{ site.Params.repo }}#let-claude-code-use-it">MCP tools →</a>
+      </article>
+      <article class="card">
+        <h3>Work through a backlog</h3>
+        <p>One run and PR per open issue of a milestone. A failed issue does not stop the batch.</p>
+        <a class="more" href="{{ site.Params.repo }}/blob/main/.blueprint/workflows/develop-issues.yaml">develop-issues.yaml →</a>
+      </article>
+    </div>
   </div>
 </section>
