@@ -149,6 +149,8 @@ See [docs/TUI.md](docs/TUI.md) for the flows and the full key table.
 
 ### Let Claude Code use it
 
+See [docs/MCP.md](docs/MCP.md) for the full guide.
+
 ```
 claude mcp add blueprint -- /path/to/blueprint mcp
 ```

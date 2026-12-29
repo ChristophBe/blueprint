@@ -36,7 +36,7 @@ enableRobotsTXT = true
     source = "../docs"
     target = "content/docs"
     # only the usage docs; ARCHITECTURE.md and CODING_GUIDE.md are for contributors
-    files = ["TEMPLATES.md", "TUI.md"]
+    files = ["TEMPLATES.md", "TUI.md", "MCP.md"]
   [[module.mounts]]
     source = "layouts"
     target = "layouts"
@@ -53,7 +53,8 @@ enableRobotsTXT = true
 
 # Titles and order of the pages mounted from docs/ (they carry no front matter).
 [params.docs]
-  order = ["templates", "tui"]
+  order = ["templates", "tui", "mcp"]
   [params.docs.titles]
     templates = "Workflow templates"
     tui = "The TUI"
+    mcp = "MCP server"
