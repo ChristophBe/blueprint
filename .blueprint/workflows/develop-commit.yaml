@@ -1,4 +1,4 @@
-name: commit
+name: develop-commit
 description: Commit the changes of a directory with a Conventional Commits message that describes the diff
 # Called by `develop` and its child workflows for every commit. Needs git and claude. Nothing to commit is not an error.
 params:

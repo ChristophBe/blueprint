@@ -62,9 +62,9 @@ steps:
             {{ .steps.ci_check.output | trunc -3000 }}
             Logs of the failed jobs:
             {{ .steps.ci_logs.output | trunc -8000 }}
-        - id: commit_ci   # Conventional Commits message from the diff, see commit.yaml
+        - id: commit_ci   # Conventional Commits message from the diff, see develop-commit.yaml
           when: '{{ ne .steps.ci_check.status "success" }}'
-          call: commit
+          call: develop-commit
           with:
             dir: '{{ .params.dir }}'
             task: '{{ .params.prompt }}'
@@ -112,9 +112,9 @@ steps:
       {{ .steps.ci_logs_hint.output | trunc -8000 }}
       Fix the code so they pass, then run `{{ .params.test_cmd }}`. Do not commit and do not push.
 
-  - id: commit_ci_hint   # Conventional Commits message from the diff, see commit.yaml
+  - id: commit_ci_hint   # Conventional Commits message from the diff, see develop-commit.yaml
     when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
-    call: commit
+    call: develop-commit
     with:
       dir: '{{ .params.dir }}'
       task: '{{ .params.prompt }}'

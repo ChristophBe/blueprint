@@ -234,7 +234,7 @@ func TestBundledWorkflowsAreValid(t *testing.T) {
 	for _, w := range ws {
 		names[w.Name] = true
 	}
-	for _, want := range []string{"develop", "example", "heal"} {
+	for _, want := range []string{"develop", "develop-commit", "develop-plan", "develop-review", "develop-test", "develop-publish", "develop-ci", "develop-issues"} {
 		if !names[want] {
 			t.Errorf("bundled workflow %q missing", want)
 		}

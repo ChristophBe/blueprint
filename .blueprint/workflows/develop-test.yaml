@@ -31,9 +31,9 @@ steps:
             Task: {{ .params.prompt }}
             Output of {{ .params.test_cmd }} (tail):
             {{ .steps.test.output | trunc -6000 }}
-        - id: commit_fix   # Conventional Commits message from the diff, see commit.yaml
+        - id: commit_fix   # Conventional Commits message from the diff, see develop-commit.yaml
           when: '{{ eq .steps.test.status "failed" }}'
-          call: commit
+          call: develop-commit
           with:
             dir: '{{ .params.dir }}'
             task: '{{ .params.prompt }}'
@@ -60,9 +60,9 @@ steps:
       Fix the code (or the tests, if they are wrong) so that `{{ .params.test_cmd }}` passes.
       Do not commit and do not push.
 
-  - id: commit_hint   # Conventional Commits message from the diff, see commit.yaml
+  - id: commit_hint   # Conventional Commits message from the diff, see develop-commit.yaml
     when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
-    call: commit
+    call: develop-commit
     with:
       dir: '{{ .params.dir }}'
       task: '{{ .params.prompt }}'

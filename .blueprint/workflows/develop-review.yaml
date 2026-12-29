@@ -86,9 +86,9 @@ steps:
             {{- range .steps.review_arch.json.issues }}
             - {{ . }}
             {{- end }}
-        - id: commit_review   # Conventional Commits message from the diff, see commit.yaml
+        - id: commit_review   # Conventional Commits message from the diff, see develop-commit.yaml
           when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") (ne .steps.review_arch.json.verdict "approved") }}'
-          call: commit
+          call: develop-commit
           with:
             dir: '{{ .params.dir }}'
             task: '{{ .params.prompt }}'
@@ -102,8 +102,8 @@ steps:
       /simplify Simplify the changes of this branch against origin/{{ .params.base }}. Do not change behaviour.
       Do not commit and do not push.
 
-  - id: commit_simplify   # Conventional Commits message from the diff, see commit.yaml
-    call: commit
+  - id: commit_simplify   # Conventional Commits message from the diff, see develop-commit.yaml
+    call: develop-commit
     with:
       dir: '{{ .params.dir }}'
       task: '{{ .params.prompt }}'

@@ -1,6 +1,6 @@
 # Workflow templates
 
-One YAML file per workflow in `.blueprint/workflows/`.
+One YAML file per workflow in `.blueprint/workflows/`. Small demos (an agent step; a retry loop) are in [`docs/examples/`](examples/): copy one into `.blueprint/workflows/` to run it.
 
 ```yaml
 name: fix-bug                 # required, unique; used by `blueprint run <name>`
@@ -327,7 +327,7 @@ An orchestrator is a workflow that loops over work items and `call`s another wor
   start it again. Its children stay as stored (see [Calling workflows](#calling-workflows-call)).
 - A run and everything it calls may execute 2500 calls together. This is the
   one place with the worked example: one `develop` run is at most about 25 calls (itself, its 5
-  `develop-*` child calls, a retry of `develop-publish` and 13 `commit` calls, with every loop at
+  `develop-*` child calls, a retry of `develop-publish` and 13 `develop-commit` calls, with every loop at
   its max), so the 50 issues of `develop-issues` need at most about 1300. Retries count too. The
   numbers are only an illustration and may lag a change of a loop or of the workflows.
 - Every call writes a run directory under `.blueprint/runs/` (worktrees included) and nothing
