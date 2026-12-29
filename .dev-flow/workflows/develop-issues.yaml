@@ -1,0 +1,53 @@
+name: develop-issues
+description: Orchestrator - implement the open GitHub issues of a milestone or label, one develop run (and PR) per issue
+# Needs: git, gh (logged in) and claude, like `develop`. Each issue is a child `develop` run branched from origin/<base>;
+# its plan approval and other gates are answered on the child run (`dev-flow pending`). A failed issue does not stop the batch.
+# Limit: at most 50 issues per run (the literal loop max below); run it again for the rest.
+run_name: 'develop-issues: {{ .params.milestone | default .params.label | default "open issues" }}'
+params:
+  milestone: {default: ""}   # only issues of this milestone (title or number)
+  label: {default: ""}       # only issues with this label
+  base: {default: main}      # branch the PRs target
+  test_cmd: {default: make test}   # must pass before anything is pushed
+
+vars: {summary: ""}   # one "#<number>: success|failed" line per issue, filled as the loop goes
+
+steps:
+  - id: issues   # a JSON array: .steps.issues.json
+    output_format: json
+    run: >-
+      gh issue list --state open --limit 50 --json number,title,body
+      {{- if .params.milestone }} --milestone '{{ .params.milestone }}'{{ end }}
+      {{- if .params.label }} --label '{{ .params.label }}'{{ end }}
+
+  - id: each   # until is true after the last issue, so finishing is not "max iterations reached"; an empty list skips the body
+    loop:
+      max: 50
+      until: '{{ ge .loop.index (len .steps.issues.json) }}'
+      steps:
+        - id: develop
+          when: '{{ gt (len .steps.issues.json) 0 }}'
+          description: 'Issue {{ .loop.index }}'
+          allow_failure: true   # one failed issue must not stop the others
+          call: develop
+          with:
+            prompt: |
+              {{ $i := index .steps.issues.json (sub .loop.index 1) -}}
+              Implement issue #{{ $i.number }}: {{ $i.title }}
+
+              {{ $i.body }}
+            base: '{{ .params.base }}'
+            test_cmd: '{{ .params.test_cmd }}'
+        - id: record
+          when: '{{ gt (len .steps.issues.json) 0 }}'
+          set:
+            summary: |
+              {{ .vars.summary }}#{{ (index .steps.issues.json (sub .loop.index 1)).number }}: {{ if eq .steps.develop.status "success" }}success{{ else }}failed{{ end }}
+          run: echo '{{ .vars.summary }}'
+
+  - id: report   # a successful develop run means its PR was opened
+    run: |
+      cat <<'DEVFLOW_EOF'
+      {{ if .vars.summary }}Issues (success = PR opened):
+      {{ .vars.summary }}{{ else }}No open issues found.{{ end }}
+      DEVFLOW_EOF

@@ -635,8 +635,10 @@ func (r *runner) call(ctx context.Context, s workflow.Step, res *store.StepResul
 
 // maxCallsPerTree caps the call steps executed by a run and everything it
 // calls (loops included): every call writes a full run directory. One counter
-// is shared by the whole call tree, so nesting cannot multiply the cap.
-const maxCallsPerTree = 100
+// is shared by the whole call tree, so nesting cannot multiply the cap. It is
+// sized for orchestrators that call a workflow per work item (a develop run
+// costs about 10 calls); it still stops runaway recursion.
+const maxCallsPerTree = 1000
 
 // callBudget counts the calls of one call tree.
 type callBudget struct {
