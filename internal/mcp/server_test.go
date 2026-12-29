@@ -116,6 +116,28 @@ func TestDeferWorkflowOverMCP(t *testing.T) {
 	}
 }
 
+func TestResumeRunOverMCP(t *testing.T) {
+	cs := connect(t)
+	ids := map[string]string{}
+	for wf, params := range map[string]map[string]string{"bad": {}, "ok": {"x": "hi"}} {
+		r := call(t, cs, "run_workflow", map[string]any{"workflow": wf, "params": params})
+		var run struct{ ID string }
+		b, _ := json.Marshal(r.StructuredContent)
+		must(t, json.Unmarshal(b, &run))
+		ids[wf] = run.ID
+	}
+	// a failed run is continued under its id; failing again is data, not a protocol error
+	r := call(t, cs, "resume_run", map[string]any{"run_id": ids["bad"]})
+	if r.IsError || !strings.Contains(text(r), `"status":"failed"`) || !strings.Contains(text(r), ids["bad"]) {
+		t.Errorf("resume failed run: %s", text(r))
+	}
+	for name, id := range map[string]string{"finished run": ids["ok"], "unknown run": "nope"} {
+		if r := call(t, cs, "resume_run", map[string]any{"run_id": id}); !r.IsError {
+			t.Errorf("%s: expected tool error, got %s", name, text(r))
+		}
+	}
+}
+
 func TestToolErrors(t *testing.T) {
 	cs := connect(t)
 

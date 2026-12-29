@@ -75,6 +75,42 @@ func TestStampChangesWithTheStore(t *testing.T) {
 	}
 }
 
+func TestResumable(t *testing.T) {
+	tests := []struct {
+		status string
+		stale  bool
+		want   bool
+	}{
+		{Stopped, false, true},
+		{Failed, false, true},
+		{Running, true, true},
+		{Pending, true, true},
+		{Running, false, false}, // alive: another process runs it
+		{Pending, false, false},
+		{Success, false, false},
+	}
+	for _, tt := range tests {
+		if got := (Run{Status: tt.status, Stale: tt.stale}).Resumable(); got != tt.want {
+			t.Errorf("%s stale=%v: Resumable = %v, want %v", tt.status, tt.stale, got, tt.want)
+		}
+	}
+}
+
+func TestStoppedRunRoundTripsAndIsNeverStale(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	if err := s.Save(Run{ID: "a", Workflow: "w", Status: Stopped, Vars: map[string]string{"k": "v"}, Name: "n"}); err != nil {
+		t.Fatal(err)
+	}
+	age(t, s, "a", time.Hour)
+	r, err := s.Get("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != Stopped || r.Stale || r.Vars["k"] != "v" || r.Name != "n" || !r.Resumable() {
+		t.Errorf("run = %+v", r)
+	}
+}
+
 func fakeNow(t *testing.T, at *time.Time) {
 	t.Helper()
 	old := now

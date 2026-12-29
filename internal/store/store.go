@@ -28,6 +28,8 @@ const (
 	Failed  = "failed"
 	Skipped = "skipped"
 	Waiting = "waiting" // a step asks a human and waits for the answer
+	// Stopped is a run the user stopped; its state is kept so it can be resumed.
+	Stopped = "stopped"
 )
 
 // ErrNotFound is returned when a run does not exist.
@@ -201,6 +203,13 @@ func collect(m map[string]StepResult, steps []StepResult) {
 		collect(m, s.Deferred)
 		collect(m, s.Branches)
 	}
+}
+
+// Resumable reports whether the run can be continued from its saved steps: it
+// was stopped, failed, or its process died (stale). A finished run and a run
+// that is still alive are not resumable.
+func (r Run) Resumable() bool {
+	return r.Status == Stopped || r.Status == Failed || r.Stale
 }
 
 // Step returns the latest result with the given id (inner loop steps included).

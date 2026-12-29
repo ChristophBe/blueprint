@@ -178,6 +178,8 @@ func statusIcon(s string, frame int) string {
 		return selStyle.Render("?")
 	case store.Skipped:
 		return dimStyle.Render("–")
+	case store.Stopped:
+		return dimStyle.Render("■")
 	}
 	return "○"
 }

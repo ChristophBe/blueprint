@@ -292,7 +292,7 @@ steps:
         - {id: a, run: one}
         - {id: b, run: two}
 `), nil)
-	if !errors.Is(err, context.Canceled) || run.Status != store.Failed {
+	if !errors.Is(err, context.Canceled) || run.Status != store.Stopped {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
 	for _, b := range run.Steps[0].Branches {

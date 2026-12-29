@@ -33,6 +33,9 @@ commands:
   run <workflow> [-p k=v]...   run a workflow [--json] [--quiet]
                                step progress goes to stderr (not stdout), also
                                when piped; --json and --quiet turn it off
+  resume <run-id> [--json] [--quiet]
+                               continue a stopped, failed or dead run from its
+                               saved steps (ctrl+c stops a run, it can be resumed)
   runs [--json]                list stored runs
   result <run-id> [step] [--json]  print a step's stored output (default: last step);
                                --json prints its parsed data (output_format: json);
@@ -69,6 +72,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdList(a, rest, stdout, stderr)
 	case "run":
 		return cmdRun(ctx, a, rest, stdout, stderr)
+	case "resume":
+		return cmdResume(ctx, a, rest, stdout, stderr)
 	case "runs":
 		return cmdRuns(a, rest, stdout, stderr)
 	case "result":
@@ -264,9 +269,35 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 		return 2
 	}
 	name := pos[0]
+	return runAndReport(*asJSON, *quiet, stdout, stderr, func(push func(store.Run)) (store.Run, error) {
+		return a.RunWith(ctx, name, params, push, app.WithName(*runName))
+	})
+}
 
-	push, wait := asyncUpdates(runUpdates(stderr, *asJSON || *quiet))
-	r, err := a.RunWith(ctx, name, params, push, app.WithName(*runName))
+// cmdResume continues a stopped, failed or stale run from its saved steps.
+func cmdResume(ctx context.Context, a app.App, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print JSON")
+	quiet := fs.Bool("quiet", false, "no step progress on stderr")
+	fs.BoolVar(quiet, "q", false, "same as --quiet")
+	pos, code, done := parseInterspersed(fs, args, stderr)
+	if done {
+		return code
+	}
+	if len(pos) != 1 {
+		sayln(stderr, "usage: dev-flow resume <run-id> [--json] [--quiet]")
+		return 2
+	}
+	return runAndReport(*asJSON, *quiet, stdout, stderr, func(push func(store.Run)) (store.Run, error) {
+		return a.Resume(ctx, pos[0], push)
+	})
+}
+
+// runAndReport runs begin with progress output and prints the result. It
+// returns the exit code: 2 if the run never started, 1 if it failed or was stopped.
+func runAndReport(asJSON, quiet bool, stdout, stderr io.Writer, begin func(push func(store.Run)) (store.Run, error)) int {
+	push, wait := asyncUpdates(runUpdates(stderr, asJSON || quiet))
+	r, err := begin(push)
 	wait()          // all progress is printed before the result
 	if r.ID == "" { // never started: unknown workflow, bad params, load error
 		sayln(stderr, "error:", err)
@@ -275,7 +306,7 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 	for _, w := range r.Warnings {
 		sayln(stderr, "warning:", clean(w))
 	}
-	if *asJSON {
+	if asJSON {
 		_ = printJSON(stdout, r)
 	} else {
 		printRun(stdout, r)

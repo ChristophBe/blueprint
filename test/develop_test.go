@@ -167,14 +167,19 @@ type answer struct {
 // Gates are answered like a human would from a second terminal (`dev-flow pending` / `dev-flow answer`):
 // the next entry of answers[step], or approve (approve steps) / empty (input steps) when the list is used up.
 func (p *devProject) run(answers map[string][]answer) (int, store.Run) {
-	p.t.Helper()
-	return p.runWorkflow(answers, "develop", "-p", "prompt=Add a greeting")
+	return p.execute(answers, "run", "develop", "--json", "-p", "prompt=Add a greeting")
 }
 
 // runWorkflow is run for any workflow; args are the flags after its name.
 func (p *devProject) runWorkflow(answers map[string][]answer, name string, args ...string) (int, store.Run) {
+	return p.execute(answers, append([]string{"run", name, "--json"}, args...)...)
+}
+
+// execute runs dev-flow with args (a `run` or `resume` command printing the run
+// as JSON) and answers its gates, see run.
+func (p *devProject) execute(answers map[string][]answer, args ...string) (int, store.Run) {
 	p.t.Helper()
-	cmd := exec.Command(p.bin, append([]string{"run", name, "--json"}, args...)...)
+	cmd := exec.Command(p.bin, args...)
 	cmd.Dir, cmd.Env = p.dir, p.env
 	var out, errOut strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -478,6 +483,110 @@ func TestDevelopHintFixesFailingTests(t *testing.T) {
 	if !strings.Contains(p.read("gh.log"), "pr create") {
 		t.Error("a PR must be opened")
 	}
+}
+
+// stopAtGate starts the develop workflow and interrupts it (ctrl+c) once step
+// waits for an answer. It returns the exit code and the stopped run.
+func (p *devProject) stopAtGate(step string) (int, store.Run) {
+	p.t.Helper()
+	cmd := exec.Command(p.bin, "run", "develop", "--json", "-p", "prompt=Add a greeting")
+	cmd.Dir, cmd.Env = p.dir, p.env
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Start(); err != nil {
+		p.t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	deadline := time.After(60 * time.Second)
+	answered := map[string]bool{}
+	for stopped := false; !stopped; {
+		select {
+		case err := <-done:
+			p.t.Fatalf("the run ended before %s waited: %v\n%s\n%s", step, err, out.String(), errOut.String())
+		case <-deadline:
+			_ = cmd.Process.Kill()
+			p.t.Fatalf("%s never waited\n%s", step, errOut.String())
+		case <-time.After(30 * time.Millisecond):
+		}
+		list := exec.Command(p.bin, "pending", "--json")
+		list.Dir, list.Env = p.dir, p.env
+		raw, err := list.Output()
+		if err != nil {
+			continue
+		}
+		var ps []struct {
+			RunID string `json:"run_id"`
+			Step  string `json:"step"`
+		}
+		if err := json.Unmarshal(raw, &ps); err != nil {
+			p.t.Fatalf("pending json: %v: %s", err, raw)
+		}
+		for _, w := range ps {
+			if w.Step == step {
+				stopped = true
+			} else if !answered[w.Step] { // approve the other gates on the way
+				answered[w.Step] = true
+				ans := exec.Command(p.bin, "answer", w.RunID, w.Step)
+				ans.Dir, ans.Env = p.dir, p.env
+				if o, err := ans.CombinedOutput(); err != nil {
+					p.t.Errorf("answer %s: %v %s", w.Step, err, o)
+				}
+			}
+		}
+		if stopped {
+			if err := cmd.Process.Signal(os.Interrupt); err != nil {
+				p.t.Fatal(err)
+			}
+		}
+	}
+	code := 0
+	if err := <-done; err != nil {
+		ee, ok := err.(*exec.ExitError)
+		if !ok {
+			p.t.Fatal(err)
+		}
+		code = ee.ExitCode()
+	}
+	var r store.Run
+	if err := json.Unmarshal([]byte(out.String()), &r); err != nil {
+		p.t.Fatalf("no run JSON (code %d): %v\nstdout: %s\nstderr: %s", code, err, out.String(), errOut.String())
+	}
+	return code, r
+}
+
+// Stopping keeps the worktree (the defers do not run); resuming continues at
+// the gate with the same worktree and vars, opens the PR and then cleans up.
+func TestDevelopStopAtGateThenResume(t *testing.T) {
+	p := newDevProject(t, "1", "0")
+	code, stopped := p.stopAtGate("test_hint")
+	if code != 1 || stopped.Status != store.Stopped {
+		t.Fatalf("code %d run %s (%s)", code, stopped.Status, stopped.Error)
+	}
+	if _, err := os.Stat(p.worktree(stopped)); err != nil {
+		t.Fatalf("the worktree must stay when a run is stopped: %v", err)
+	}
+	if gh := strings.ReplaceAll(p.read("gh.log"), "auth status\n", ""); gh != "" {
+		t.Errorf("no PR before the resume: %q", gh)
+	}
+
+	code, r := p.execute(map[string][]answer{"test_hint": {{text: "touch ok.txt, the human hint"}}}, "resume", stopped.ID, "--json")
+	if code != 0 || r.Status != store.Success || r.ID != stopped.ID {
+		t.Fatalf("resume: code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	if got := git(t, p.origin, "branch", "--list", "feature/*"); !strings.Contains(got, "feature/add-greeting") {
+		t.Errorf("branch not pushed: %q", got)
+	}
+	if gh := p.read("gh.log"); !strings.Contains(gh, "pr create") {
+		t.Errorf("the PR was not opened: %s", gh)
+	}
+	if _, err := os.Stat(p.worktree(r)); !os.IsNotExist(err) {
+		t.Errorf("worktree must be removed by the re-registered cleanup (%v)", err)
+	}
+	if wt := git(t, p.dir, "worktree", "list"); strings.Count(wt, "\n") != 0 {
+		t.Errorf("worktrees left:\n%s", wt)
+	}
+	p.assertMainUntouched()
 }
 
 func TestDevelopNoHintGivesUpAndKeepsWorktree(t *testing.T) {

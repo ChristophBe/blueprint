@@ -10,8 +10,8 @@ import (
 // against these bindings, the help bar and the full-help overlay render them.
 type keyMap struct {
 	// global (no overlay open)
-	Quit, Help, New, Cancel, Rerun, NextWait, PrevWait, Reopen key.Binding
-	Filter, Status                                             key.Binding
+	Quit, Help, New, Cancel, Rerun, Resume, NextWait, PrevWait, Reopen key.Binding
+	Filter, Status                                                     key.Binding
 	// focus
 	FocusNext, FocusPrev, FocusLeft, FocusRight key.Binding
 	// lists and scrolling
@@ -34,6 +34,7 @@ func newKeyMap() keyMap {
 		New:        bind("n", "n", "new run"),
 		Cancel:     bind("x ctrl+x", "x", "cancel run"),
 		Rerun:      bind("r", "r", "rerun"),
+		Resume:     bind("R", "R", "resume run"),
 		NextWait:   bind("]", "]", "next gate"),
 		PrevWait:   bind("[", "[", "prev gate"),
 		Reopen:     bind("a", "a", "answer gate"),
@@ -83,7 +84,7 @@ func allKeys() ctxKeys {
 	return ctxKeys{full: [][]key.Binding{
 		{k.FocusNext, k.FocusPrev, k.FocusLeft, k.FocusRight, k.Up, k.Down},
 		{k.PageUp, k.PageDown, k.Top, k.Bottom, k.Toggle, k.Full, k.Follow},
-		{k.New, k.Rerun, k.Cancel, k.Filter, k.Status},
+		{k.New, k.Rerun, k.Resume, k.Cancel, k.Filter, k.Status},
 		{k.NextWait, k.PrevWait, k.Reopen, k.Help, k.Quit},
 	}}
 }
@@ -104,7 +105,7 @@ func (m Model) helpKeys() ctxKeys {
 	var ctx []key.Binding
 	switch m.focus {
 	case focusRuns:
-		ctx = []key.Binding{k.Up, k.Down, k.Filter, k.Status, k.Rerun, k.Cancel}
+		ctx = []key.Binding{k.Up, k.Down, k.Filter, k.Status, k.Rerun, k.Resume, k.Cancel}
 	case focusSteps:
 		ctx = []key.Binding{k.Up, k.Down, k.Toggle, k.Full, k.Follow}
 	default:

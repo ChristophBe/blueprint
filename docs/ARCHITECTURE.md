@@ -22,7 +22,7 @@ result so later steps, the user and AI tools can use it. Three front ends share 
 | `internal/engine` | Runs steps sequentially, renders templates, saves after every change, stops at the first failure. |
 | `internal/executor` | Runs one command with `sh -c` (stdin, extra env, cancellation). |
 | `internal/store` | Reads/writes runs as JSON. |
-| `internal/mcp` | Exposes `list_workflows`, `run_workflow` (returns at the end or the first wait), `get_run`, `list_runs`, `get_result`, `list_pending`, `answer_step`. |
+| `internal/mcp` | Exposes `list_workflows`, `run_workflow` (returns at the end or the first wait), `resume_run` (same return behaviour), `get_run`, `list_runs`, `get_result`, `list_pending`, `answer_step`. |
 | `internal/ui` | One Bubble Tea session: three focusable panes (runs, steps, output) and modal overlays. `model.go` is the session, focus and background runs, `keys.go` the key bindings (one set for the handlers, the help bar and the help overlay), `palette.go`/`form.go`/`gate.go`/`overlay.go` the overlays, `view*.go` the rendering. |
 
 ## Flow of a run
@@ -56,14 +56,37 @@ result so later steps, the user and AI tools can use it. Three front ends share 
    A step's `set_name` renames the run (`runner.setName`) unless the run was started with a name override.
 5. A failing step stops the run (`failed`, later steps stay `pending`) unless it has
    `allow_failure`. The run is always returned and stored.
+6. When the context is cancelled (ctrl+c, TUI cancel) the run ends as `stopped`, not `failed`, and
+   its defers do not run, see "Stop and resume".
+
+## Stop and resume
+The save point is the snapshot every step already writes to `run.json` (steps, `vars`, `var_data`,
+name), so there is no extra storage. A run is *resumable* (`store.Run.Resumable`) when it is
+`stopped`, `failed` or stale (its process died); a finished run and a run that is alive elsewhere
+are not.
+
+- **Stop.** If the cancellation ends the run (the error is a kill or `context.Canceled` and the
+  context is done), `engine.Run` stores it as `stopped` and skips the defers, leaving them
+  `pending`: in `develop` the cleanup defer would remove the worktree the resume needs. A second
+  ctrl+c is still handled by `engine.WithAbort`, but only matters for defers that run after a
+  failure. Defers inside a loop iteration or parallel branch still unwind with their own scope.
+- **Resume.** `Engine.Resume` (via `App.Resume`, `dev-flow resume`, the TUI `R` key and the MCP tool
+  `resume_run`) continues the stored run under the same id, keeping vars, `var_data` and the name.
+  It refuses a `success` run and a workflow whose step ids no longer match the run. Granularity is
+  the top-level step: steps that are `success` or `skipped` (or failed with `allow_failure`) are
+  kept; the first unfinished step and everything after it run again from their start, including a
+  cut-off `loop`, `parallel` or `call` step (a called child run is left as stored, the call
+  starts a new one). Defer steps are registered again, so the cleanup still runs at the end. A
+  `waiting` gate asks its question again; an old answer is cleared.
+- Re-run steps run twice, so they should be idempotent (see `docs/TEMPLATES.md`).
 
 ## Human gates (`input` / `approve`)
 A gate renders its question, saves the step as `waiting` (with `kind`, `question`, `default`) and
 polls for an answer. Answers are files, `.dev-flow/runs/<run>/answers/<step>.json`, written
 atomically by `app.Answer` (via `store.PutAnswer`) and consumed by the engine (`store.TakeAnswer`), so
 the TUI, `dev-flow answer` in another terminal and the MCP server all use the same path. A stale
-answer is cleared when the question is asked; cancelling the run ends the wait. A run whose
-process died cannot be resumed, its waiting step stays as stored.
+answer is cleared when the question is asked; cancelling the run ends the wait and stops the run.
+A run whose process died is stale; it can be resumed, which asks the question again.
 
 ## Calling workflows (`call`)
 A `call` step runs the target through a fresh `Engine.Run` (the `Resolver` looks it up among the
@@ -76,7 +99,8 @@ Static checks (`workflow.ValidateCalls`, run by `Load`) reject unknown targets a
 `maxCallDepth` and the call budget shared by the whole call tree (`MaxCallsPerTree`, overridable
 per engine with `Engine.CallLimit` in tests) are the runtime backstops; how an orchestrator is sized
 against the cap is in [TEMPLATES.md](TEMPLATES.md). A child records its caller in `Run.Parent`; if the parent's process dies the
-child is left as stored (nothing stops it).
+child is left as stored (nothing stops it). Resuming the parent runs the call step again as a new
+child; the old child is not continued.
 
 ## The TUI session
 Each started workflow runs in its own goroutine and streams run snapshots over a channel; every

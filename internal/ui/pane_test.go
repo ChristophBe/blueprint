@@ -240,6 +240,10 @@ func TestFilterRunsByTextAndStatus(t *testing.T) {
 	if got := d.model().visible(); len(got) != 1 {
 		t.Errorf("success filter: %v", got)
 	}
+	d.typ("s") // stopped
+	if got := d.model().visible(); len(got) != 0 {
+		t.Errorf("stopped filter: %v", got)
+	}
 	d.typ("s") // all again
 	if len(d.model().visible()) != 3 {
 		t.Error("s must cycle back to all")

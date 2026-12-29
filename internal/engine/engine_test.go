@@ -409,7 +409,7 @@ func TestLoopStopsOnCancel(t *testing.T) {
 	ex := &scriptExec{fn: func(call, int) (string, error) { cancel(); return "", nil }}
 	w := wf(t, "name: w\nsteps: [{id: l, loop: {max: 5, steps: [{id: a, run: r}]}}]")
 	run, err := Engine{Exec: ex, Store: &memStore{}}.Run(ctx, w, nil)
-	if !errors.Is(err, context.Canceled) || run.Status != store.Failed || len(ex.calls) != 1 {
+	if !errors.Is(err, context.Canceled) || run.Status != store.Stopped || len(ex.calls) != 1 {
 		t.Fatalf("run = %+v err = %v calls = %d", run, err, len(ex.calls))
 	}
 }
@@ -718,7 +718,7 @@ func TestGateCancelWhileWaiting(t *testing.T) {
 			}
 		}}
 	run, err := e.Run(ctx, wf(t, "name: w\nsteps: [{id: g, approve: 'ok?'}]"), nil)
-	if !errors.Is(err, context.Canceled) || run.Status != store.Failed {
+	if !errors.Is(err, context.Canceled) || run.Status != store.Stopped {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
 	if g, _ := run.Step("g"); g.Status != store.Failed {

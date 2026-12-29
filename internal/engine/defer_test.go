@@ -96,20 +96,43 @@ func TestDeferRunsAfterFailureAndSkipsUnreached(t *testing.T) {
 	}
 }
 
-func TestDeferRunsAfterCancel(t *testing.T) {
+// A stopped run keeps its defers pending: they would remove what a resume needs.
+func TestStopSkipsDefers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	var deferCtxErr error
 	ex := &scriptExec{ctxFn: func(ctx context.Context, c call) (string, error) {
 		if c.command == "work" {
 			cancel()
-		} else { // the deferred "cleanup": it must not see the cancellation
-			deferCtxErr = ctx.Err()
 		}
 		return "", nil
 	}}
 	w := wf(t, "name: w\nsteps:\n  - {id: d, defer: {steps: [{id: c, run: cleanup}]}}\n  - {id: a, run: work}\n  - {id: b, run: more}")
 	run, err := Engine{Exec: ex, Store: &memStore{}}.Run(ctx, w, nil)
-	if !errors.Is(err, context.Canceled) || run.Status != store.Failed {
+	if !errors.Is(err, context.Canceled) || run.Status != store.Stopped {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	if got := strings.Join(cmds(ex), ","); got != "work" {
+		t.Errorf("cmds = %s, the defer must not run", got)
+	}
+	if run.Steps[0].Status != store.Pending || run.Steps[0].Deferred[0].Status != store.Pending {
+		t.Errorf("defer = %+v, want it left pending", run.Steps[0])
+	}
+}
+
+// A failed run still runs its defers detached from the cancellation.
+func TestDeferRunsAfterFailureDuringCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var deferCtxErr error
+	ex := &scriptExec{ctxFn: func(ctx context.Context, c call) (string, error) {
+		if c.command == "work" {
+			cancel()
+			return "", errors.New("boom")
+		}
+		deferCtxErr = ctx.Err() // the deferred "cleanup": it must not see the cancellation
+		return "", nil
+	}}
+	w := wf(t, "name: w\nsteps:\n  - {id: d, defer: {steps: [{id: c, run: cleanup}]}}\n  - {id: a, run: work}")
+	run, err := Engine{Exec: ex, Store: &memStore{}}.Run(ctx, w, nil)
+	if err == nil || run.Status != store.Failed {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
 	if got := strings.Join(cmds(ex), ","); got != "work,cleanup" || deferCtxErr != nil {
@@ -665,7 +688,8 @@ func TestSecondInterruptAbortsHungDefer(t *testing.T) {
 	ex := &scriptExec{ctxFn: func(ctx context.Context, c call) (string, error) {
 		if c.command == "work" {
 			cancel() // first ctrl+c
-			return "", nil
+			// a failing step: after a plain cancel the run is stopped and runs no defers
+			return "", errors.New("boom")
 		}
 		go func() { time.Sleep(20 * time.Millisecond); abortNow() }() // second ctrl+c
 		<-ctx.Done()
@@ -692,7 +716,8 @@ func TestSecondInterruptAbortsAllRemainingDefers(t *testing.T) {
 	ex := &scriptExec{ctxFn: func(ctx context.Context, c call) (string, error) {
 		if c.command == "work" {
 			cancel() // first ctrl+c
-			return "", nil
+			// a failing step: after a plain cancel the run is stopped and runs no defers
+			return "", errors.New("boom")
 		}
 		go func() { time.Sleep(20 * time.Millisecond); abortNow() }() // second ctrl+c
 		<-ctx.Done()

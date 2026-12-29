@@ -126,7 +126,7 @@ steps:
     set: {wt: '{{ .run.dir }}/worktree'}
     run: git worktree add -b '{{ .vars.branch }}' '{{ .run.dir }}/worktree' 'origin/{{ .params.base }}'
 
-  - id: cleanup   # runs when the workflow ends, also after a failure or ctrl+c; only registered once the worktree exists
+  - id: cleanup   # runs when the workflow ends, also after a failure (not after ctrl+c: a stopped run keeps its worktree for `dev-flow resume`); only registered once the worktree exists
     defer:
       steps:
         - id: remove_worktree   # the branch stays: it is pushed and the PR points at it

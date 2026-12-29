@@ -614,10 +614,10 @@ func TestCallStepAfterCancelledChild(t *testing.T) {
 	// the gate is shown (and saved) before the child first looks for an answer
 	run, _ := Engine{Exec: &fakeExec{}, Store: st, Answers: cancelOnTake{cancel}, Poll: time.Millisecond, Resolver: resolverOf(callee)}.Run(ctx, caller, nil)
 	s := run.Steps[0]
-	if run.Status != store.Failed || s.Status != store.Failed || s.CallGate != nil || s.CallWaiting != "" || s.Call == "" {
+	if run.Status != store.Stopped || s.Status != store.Failed || s.CallGate != nil || s.CallWaiting != "" || s.Call == "" {
 		t.Errorf("call step = %+v run %s", s, run.Status)
 	}
-	if child, _ := savedRun(st, s.Call); child.Status != store.Failed {
+	if child, _ := savedRun(st, s.Call); child.Status != store.Stopped {
 		t.Errorf("child status = %s", child.Status)
 	}
 }

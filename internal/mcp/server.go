@@ -64,6 +64,15 @@ func NewServer(ctx context.Context, a app.App) *sdk.Server {
 			return nil, run, err
 		})
 
+	sdk.AddTool(s, &sdk.Tool{Name: "resume_run", Description: "Continue a stopped, failed or stale run from its saved steps. " +
+		"Finished steps are kept; the first unfinished step and the ones after it run again. Returns like run_workflow."},
+		func(_ context.Context, _ *sdk.CallToolRequest, in runIDIn) (*sdk.CallToolResult, any, error) {
+			run, err := follow(ctx, func(push func(store.Run)) (store.Run, error) {
+				return a.Resume(ctx, in.RunID, push)
+			})
+			return nil, run, err
+		})
+
 	sdk.AddTool(s, &sdk.Tool{Name: "get_run", Description: "Get one run with all step results"},
 		func(_ context.Context, _ *sdk.CallToolRequest, in runIDIn) (*sdk.CallToolResult, any, error) {
 			run, err := a.Get(in.RunID)
@@ -103,16 +112,25 @@ func NewServer(ctx context.Context, a app.App) *sdk.Server {
 // startRun runs a workflow in the background (until ctx ends) and returns its
 // latest state once it has finished or a step waits for an answer.
 func startRun(ctx context.Context, a app.App, name, runName string, params map[string]string) (store.Run, error) {
+	return follow(ctx, func(push func(store.Run)) (store.Run, error) {
+		return a.RunWith(ctx, name, params, push, app.WithName(runName))
+	})
+}
+
+// follow runs begin in the background and returns the latest state it pushed
+// once the run has finished or a step waits for an answer. begin returns a
+// zero run when the run never started.
+func follow(ctx context.Context, begin func(push func(store.Run)) (store.Run, error)) (store.Run, error) {
 	events := make(chan store.Run, 64)
 	startErr := make(chan error, 1)
 	go func() {
 		defer close(events)
-		run, err := a.RunWith(ctx, name, params, func(r store.Run) {
+		run, err := begin(func(r store.Run) {
 			select {
 			case events <- r:
 			case <-ctx.Done():
 			}
-		}, app.WithName(runName))
+		})
 		if run.ID == "" && err != nil { // never started: unknown workflow, bad params
 			startErr <- err
 		}

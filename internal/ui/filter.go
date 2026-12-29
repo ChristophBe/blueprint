@@ -10,7 +10,7 @@ import (
 )
 
 // statusFilters are the values of the `s` key, in cycling order.
-var statusFilters = []string{"all", "running", "waiting", "failed", "success"}
+var statusFilters = []string{"all", "running", "waiting", "failed", "success", "stopped"}
 
 // statusOf is the status a run is filtered by: waiting is a live run with an
 // open question, otherwise the run's own status.
