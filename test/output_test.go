@@ -13,7 +13,7 @@ name: noisy
 description: prints a lot
 steps:
   - id: one
-    run: 'echo first; printf "evil\x1b[31mred\x1b[0m\rcr\n"; echo second'
+    run: 'echo first; printf "evil\033[31mred\033[0m\rcr\n"; echo second'
   - id: two
     run: echo last-line
 `
