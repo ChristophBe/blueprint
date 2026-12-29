@@ -1,9 +1,8 @@
 {{ define "main" }}
-<section class="hero grid-bg">
+<section class="hero">
   <div class="wrap">
-    <img class="hero-logo" src="{{ "brand/logo.svg" | relURL }}" alt="" width="96" height="96">
-    <h1>blueprint</h1>
-    <p class="lead">Fixed workflows for AI CLIs and shell commands. Define them once in YAML, run them from a TUI, the CLI, or let an AI tool drive them over MCP.</p>
+    <h1>Fixed workflows for AI CLIs and shell commands.</h1>
+    <p class="lead">Define them once in YAML, then run them from a TUI, the CLI, or let an AI tool drive them over MCP.</p>
     <div class="cta">
       <a class="btn primary" href="{{ "docs/templates/" | relURL }}">Read the docs</a>
       <a class="btn" href="{{ site.Params.repo }}">View on GitHub</a>
@@ -22,7 +21,7 @@ cd blueprint &amp;&amp; make build
 </section>
 
 <section class="wrap sample">
-  <h2>A workflow</h2>
+  <h2>Example</h2>
   {{ highlight `name: fix-bug
 description: Reproduce, fix and verify a bug
 params:
