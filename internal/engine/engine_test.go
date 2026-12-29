@@ -200,6 +200,7 @@ steps:
 // envs) and decides the result with fn(call, 1-based call number), or with
 // ctxFn when the test needs the context (deadlines, cancellation).
 type scriptExec struct {
+	mu    sync.Mutex // parallel branches call Exec at the same time
 	calls []call
 	envs  [][]string
 	fn    func(c call, n int) (string, error)
@@ -208,15 +209,18 @@ type scriptExec struct {
 
 func (s *scriptExec) Exec(ctx context.Context, command, stdin string, env []string) (string, error) {
 	c := call{command, stdin}
+	s.mu.Lock()
 	s.calls = append(s.calls, c)
 	s.envs = append(s.envs, env)
+	n := len(s.calls)
+	s.mu.Unlock()
 	if s.ctxFn != nil {
 		return s.ctxFn(ctx, c)
 	}
 	if s.fn == nil {
 		return "", nil
 	}
-	return s.fn(c, len(s.calls))
+	return s.fn(c, n)
 }
 
 func runWith(t *testing.T, ex Executor, yaml string, params map[string]string) (store.Run, error) {

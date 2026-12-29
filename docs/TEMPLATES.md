@@ -323,8 +323,9 @@ An orchestrator is a workflow that loops over work items and `call`s another wor
   hours. Only `wait` and `defer` have their own time limits.
 - While the process runs, it keeps signalling that it is alive, so a quiet run (a long agent step, a gate
   nobody answered yet) is not reported as stale. A run with no sign of life for a while is shown as stale.
-- A run whose process died cannot be resumed and nothing continues an orchestrator after a crash:
-  start it again. Its children stay as stored (see [Calling workflows](#calling-workflows-call)).
+- A run whose process died is shown as stale and can be resumed from its last saved step with
+  `blueprint resume`. Nothing resumes it automatically after a crash, and an orchestrator's children stay
+  as stored (see [Calling workflows](#calling-workflows-call)).
 - A run and everything it calls may execute 2500 calls together. This is the
   one place with the worked example: one `develop` run is at most about 25 calls (itself, its 5
   `develop-*` child calls, a retry of `develop-publish` and 13 `develop-commit` calls, with every loop at
