@@ -1,6 +1,5 @@
-{{- /* Section header. Args: eyebrow, title, lead (optional), align ("center" or empty). */ -}}
+{{- /* Section header. Args: title, lead (optional), align ("center" or empty). */ -}}
 <header class="sec-head{{ if eq .align "center" }} sec-head--center{{ end }}">
-  <p class="eyebrow">{{ .eyebrow }}</p>
   <h2>{{ .title }}</h2>
   {{ with .lead }}<p class="lead">{{ . }}</p>{{ end }}
 </header>
