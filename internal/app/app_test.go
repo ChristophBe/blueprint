@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 func project(t *testing.T) App {
 	t.Helper()
 	dir := t.TempDir()
-	wd := filepath.Join(dir, ".dev-flow", "workflows")
+	wd := filepath.Join(dir, ".blueprint", "workflows")
 	must(t, os.MkdirAll(wd, 0o755))
 	y := `
 name: demo
@@ -68,7 +68,7 @@ func TestErrors(t *testing.T) {
 		t.Error("unknown step should fail")
 	}
 	// broken template in project surfaces from Workflows
-	must(t, os.WriteFile(filepath.Join(a.Dir, ".dev-flow", "workflows", "bad.yaml"), []byte("name: x"), 0o644))
+	must(t, os.WriteFile(filepath.Join(a.Dir, ".blueprint", "workflows", "bad.yaml"), []byte("name: x"), 0o644))
 	if _, err := a.Workflows(); err == nil {
 		t.Error("expected load error")
 	}
@@ -79,7 +79,7 @@ func TestErrors(t *testing.T) {
 
 func TestFailedStepStillReturnsRun(t *testing.T) {
 	a := project(t)
-	must(t, os.WriteFile(filepath.Join(a.Dir, ".dev-flow", "workflows", "fail.yaml"),
+	must(t, os.WriteFile(filepath.Join(a.Dir, ".blueprint", "workflows", "fail.yaml"),
 		[]byte("name: fail\nsteps: [{id: x, run: 'exit 4'}]"), 0o644))
 	run, err := a.Run(context.Background(), "fail", nil, nil)
 	if err == nil || run.Status != "failed" || run.ID == "" {
@@ -90,7 +90,7 @@ func TestFailedStepStillReturnsRun(t *testing.T) {
 func gateProject(t *testing.T) App {
 	t.Helper()
 	a := App{Dir: t.TempDir(), Poll: time.Millisecond}
-	wd := filepath.Join(a.Dir, ".dev-flow", "workflows")
+	wd := filepath.Join(a.Dir, ".blueprint", "workflows")
 	must(t, os.MkdirAll(wd, 0o755))
 	must(t, os.WriteFile(filepath.Join(wd, "gated.yaml"), []byte(`
 name: gated
@@ -184,7 +184,7 @@ func TestResumeAStoppedRunAtItsGate(t *testing.T) {
 
 func TestResumeAFailedRunKeepsFinishedSteps(t *testing.T) {
 	a := project(t)
-	must(t, os.WriteFile(filepath.Join(a.Dir, ".dev-flow", "workflows", "flaky.yaml"),
+	must(t, os.WriteFile(filepath.Join(a.Dir, ".blueprint", "workflows", "flaky.yaml"),
 		[]byte("name: flaky\nsteps:\n  - {id: first, run: 'echo $$'}\n  - {id: second, run: 'cat ready'}"), 0o644))
 	run, err := a.Run(context.Background(), "flaky", nil, nil)
 	if err == nil || run.Status != store.Failed {
@@ -280,7 +280,7 @@ func TestConcurrentResumesOfAStaleRun(t *testing.T) {
 // before the first, although Waiting() only reports the first.
 func TestAnswerSecondOfTwoWaitingGates(t *testing.T) {
 	a := App{Dir: t.TempDir(), Poll: time.Millisecond}
-	wd := filepath.Join(a.Dir, ".dev-flow", "workflows")
+	wd := filepath.Join(a.Dir, ".blueprint", "workflows")
 	must(t, os.MkdirAll(wd, 0o755))
 	must(t, os.WriteFile(filepath.Join(wd, "two.yaml"), []byte(`
 name: two

@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/app"
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/app"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // A run started like the TUI does (app.Run, no name override) whose run_name
@@ -16,7 +16,7 @@ import (
 // under the run's header.
 func TestAppRunCarriesRunNameWarningForTUI(t *testing.T) {
 	a := app.App{Dir: t.TempDir()}
-	wd := filepath.Join(a.Dir, ".dev-flow", "workflows")
+	wd := filepath.Join(a.Dir, ".blueprint", "workflows")
 	if err := os.MkdirAll(wd, 0o755); err != nil {
 		t.Fatal(err)
 	}

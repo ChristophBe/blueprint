@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/store"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 func TestStructuredNullOutputFails(t *testing.T) {

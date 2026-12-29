@@ -11,12 +11,12 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/ChristophBe/dev-flow/internal/app"
+	"github.com/ChristophBe/blueprint/internal/app"
 )
 
 func TestGetResultData(t *testing.T) {
 	dir := t.TempDir()
-	wd := filepath.Join(dir, ".dev-flow", "workflows")
+	wd := filepath.Join(dir, ".blueprint", "workflows")
 	must(t, os.MkdirAll(wd, 0o755))
 	y := "name: data\nsteps:\n  - id: j\n    run: |\n      echo '{\"n\": 12345678901234567890}'\n    output_format: json\n  - {id: plain, run: echo hi}\n"
 	must(t, os.WriteFile(filepath.Join(wd, "data.yaml"), []byte(y), 0o644))

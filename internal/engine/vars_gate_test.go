@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // set works on input and approve steps: .steps.<id>.output is the answer.

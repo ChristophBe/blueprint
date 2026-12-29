@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-const modulePath = "github.com/ChristophBe/dev-flow"
+const modulePath = "github.com/ChristophBe/blueprint"
 
 // pkgInfo is one parsed and type-checked non-test package.
 type pkgInfo struct {

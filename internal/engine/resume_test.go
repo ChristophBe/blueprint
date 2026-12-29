@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // stopAt returns an executor that cancels the run (a user stop) when it is asked

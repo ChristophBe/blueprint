@@ -7,7 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // twoGates is a model with two live runs that both wait: "second" (selected,
@@ -131,7 +131,7 @@ func TestQuitConfirmationOverGateDockReturnsToDock(t *testing.T) {
 	tm, _ := twoGates(t)
 	// ctrl+c in the dock asks to quit
 	tm, _ = tm.Update(kCtrlC)
-	if v := tm.View(); !strings.Contains(v, "Quit dev-flow?") {
+	if v := tm.View(); !strings.Contains(v, "Quit blueprint?") {
 		t.Fatalf("view:\n%s", v)
 	}
 	tm, _ = tm.Update(runes("n"))

@@ -508,7 +508,7 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 		}
 	}
 	if v.inDefer && (unsafeRunRef(s.Run) || unsafeRunRef(s.Dir)) {
-		return fmt.Errorf("step %q: do not use {{.run.error}} (or .run as a whole) in a shell command (it is not quoted and can inject code); use \"$DEV_FLOW_RUN_ERROR\"", s.ID)
+		return fmt.Errorf("step %q: do not use {{.run.error}} (or .run as a whole) in a shell command (it is not quoted and can inject code); use \"$BLUEPRINT_RUN_ERROR\"", s.ID)
 	}
 	if s.Defer != nil {
 		return v.deferStep(s, visible, inLoop)

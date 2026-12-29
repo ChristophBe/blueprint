@@ -9,7 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 // palette is the workflow picker: a filter field, the matching workflows and
@@ -138,7 +138,7 @@ func (p *palette) view(_ Model, w, h int) []string {
 	p.in.Width = max(w-4, 4)
 	lines := []string{titleStyle.Render("▌ Start a workflow"), p.in.View(), ""}
 	if len(p.all) == 0 {
-		return append(lines, dimStyle.Render("No workflows found in .dev-flow/workflows/"))
+		return append(lines, dimStyle.Render("No workflows found in .blueprint/workflows/"))
 	}
 	if len(p.matches) == 0 {
 		return append(lines, errStyle.Render("no workflow matches “"+p.in.Value()+"”"))

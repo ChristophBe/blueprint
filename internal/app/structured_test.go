@@ -20,7 +20,7 @@ steps:
   - id: plain
     run: echo hi
 `
-	must(t, os.WriteFile(filepath.Join(a.Dir, ".dev-flow", "workflows", "data.yaml"), []byte(y), 0o644))
+	must(t, os.WriteFile(filepath.Join(a.Dir, ".blueprint", "workflows", "data.yaml"), []byte(y), 0o644))
 	run, err := a.Run(context.Background(), "data", nil, nil)
 	if err != nil {
 		t.Fatal(err)

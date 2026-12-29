@@ -6,7 +6,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // stepsBlock is the steps pane with its title line.
@@ -21,9 +21,9 @@ func (m Model) stepsBlock(w, h int) []string {
 // emptyState is what the steps pane shows while no run is selected.
 func (m Model) emptyState() []string {
 	if len(m.workflows) == 0 {
-		return []string{dimStyle.Render("No workflows found in .dev-flow/workflows/")}
+		return []string{dimStyle.Render("No workflows found in .blueprint/workflows/")}
 	}
-	lines := []string{titleStyle.Render("dev-flow"), ""}
+	lines := []string{titleStyle.Render("blueprint"), ""}
 	if len(m.runs) > 0 {
 		lines = append(lines, dimStyle.Render("No run matches the filter."))
 	} else {

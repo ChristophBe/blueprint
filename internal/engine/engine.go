@@ -20,8 +20,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/store"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 // Executor runs one shell command.
@@ -180,13 +180,13 @@ func (r *runner) warn(msg string) {
 const defaultDeferTimeout = 10 * time.Minute
 
 // maxRunErrorLen caps the run error exposed to defers (.run.error and
-// DEV_FLOW_RUN_ERROR). An executor error can embed command output; a single
+// BLUEPRINT_RUN_ERROR). An executor error can embed command output; a single
 // environment string over ~128KB makes exec fail with E2BIG, and the cleanup
 // would never run. The full text stays in the stored run.
 const maxRunErrorLen = 32 << 10
 
 // outcome is how the scope that ended turned out; defer bodies see it as
-// .run.status, .run.error and the DEV_FLOW_RUN_* env vars.
+// .run.status, .run.error and the BLUEPRINT_RUN_* env vars.
 type outcome struct{ status, err string }
 
 // scope is the workflow, one loop iteration or one running defer body. It
@@ -359,10 +359,10 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 		e.budget = &callBudget{limit: cmp.Or(e.CallLimit, MaxCallsPerTree)}
 	}
 	r := &runner{Engine: e, run: &run, env: []string{
-		"DEV_FLOW_RUN_ID=" + run.ID, "DEV_FLOW_RUN_DIR=" + e.Store.Dir(run.ID),
+		"BLUEPRINT_RUN_ID=" + run.ID, "BLUEPRINT_RUN_DIR=" + e.Store.Dir(run.ID),
 	}}
 	if e.parent != "" {
-		r.env = append(r.env, "DEV_FLOW_PARENT_RUN_ID="+e.parent)
+		r.env = append(r.env, "BLUEPRINT_PARENT_RUN_ID="+e.parent)
 	}
 	// The name is rendered after run.ID is set (`.run.id` is available in run_name)
 	// and before the first r.save(), so the stored run carries it from the start.
@@ -1480,7 +1480,7 @@ func (r *runner) exec(ctx context.Context, wf workflow.Workflow, s workflow.Step
 	}
 	env := r.env
 	if o := sc.outcome; o != nil { // the outcome as env vars, which are safe to use in a shell
-		env = append(env[:len(env):len(env)], "DEV_FLOW_RUN_STATUS="+o.status, "DEV_FLOW_RUN_ERROR="+o.err)
+		env = append(env[:len(env):len(env)], "BLUEPRINT_RUN_STATUS="+o.status, "BLUEPRINT_RUN_ERROR="+o.err)
 	}
 	if se, ok := r.Exec.(StreamExecutor); ok {
 		lo := &liveOutput{r: r, res: res}

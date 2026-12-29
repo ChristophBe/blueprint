@@ -1,0 +1,137 @@
+name: develop-ci
+description: Wait for the GitHub Actions checks of a pushed branch, let an agent fix failures (3 rounds), ask a human for a hint. Part of `develop`.
+# Called by `develop` after the PR was opened. Needs gh (logged in) and git. Fails when CI is still red and no hint is given.
+params:
+  dir: {required: true}        # git worktree (trusted: it is inserted into shell commands)
+  branch: {required: true}     # the pushed branch (sanitised by `develop`, it is inserted into shell commands)
+  prompt: {required: true}     # the task, as context for the agent
+  test_cmd: {default: make test}
+
+agent: 'claude -p --no-session-persistence --permission-mode acceptEdits --allowedTools "Skill Bash(git:*) Bash(go:*) Bash(make:*)"'
+
+# Waits for the GitHub Actions checks of the PR (exit code of `gh pr checks --watch`: 0 = green).
+# Right after the push no checks are registered yet, so it waits for them to show up; a repository
+# without CI reports "no checks" and counts as green. BLUEPRINT_CI_POLL is the poll interval in seconds.
+x-ci-check: &ci_check |
+  BR='{{ .params.branch }}'
+  POLL="${BLUEPRINT_CI_POLL:-10}"
+  n=0
+  while [ "$n" -lt 12 ]; do
+    out=$(gh pr checks "$BR" 2>&1)
+    case "$out" in *"no checks reported"*) n=$((n+1)); sleep "$POLL" ;; *) break ;; esac
+  done
+  case "$out" in *"no checks reported"*) echo "no CI checks reported for $BR"; exit 0 ;; esac
+  gh pr checks "$BR" --watch --interval "$POLL" 2>&1
+
+# Output of the failed Actions jobs of the current commit.
+x-ci-logs: &ci_logs |
+  BR='{{ .params.branch }}'
+  for id in $(gh run list --branch "$BR" --commit "$(git rev-parse HEAD)" --status failure --json databaseId --jq '.[].databaseId'); do
+    echo "=== failed run $id ==="
+    gh run view "$id" --log-failed 2>&1 | tail -c 6000
+  done
+
+steps:
+  - id: ci_loop   # wait for the GitHub Actions checks, let the agent fix failures, at most 3 rounds
+    allow_failure: true   # still red after the rounds: ci_recheck decides
+    loop:
+      max: 3
+      until: '{{ eq .steps.ci_check.status "success" }}'
+      steps:
+        - id: ci_check
+          description: 'CI round {{ .loop.index }}/{{ .loop.max }}'
+          dir: '{{ .params.dir }}'
+          allow_failure: true
+          timeout: 45m
+          run: *ci_check
+        - id: ci_logs
+          when: '{{ ne .steps.ci_check.status "success" }}'
+          dir: '{{ .params.dir }}'
+          allow_failure: true
+          retry: {max: 2, delay: 2s, backoff: exponential}
+          run: *ci_logs
+        - id: fix_ci
+          when: '{{ ne .steps.ci_check.status "success" }}'
+          dir: '{{ .params.dir }}'
+          timeout: 30m
+          prompt: |
+            /blueprint-implement The GitHub Actions checks of the pull request fail. Fix the code so they pass, then run
+            `{{ .params.test_cmd }}` (and `make lint` if the Makefile has that target). Do not commit and do not push.
+            Task: {{ .params.prompt }}
+            Checks:
+            {{ .steps.ci_check.output | trunc -3000 }}
+            Logs of the failed jobs:
+            {{ .steps.ci_logs.output | trunc -8000 }}
+        - id: commit_ci   # Conventional Commits message from the diff, see commit.yaml
+          when: '{{ ne .steps.ci_check.status "success" }}'
+          call: commit
+          with:
+            dir: '{{ .params.dir }}'
+            task: '{{ .params.prompt }}'
+            hint: 'a fix for failing CI checks'
+        - id: push_ci
+          when: '{{ ne .steps.ci_check.status "success" }}'
+          dir: '{{ .params.dir }}'
+          retry: {max: 3, delay: 2s, backoff: exponential, max_delay: 30s}
+          run: git push 2>&1
+
+  - id: ci_recheck   # the last round pushed a fix: look at its result too
+    when: '{{ ne .steps.ci_check.status "success" }}'
+    dir: '{{ .params.dir }}'
+    allow_failure: true
+    timeout: 45m
+    run: *ci_check
+
+  - id: ci_logs_hint
+    when: '{{ eq .steps.ci_recheck.status "failed" }}'
+    dir: '{{ .params.dir }}'
+    allow_failure: true
+    retry: {max: 2, delay: 2s, backoff: exponential}
+    run: *ci_logs
+
+  - id: ci_hint   # CI is still red after the automatic rounds: ask for a hint, empty = give up
+    when: '{{ eq .steps.ci_recheck.status "failed" }}'
+    input: |
+      The GitHub Actions checks still fail after {{ .steps.ci_loop.iterations }} fix rounds:
+      {{ .steps.ci_recheck.output | trunc -2000 }}
+      {{ .steps.ci_logs_hint.output | trunc -3000 }}
+
+      Give the agent a hint for one more try (empty = give up and keep the worktree):
+
+  - id: fix_ci_hint
+    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
+    dir: '{{ .params.dir }}'
+    timeout: 30m
+    prompt: |
+      /blueprint-implement The GitHub Actions checks of the pull request still fail. A human gave this hint:
+      {{ .steps.ci_hint.output }}
+      Task: {{ .params.prompt }}
+      Checks:
+      {{ .steps.ci_recheck.output | trunc -3000 }}
+      Logs of the failed jobs:
+      {{ .steps.ci_logs_hint.output | trunc -8000 }}
+      Fix the code so they pass, then run `{{ .params.test_cmd }}`. Do not commit and do not push.
+
+  - id: commit_ci_hint   # Conventional Commits message from the diff, see commit.yaml
+    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
+    call: commit
+    with:
+      dir: '{{ .params.dir }}'
+      task: '{{ .params.prompt }}'
+      hint: 'a fix for failing CI checks, made after a human hint'
+
+  - id: push_ci_hint
+    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
+    dir: '{{ .params.dir }}'
+    retry: {max: 3, delay: 2s, backoff: exponential, max_delay: 30s}
+    run: git push 2>&1
+
+  - id: ci_final   # hard gate after a hint
+    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
+    dir: '{{ .params.dir }}'
+    timeout: 45m
+    run: *ci_check
+
+  - id: ci_give_up   # no hint: the run fails, the parent's cleanup defer keeps the worktree
+    when: '{{ and (eq .steps.ci_recheck.status "failed") (eq (.steps.ci_hint.output | trim) "") }}'
+    run: echo "CI is red and no hint was given."; exit 1

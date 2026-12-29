@@ -1,0 +1,39 @@
+name: develop-plan
+description: Plan a task with a read-only agent; a human approves the plan or sends feedback (3 drafts). Output is the plan. Part of `develop`.
+# Called by `develop`. The approval is answered on this run (`blueprint pending`, or in the TUI on the parent run).
+params:
+  prompt: {required: true}   # what to build or fix
+
+x-read-only-agent: &ro 'claude -p --no-session-persistence --permission-mode plan --allowedTools "Skill"'
+
+steps:
+  - id: plan_loop   # nothing is built before a human approves the plan; feedback goes to the next draft
+    loop:
+      max: 3
+      until: '{{ eq .steps.approve_plan.status "success" }}'
+      steps:
+        - id: plan
+          description: 'Plan, draft {{ .loop.index }}/{{ .loop.max }}'
+          agent: *ro
+          timeout: 15m
+          retry: {max: 2, delay: 5s}   # a failed agent call is not a rejected plan
+          prompt: |
+            /blueprint-plan You are planning a change to the repository in the current directory.
+            Task: {{ .params.prompt }}
+            {{- if .steps.approve_plan.output }}
+            Your previous plan was rejected. Previous plan:
+            {{ .steps.plan.output }}
+            Feedback to address:
+            {{ .steps.approve_plan.output }}
+            {{- end }}
+            Explore the code as needed, then output a concise numbered implementation plan
+            (files to change, tests to add). Do not change any files.
+        - id: approve_plan
+          allow_failure: true   # a rejection sends the feedback back to the planner
+          approve: |
+            Approve this plan? Enter = approve, or type feedback to have it revised.
+
+            {{ .steps.plan.output }}
+
+  - id: plan_out   # the output of this workflow: the last draft (agent output, so single-quoted, never a heredoc)
+    run: printf '%s\n' '{{ replace "'" `'\''` (.steps.plan.output | trim) }}'

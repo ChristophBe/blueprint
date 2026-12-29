@@ -15,9 +15,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/exp/teatest"
 
-	"github.com/ChristophBe/dev-flow/internal/app"
-	"github.com/ChristophBe/dev-flow/internal/store"
-	"github.com/ChristophBe/dev-flow/internal/ui"
+	"github.com/ChristophBe/blueprint/internal/app"
+	"github.com/ChristophBe/blueprint/internal/store"
+	"github.com/ChristophBe/blueprint/internal/ui"
 )
 
 const flow = `
@@ -51,15 +51,15 @@ steps:
       until: '{{ eq .steps.check.status "success" }}'
       steps:
         - id: attempt
-          run: echo "attempt {{.loop.index}}" >> "$DEV_FLOW_RUN_DIR/log.txt"
+          run: echo "attempt {{.loop.index}}" >> "$BLUEPRINT_RUN_DIR/log.txt"
         - id: check
-          run: test "$(wc -l < "$DEV_FLOW_RUN_DIR/log.txt")" -ge {{.params.passes_at}}
+          run: test "$(wc -l < "$BLUEPRINT_RUN_DIR/log.txt")" -ge {{.params.passes_at}}
           allow_failure: true
   - id: skipped_when_ok
     when: '{{ ne .steps.check.status "success" }}'
     run: echo unreachable
   - id: report
-    run: cat "$DEV_FLOW_RUN_DIR/log.txt"
+    run: cat "$BLUEPRINT_RUN_DIR/log.txt"
 `
 
 const neverPasses = `
@@ -99,7 +99,7 @@ var badLoops = map[string]string{
 func projectWith(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
-	wd := filepath.Join(dir, ".dev-flow", "workflows")
+	wd := filepath.Join(dir, ".blueprint", "workflows")
 	if err := os.MkdirAll(wd, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -117,8 +117,8 @@ func project(t *testing.T) string {
 
 func build(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "dev-flow")
-	if out, err := exec.Command("go", "build", "-o", bin, "../cmd/dev-flow").CombinedOutput(); err != nil {
+	bin := filepath.Join(t.TempDir(), "blueprint")
+	if out, err := exec.Command("go", "build", "-o", bin, "../cmd/blueprint").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	return bin
@@ -157,7 +157,7 @@ func TestCLI(t *testing.T) {
 		t.Errorf("second = %q", got)
 	}
 	// and it is persisted on disk where AI tools can find it
-	if _, err := os.Stat(filepath.Join(dir, ".dev-flow", "runs", r.ID, "run.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, ".blueprint", "runs", r.ID, "run.json")); err != nil {
 		t.Error(err)
 	}
 
@@ -432,7 +432,7 @@ func (s *session) quit() string {
 // cancelled state, which would otherwise race with the removal of the temp dir.
 func (s *session) settle() {
 	s.t.Helper()
-	st := store.Store{Root: filepath.Join(s.dir, ".dev-flow", "runs")}
+	st := store.Store{Root: filepath.Join(s.dir, ".blueprint", "runs")}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		runs, err := st.List()
@@ -577,7 +577,7 @@ func TestTUIGateDismissAndReopen(t *testing.T) {
 	s.typ("a")
 	s.waitFor("answer:")
 	s.keys(tea.KeyMsg{Type: tea.KeyCtrlC}) // asks to quit: the run is live
-	s.waitFor("Quit dev-flow?")
+	s.waitFor("Quit blueprint?")
 	s.quit() // confirms the quit and waits for the cancelled run to be stored
 }
 

@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 func namedProject(t *testing.T, runName string) App {
 	t.Helper()
 	a := App{Dir: t.TempDir()}
-	wd := filepath.Join(a.Dir, ".dev-flow", "workflows")
+	wd := filepath.Join(a.Dir, ".blueprint", "workflows")
 	if err := os.MkdirAll(wd, 0o755); err != nil {
 		t.Fatal(err)
 	}

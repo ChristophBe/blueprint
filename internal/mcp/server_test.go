@@ -11,14 +11,14 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/ChristophBe/dev-flow/internal/app"
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/app"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 func connect(t *testing.T) *sdk.ClientSession {
 	t.Helper()
 	dir := t.TempDir()
-	wd := filepath.Join(dir, ".dev-flow", "workflows")
+	wd := filepath.Join(dir, ".blueprint", "workflows")
 	must(t, os.MkdirAll(wd, 0o755))
 	must(t, os.WriteFile(filepath.Join(wd, "ok.yaml"), []byte("name: ok\nparams: {x: {required: true}}\nsteps: [{id: s, run: 'echo {{.params.x}}'}]"), 0o644))
 	must(t, os.WriteFile(filepath.Join(wd, "loop.yaml"), []byte("name: loop\nsteps: [{id: l, loop: {max: 2, steps: [{id: s, run: 'echo in-loop'}]}}]"), 0o644))

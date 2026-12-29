@@ -8,7 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // fixClock freezes the clock of elapsed times and returns the frozen time.
@@ -55,7 +55,7 @@ func TestStreamingUpdateFollowsRunningStepAndSetsTitle(t *testing.T) {
 	if m.runs[0].cursor != 1 {
 		t.Errorf("cursor = %d, want the running step", m.runs[0].cursor)
 	}
-	if want := "● dev-flow · develop · implement"; m.title != want {
+	if want := "● blueprint · develop · implement"; m.title != want {
 		t.Errorf("title = %q, want %q", m.title, want)
 	}
 	v := m.View()
@@ -74,19 +74,19 @@ func TestStreamingUpdateFollowsRunningStepAndSetsTitle(t *testing.T) {
 func TestTitleForWaitingAndFinished(t *testing.T) {
 	m, rv := liveModel(t, store.Run{Workflow: "w", Status: store.Running,
 		Steps: []store.StepResult{{ID: "ok?", Status: store.Waiting, Kind: "approve", Question: "go?"}}})
-	if got := m.windowTitle(); !strings.HasPrefix(got, "? dev-flow · w · waiting") {
+	if got := m.windowTitle(); !strings.HasPrefix(got, "? blueprint · w · waiting") {
 		t.Errorf("waiting title = %q", got)
 	}
 	rv.live, rv.run.Status = false, store.Success
-	if got := m.windowTitle(); got != "✓ dev-flow · w" {
+	if got := m.windowTitle(); got != "✓ blueprint · w" {
 		t.Errorf("success title = %q", got)
 	}
 	rv.run.Status = store.Failed
-	if got := m.windowTitle(); got != "✗ dev-flow · w" {
+	if got := m.windowTitle(); got != "✗ blueprint · w" {
 		t.Errorf("failed title = %q", got)
 	}
 	m.runs = nil
-	if got := m.windowTitle(); got != "dev-flow" {
+	if got := m.windowTitle(); got != "blueprint" {
 		t.Errorf("idle title = %q", got)
 	}
 }

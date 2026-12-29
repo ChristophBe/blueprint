@@ -3,7 +3,7 @@ package test
 import (
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // TestWaitPollingLoop runs a loop that polls a counter file, paced by a wait step.
@@ -18,7 +18,7 @@ steps:
       until: '{{ eq .steps.check.status "success" }}'
       steps:
         - id: check
-          run: 'echo x >> "$DEV_FLOW_RUN_DIR/count"; test "$(wc -l < "$DEV_FLOW_RUN_DIR/count")" -ge 3'
+          run: 'echo x >> "$BLUEPRINT_RUN_DIR/count"; test "$(wc -l < "$BLUEPRINT_RUN_DIR/count")" -ge 3'
           allow_failure: true
         - id: pause
           wait: 10ms

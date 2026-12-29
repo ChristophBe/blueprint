@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // TestTimeoutCancelsAStep: a step that outlives its timeout fails with a clear error, fast.
@@ -43,7 +43,7 @@ steps:
   - id: flaky
     timeout: 400ms
     retry: {max: 2, delay: 10ms}
-    run: 'echo x >> "$DEV_FLOW_RUN_DIR/count"; if [ "$(wc -l < "$DEV_FLOW_RUN_DIR/count")" -lt 3 ]; then sleep 30; fi; echo ok'
+    run: 'echo x >> "$BLUEPRINT_RUN_DIR/count"; if [ "$(wc -l < "$BLUEPRINT_RUN_DIR/count")" -lt 3 ]; then sleep 30; fi; echo ok'
 `})
 	code, r := runJSON(t, bin, dir, "retry")
 	flaky, _ := r.Step("flaky")
@@ -62,7 +62,7 @@ steps:
   - id: always
     allow_failure: ` + tolerate + `
     retry: {max: 2, delay: 10ms}
-    run: 'echo try >> "$DEV_FLOW_RUN_DIR/count"; echo "attempt $(wc -l < "$DEV_FLOW_RUN_DIR/count" | tr -d " ")"; exit 4'
+    run: 'echo try >> "$BLUEPRINT_RUN_DIR/count"; echo "attempt $(wc -l < "$BLUEPRINT_RUN_DIR/count" | tr -d " ")"; exit 4'
   - id: after
     run: echo after
 `})

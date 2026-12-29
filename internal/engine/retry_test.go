@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // flakyExec fails its first `failures` calls and then succeeds with "ok".

@@ -50,7 +50,7 @@ func TestRulesFlagViolations(t *testing.T) {
 		{"unknown package", checkLayering, "internal/new",
 			"package x", "not in allowedImports"},
 		{"forbidden import", checkLayering, "internal/engine",
-			"package x\nimport _ \"github.com/ChristophBe/dev-flow/internal/ui\"", "must not import internal/ui"},
+			"package x\nimport _ \"github.com/ChristophBe/blueprint/internal/ui\"", "must not import internal/ui"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

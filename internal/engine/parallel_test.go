@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // syncExec is a goroutine-safe Executor; fn decides what a command does.

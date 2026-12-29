@@ -1,22 +1,22 @@
 # Architecture
 
-dev-flow runs project-defined workflows (shell and AI-agent steps) and stores each step's
+blueprint runs project-defined workflows (shell and AI-agent steps) and stores each step's
 result so later steps, the user and AI tools can use it. Three front ends share one core.
 
 ```
-  TUI (internal/ui)   CLI (cmd/dev-flow)   MCP server (internal/mcp)
+  TUI (internal/ui)   CLI (cmd/blueprint)   MCP server (internal/mcp)
           \                  |                  /
                    internal/app   <- single API: Workflows, Run, Runs, Result
                          |
                    internal/engine  -- renders templates, runs steps in order
                    /      |       \
      internal/workflow  internal/executor  internal/store
-     (YAML, validation) (sh -c, stdin/env) (.dev-flow/runs/<id>/run.json)
+     (YAML, validation) (sh -c, stdin/env) (.blueprint/runs/<id>/run.json)
 ```
 
 | Package | Responsibility |
 |---------|----------------|
-| `cmd/dev-flow` | Subcommand dispatch and exit codes (0 ok, 1 failure, 2 usage). No logic. |
+| `cmd/blueprint` | Subcommand dispatch and exit codes (0 ok, 1 failure, 2 usage). No logic. |
 | `internal/app` | Wires the pieces for one project dir; the only thing front ends call. |
 | `internal/workflow` | Template types, YAML loading, validation, template functions. |
 | `internal/engine` | Runs steps sequentially, renders templates, saves after every change, stops at the first failure. |
@@ -52,7 +52,7 @@ result so later steps, the user and AI tools can use it. Three front ends share 
    marked `skipped`. The scope is passed explicitly (`scope`: registered defers, loop info and,
    inside a defer body, the shared `outcome`), so there is no hidden runner state to restore.
    Inside defers the outcome is `.run.status` / `.run.error` and the env vars
-   `DEV_FLOW_RUN_STATUS` / `DEV_FLOW_RUN_ERROR` (the error is capped at 32 KiB).
+   `BLUEPRINT_RUN_STATUS` / `BLUEPRINT_RUN_ERROR` (the error is capped at 32 KiB).
    A step's `set_name` renames the run (`runner.setName`) unless the run was started with a name override.
 6. `runner.execute` runs the step body through `runner.attempts`: up to `1 + retry.max` attempts, each
    under `context.WithTimeout` when the step has a `timeout` (a deadline error becomes
@@ -78,7 +78,7 @@ are not.
   off is stored as `pending` again, so a resume runs it instead of keeping it as an allowed failure: in `develop` the cleanup defer would remove the worktree the resume needs. A second
   ctrl+c is still handled by `engine.WithAbort`, but only matters for defers that run after a
   failure. Defers inside a loop iteration or parallel branch still unwind with their own scope.
-- **Resume.** `Engine.Resume` (via `App.Resume`, `dev-flow resume`, the TUI `R` key and the MCP tool
+- **Resume.** `Engine.Resume` (via `App.Resume`, `blueprint resume`, the TUI `R` key and the MCP tool
   `resume_run`) continues the stored run under the same id, keeping vars, `var_data` and the name.
   It claims the run with `Store.Lock`, re-reads it under the claim and saves it as `running`, then
   releases the claim: the claim is a short critical section (a lock file, taken over by renaming
@@ -98,9 +98,9 @@ are not.
 
 ## Human gates (`input` / `approve`)
 A gate renders its question, saves the step as `waiting` (with `kind`, `question`, `default`) and
-polls for an answer. Answers are files, `.dev-flow/runs/<run>/answers/<step>.json`, written
+polls for an answer. Answers are files, `.blueprint/runs/<run>/answers/<step>.json`, written
 atomically by `app.Answer` (via `store.PutAnswer`) and consumed by the engine (`store.TakeAnswer`), so
-the TUI, `dev-flow answer` in another terminal and the MCP server all use the same path. A stale
+the TUI, `blueprint answer` in another terminal and the MCP server all use the same path. A stale
 answer is cleared when the question is asked; cancelling the run ends the wait and stops the run.
 A run whose process died is stale; it can be resumed, which asks the question again.
 
@@ -133,7 +133,7 @@ dropped snapshots; the gate dock opens and closes by itself from the selected ru
 
 ## Design rules
 - `engine` depends only on small interfaces (`Executor`, `Saver`); `ui` only on `Backend`. Tests use fakes.
-- AI tools talk to dev-flow via MCP or the CLI, and dev-flow talks to AI tools by running their CLI.
+- AI tools talk to blueprint via MCP or the CLI, and blueprint talks to AI tools by running their CLI.
   Agents need no special integration: an AI step is just a command.
 - No branching or plugins. Loops, `parallel` blocks and `call` steps exist because real workflows
   need them; add anything further only when a real workflow needs it.

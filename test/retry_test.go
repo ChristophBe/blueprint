@@ -3,7 +3,7 @@ package test
 import (
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // TestRetryFlakyCommand retries a command that fails twice before it succeeds.
@@ -13,7 +13,7 @@ func TestRetryFlakyCommand(t *testing.T) {
 name: flaky
 steps:
   - id: flaky
-    run: 'echo x >> "$DEV_FLOW_RUN_DIR/count"; test "$(wc -l < "$DEV_FLOW_RUN_DIR/count")" -ge 3'
+    run: 'echo x >> "$BLUEPRINT_RUN_DIR/count"; test "$(wc -l < "$BLUEPRINT_RUN_DIR/count")" -ge 3'
     timeout: 30s
     retry: {max: 2, delay: 10ms}
 `})

@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 func callProject(t *testing.T) App {
 	t.Helper()
 	a := App{Dir: t.TempDir(), Poll: time.Millisecond}
-	wd := filepath.Join(a.Dir, ".dev-flow", "workflows")
+	wd := filepath.Join(a.Dir, ".blueprint", "workflows")
 	must(t, os.MkdirAll(wd, 0o755))
 	must(t, os.WriteFile(filepath.Join(wd, "callee.yaml"), []byte(`
 name: callee

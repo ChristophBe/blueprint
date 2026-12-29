@@ -3,7 +3,7 @@ package test
 import (
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // TestParallelBlock runs two shell steps that each wait for the other's flag
