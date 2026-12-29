@@ -364,6 +364,34 @@ steps:
   not reach logs or stderr.
 - `.steps.<id>.json` must refer to an earlier step that declares `output_format: json`; the
   workflow is rejected otherwise.
+- `output_schema` validates the parsed output (it requires `output_format: json`; the workflow is
+  rejected otherwise, and on loop, defer, parallel, wait, input and approve steps). It is a small
+  JSON-schema subset: `type` (`object`, `array`, `string`, `number`, `integer`, `boolean`),
+  `required`, `properties`, `items` and `enum`. Every `required` key must be in `properties`.
+  A failure fails the step like a parse error (`output_schema: items[2].id: expected string, got
+  number`), with the same `allow_failure` rules; the step has no data. Errors name the path, never
+  the value.
+- Condition helpers never fail on bad input, so `when`, `loop.until` and `if` can test output
+  without failing the step: `isJSON "text"` (alias `jsonValid`) is true when the text parses as
+  structured output; `hasKey map "k"` is true when a map has the key (false for other values);
+  `jsonType v` returns `object`, `array`, `string`, `number`, `boolean` or `null`.
+  Example: `when: '{{hasKey .steps.x.json "items"}}'`.
+- `.steps.<id>.valid` is true when the step succeeded. With `output_format`/`output_schema` that
+  means the output parsed and passed the schema, so a loop can retry until it is valid (the step
+  needs `allow_failure: true` so a failure does not end the run):
+
+  ```yaml
+  - id: ask
+    loop:
+      max: 3
+      until: "{{.steps.x.valid}}"
+      steps:
+        - id: x
+          prompt: Reply with {"n": <integer>}
+          output_format: json
+          output_schema: {type: object, required: [n], properties: {n: {type: integer}}}
+          allow_failure: true
+  ```
 - `set_json` is like `set`, but the rendered value must be JSON and the var holds the structured
   value, so `{{index .vars.items 0}}` or `{{.vars.cfg.name}}` work without `fromJson`. The var
   must still be declared in `vars`. A name may not be in both `set` and `set_json`. The var's

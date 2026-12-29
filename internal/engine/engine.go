@@ -534,7 +534,12 @@ func (r *runner) parseOutput(s workflow.Step, res *store.StepResult) error {
 	r.mutate(func() { out = res.Output })
 	v, perr := workflow.ParseStructured(out)
 	if perr != nil {
-		return parseError{perr}
+		return parseError{err: perr}
+	}
+	if s.OutputSchema != nil {
+		if verr := workflow.ValidateStructured(*s.OutputSchema, v); verr != nil {
+			return parseError{label: "output_schema", err: verr}
+		}
 	}
 	r.mutate(func() { res.Data = v })
 	return nil
@@ -543,9 +548,17 @@ func (r *runner) parseOutput(s workflow.Step, res *store.StepResult) error {
 // parseError is the failure of a step's output_format parsing. A step that
 // failed this way has no data, so its set and set_json are not applied (they
 // would read data that does not exist), even with allow_failure.
-type parseError struct{ err error }
+type parseError struct {
+	label string // "output_format" when empty
+	err   error
+}
 
-func (e parseError) Error() string { return "output_format: " + e.err.Error() }
+func (e parseError) Error() string {
+	if e.label == "" {
+		return "output_format: " + e.err.Error()
+	}
+	return e.label + ": " + e.err.Error()
+}
 func (e parseError) Unwrap() error { return e.err }
 
 // wait sleeps for the rendered duration of a wait step and records it as the
@@ -1364,7 +1377,10 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 		if refs.allJSON || refs.jsonStep[id] {
 			j = store.TemplateData(s.Data)
 		}
-		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations), "json": j}
+		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations), "json": j,
+			// valid: the step succeeded; with output_format a parse or schema
+			// failure fails the step, so this also means the output is valid.
+			"valid": s.Status == store.Success}
 	}
 	runInfo := map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID), "status": store.Running, "error": ""}
 	if o := sc.outcome; o != nil {

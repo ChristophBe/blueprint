@@ -84,6 +84,8 @@ type Step struct {
 	// OutputFormat "json" parses the step's output; the result is stored as
 	// the step's data and readable as .steps.<id>.json.
 	OutputFormat string `yaml:"output_format" json:"output_format,omitempty"`
+	// OutputSchema validates the parsed output (requires output_format: json).
+	OutputSchema *Schema `yaml:"output_schema" json:"output_schema,omitempty"`
 }
 
 // SetKeys returns the names in Set in sorted order.
@@ -160,6 +162,27 @@ func Funcs() template.FuncMap {
 		}
 		return v, nil
 	}
+	// Boolean helpers for when, loop.until and if: they never fail on bad
+	// input, so a condition can ask about structured output without erroring.
+	isJSON := func(v any) bool {
+		text, ok := v.(string)
+		if !ok {
+			return false
+		}
+		_, err := ParseStructured(text)
+		return err == nil
+	}
+	f["isJSON"] = isJSON
+	f["jsonValid"] = isJSON
+	f["hasKey"] = func(m any, k string) bool {
+		mm, ok := m.(map[string]any)
+		if !ok {
+			return false
+		}
+		_, ok = mm[k]
+		return ok
+	}
+	f["jsonType"] = JSONType
 	return f
 }
 
@@ -300,6 +323,14 @@ func (v *validator) step(s Step, visible map[string]bool, inLoop bool) error {
 		}
 	default:
 		return fmt.Errorf("step %q: unknown output_format %q (only \"json\")", s.ID, s.OutputFormat)
+	}
+	if s.OutputSchema != nil {
+		if s.OutputFormat != "json" {
+			return fmt.Errorf("step %q: output_schema requires output_format: json", s.ID)
+		}
+		if err := s.OutputSchema.Check(); err != nil {
+			return fmt.Errorf("step %q: output_schema: %w", s.ID, err)
+		}
 	}
 	if s.OutputFormat == "json" {
 		v.structured[s.ID] = true // before the set check: set_json may read the step's own data
