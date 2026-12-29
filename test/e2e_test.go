@@ -362,6 +362,7 @@ const tuiSize = 100
 // session is a teatest model plus everything printed so far (WaitFor consumes the stream).
 type session struct {
 	t    *testing.T
+	dir  string
 	tm   *teatest.TestModel
 	seen strings.Builder
 }
@@ -372,7 +373,7 @@ func newSession(t *testing.T, dir string) *session {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &session{t: t, tm: teatest.NewTestModel(t, m, teatest.WithInitialTermSize(tuiSize, 30))}
+	return &session{t: t, dir: dir, tm: teatest.NewTestModel(t, m, teatest.WithInitialTermSize(tuiSize, 30))}
 }
 
 func (s *session) keys(ks ...tea.KeyMsg) {
@@ -422,7 +423,28 @@ func (s *session) quit() string {
 	s.t.Helper()
 	s.keys(tea.KeyMsg{Type: tea.KeyCtrlC})
 	s.tm.WaitFinished(s.t, teatest.WithFinalTimeout(3*time.Second))
+	s.settle()
 	return s.tm.FinalModel(s.t).View()
+}
+
+// settle waits until no stored run is pending, running or waiting. Quitting
+// cancels the live runs and exits without waiting for the engine to store the
+// cancelled state, which would otherwise race with the removal of the temp dir.
+func (s *session) settle() {
+	s.t.Helper()
+	st := store.Store{Root: filepath.Join(s.dir, ".dev-flow", "runs")}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		runs, err := st.List()
+		busy := err != nil
+		for _, r := range runs {
+			busy = busy || r.Status == store.Pending || r.Status == store.Running || r.Status == store.Waiting
+		}
+		if !busy || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 var (
@@ -556,8 +578,7 @@ func TestTUIGateDismissAndReopen(t *testing.T) {
 	s.waitFor("answer:")
 	s.keys(tea.KeyMsg{Type: tea.KeyCtrlC}) // asks to quit: the run is live
 	s.waitFor("Quit dev-flow?")
-	s.keys(tea.KeyMsg{Type: tea.KeyCtrlC})
-	s.tm.WaitFinished(s.t, teatest.WithFinalTimeout(3*time.Second))
+	s.quit() // confirms the quit and waits for the cancelled run to be stored
 }
 
 // TestTUILoop: loop iterations and skipped steps are visible in the TUI.
