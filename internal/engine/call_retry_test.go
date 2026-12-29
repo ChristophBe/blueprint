@@ -72,9 +72,8 @@ func TestCallRetriesCountAgainstTheBudget(t *testing.T) {
 	callee := wf(t, "name: callee\nsteps: [{id: a, run: echo x}]")
 	caller := wf(t, "name: caller\nsteps: [{id: c, call: callee, retry: {max: 20}}]")
 	ex := &flakyExec{failures: 1000}
-	e := Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(callee), Sleep: (&sleepLog{}).sleep}
-	// the budget is shared by the whole call tree; start with two calls left
-	e.budget = &callBudget{n: maxCallsPerTree - 2}
+	// the budget is shared by the whole call tree: allow two calls only
+	e := Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(callee), Sleep: (&sleepLog{}).sleep, CallLimit: 2}
 	_, err := e.Run(context.Background(), caller, nil)
 	if err == nil || !strings.Contains(err.Error(), "calls in one call tree") || ex.calls != 2 {
 		t.Errorf("err = %v child steps = %d", err, ex.calls)

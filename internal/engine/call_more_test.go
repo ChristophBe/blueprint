@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-// ctxExec records whether the context of each command had a deadline.
-type ctxExec struct{ deadlines []bool }
+// deadlineExec records whether the context of each command had a deadline.
+type deadlineExec struct{ deadlines []bool }
 
-func (c *ctxExec) Exec(ctx context.Context, _, _ string, _ []string) (string, error) {
+func (c *deadlineExec) Exec(ctx context.Context, _, _ string, _ []string) (string, error) {
 	_, has := ctx.Deadline()
 	c.deadlines = append(c.deadlines, has)
 	return "", nil
@@ -22,7 +22,7 @@ func (c *ctxExec) Exec(ctx context.Context, _, _ string, _ []string) (string, er
 func TestStepsAndCalledRunsHaveNoTimeout(t *testing.T) {
 	callee := wf(t, "name: callee\nsteps: [{id: a, run: echo x}]")
 	caller := wf(t, "name: caller\nsteps: [{id: s, run: echo y}, {id: c, call: callee}]")
-	ex := &ctxExec{}
+	ex := &deadlineExec{}
 	if _, err := (Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(callee)}).Run(context.Background(), caller, nil); err != nil {
 		t.Fatal(err)
 	}
