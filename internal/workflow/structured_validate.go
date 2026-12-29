@@ -69,7 +69,7 @@ func (s Schema) check(path string) error {
 		if te == "object" || te == "array" || te == "unknown" {
 			return fmt.Errorf("%s: enum entry %d is %s; only strings, numbers, booleans and null can match", at, i, te)
 		}
-		if s.Type != "" && te != s.Type && !(s.Type == "integer" && te == "number" && isInteger(e)) {
+		if s.Type != "" && te != s.Type && (s.Type != "integer" || te != "number" || !isInteger(e)) {
 			return fmt.Errorf("%s: enum entry %d is %s, which contradicts type %s", at, i, te, s.Type)
 		}
 	}
@@ -155,7 +155,7 @@ func validateAt(s Schema, v any, path string) error {
 		at = "output"
 	}
 	got := JSONType(v)
-	if s.Type != "" && got != s.Type && !(s.Type == "integer" && got == "number" && isInteger(v)) {
+	if s.Type != "" && got != s.Type && (s.Type != "integer" || got != "number" || !isInteger(v)) {
 		if s.Type == "integer" && got == "number" {
 			return fmt.Errorf("%s: expected integer, got non-integer number", at)
 		}
