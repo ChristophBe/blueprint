@@ -3,10 +3,14 @@ package workflow
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Schema is a small JSON-schema subset for validating a step's structured
@@ -18,6 +22,24 @@ type Schema struct {
 	Items      *Schema           `yaml:"items" json:"items,omitempty"`
 	Enum       []any             `yaml:"enum" json:"enum,omitempty"`
 }
+
+// UnmarshalYAML rejects unknown keys, so a typo such as "require" or an
+// unsupported keyword such as "minItems" is an error instead of validating
+// nothing.
+func (s *Schema) UnmarshalYAML(n *yaml.Node) error {
+	type plain Schema
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k := n.Content[i].Value
+			if !slices.Contains(schemaKeys, k) {
+				return fmt.Errorf("line %d: unknown schema key %q (use %s)", n.Content[i].Line, k, strings.Join(schemaKeys, ", "))
+			}
+		}
+	}
+	return n.Decode((*plain)(s))
+}
+
+var schemaKeys = []string{"type", "required", "properties", "items", "enum"}
 
 var schemaTypes = []string{"object", "array", "string", "number", "integer", "boolean"}
 
@@ -41,6 +63,15 @@ func (s Schema) check(path string) error {
 	for _, k := range s.Required {
 		if _, ok := s.Properties[k]; !ok {
 			return fmt.Errorf("%s: required key %q is not in properties", at, k)
+		}
+	}
+	for i, e := range s.Enum {
+		te := JSONType(e)
+		if te == "object" || te == "array" || te == "unknown" {
+			return fmt.Errorf("%s: enum entry %d is %s; only strings, numbers, booleans and null can match", at, i, te)
+		}
+		if s.Type != "" && te != s.Type && !(s.Type == "integer" && te == "number" && isInteger(e)) {
+			return fmt.Errorf("%s: enum entry %d is %s, which contradicts type %s", at, i, te, s.Type)
 		}
 	}
 	for _, k := range sortedSchemaKeys(s.Properties) {
@@ -102,13 +133,17 @@ func isInteger(v any) bool {
 			return true // an integer beyond 64 bits
 		}
 		f, err := strconv.ParseFloat(s, 64)
-		return err == nil && f == float64(int64(f))
+		return err == nil && wholeFloat(f)
 	case float64:
-		return n == float64(int64(n))
+		return wholeFloat(n)
 	case float32:
-		return n == float32(int64(n))
+		return wholeFloat(float64(n))
 	}
 	return true
+}
+
+func wholeFloat(f float64) bool {
+	return !math.IsInf(f, 0) && !math.IsNaN(f) && math.Trunc(f) == f
 }
 
 // ValidateStructured checks a parsed value against schema. Errors name the
@@ -138,6 +173,12 @@ func validateAt(s Schema, v any, path string) error {
 		if !found {
 			return fmt.Errorf("%s: not one of the allowed values", at)
 		}
+	}
+	if (len(s.Required) > 0 || len(s.Properties) > 0) && got != "object" {
+		return fmt.Errorf("%s: expected object, got %s", at, got)
+	}
+	if s.Items != nil && got != "array" {
+		return fmt.Errorf("%s: expected array, got %s", at, got)
 	}
 	switch x := v.(type) {
 	case map[string]any:
@@ -172,9 +213,9 @@ func enumEqual(e, v any) bool {
 		return false
 	}
 	if te == "number" {
-		a, aerr := strconv.ParseFloat(fmt.Sprint(e), 64)
-		b, berr := strconv.ParseFloat(fmt.Sprint(v), 64)
-		return aerr == nil && berr == nil && a == b
+		a, aok := new(big.Rat).SetString(fmt.Sprint(e))
+		b, bok := new(big.Rat).SetString(fmt.Sprint(v))
+		return aok && bok && a.Cmp(b) == 0
 	}
 	if te == "object" || te == "array" {
 		return false
