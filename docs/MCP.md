@@ -29,7 +29,7 @@ Start it from your project directory.
 |------|-------|--------------|
 | `list_workflows` | none | Lists the project's workflows with their params. |
 | `run_workflow` | `workflow`, `params`, `name` (optional) | Starts a workflow and returns its run. |
-| `resume_run` | `run_id` | Continues a stopped, failed or stale run from its saved steps. |
+| `resume_run` | `run_id`, `fix` (optional) | Continues a stopped, failed or stale run from its saved steps. Set `fix` after editing the workflow file: finished steps must be unchanged, later ones may change. |
 | `get_run` | `run_id` | Returns one run with the result of every step. |
 | `list_runs` | none | Lists stored runs, newest first. |
 | `get_result` | `run_id`, `step` (optional) | Returns the stored output of a step (default: the last one), plus its parsed `data` when the step has `output_format: json`. |

@@ -92,7 +92,7 @@ func (b *fakeBackend) Run(ctx context.Context, name string, params map[string]st
 }
 
 // Resume continues a past run of the fake: it runs until the workflow's gate is released.
-func (b *fakeBackend) Resume(ctx context.Context, runID string, on func(store.Run)) (store.Run, error) {
+func (b *fakeBackend) Resume(ctx context.Context, runID string, _ bool, on func(store.Run)) (store.Run, error) {
 	b.mu.Lock()
 	b.resumed = append(b.resumed, runID)
 	b.mu.Unlock()

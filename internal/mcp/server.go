@@ -21,6 +21,10 @@ type (
 	runIDIn struct {
 		RunID string `json:"run_id" jsonschema:"run id"`
 	}
+	resumeIn struct {
+		RunID string `json:"run_id" jsonschema:"run id"`
+		Fix   bool   `json:"fix,omitempty" jsonschema:"continue with the workflow as it is now after it was edited; finished steps must be unchanged"`
+	}
 	resultIn struct {
 		RunID string `json:"run_id" jsonschema:"run id"`
 		Step  string `json:"step,omitempty" jsonschema:"step id, default last step"`
@@ -65,10 +69,11 @@ func NewServer(ctx context.Context, a app.App) *sdk.Server {
 		})
 
 	sdk.AddTool(s, &sdk.Tool{Name: "resume_run", Description: "Continue a stopped, failed or stale run from its saved steps. " +
-		"Finished steps are kept; the first unfinished step and the ones after it run again. Returns like run_workflow."},
-		func(_ context.Context, _ *sdk.CallToolRequest, in runIDIn) (*sdk.CallToolResult, any, error) {
+		"Finished steps are kept; the first unfinished step and the ones after it run again. Set fix after editing the workflow file to fix the failed step: " +
+		"steps that finished must be unchanged, later ones may change. Returns like run_workflow."},
+		func(_ context.Context, _ *sdk.CallToolRequest, in resumeIn) (*sdk.CallToolResult, any, error) {
 			run, err := follow(ctx, func(push func(store.Run)) (store.Run, error) {
-				return a.Resume(ctx, in.RunID, push)
+				return a.Resume(ctx, in.RunID, in.Fix, push)
 			})
 			return nil, run, err
 		})

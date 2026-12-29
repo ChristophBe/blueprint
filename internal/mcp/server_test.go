@@ -17,6 +17,13 @@ import (
 
 func connect(t *testing.T) *sdk.ClientSession {
 	t.Helper()
+	cs, _ := connectIn(t)
+	return cs
+}
+
+// connectIn also returns the directory that holds the project's workflow files.
+func connectIn(t *testing.T) (*sdk.ClientSession, string) {
+	t.Helper()
 	dir := t.TempDir()
 	wd := filepath.Join(dir, ".blueprint", "workflows")
 	must(t, os.MkdirAll(wd, 0o755))
@@ -40,7 +47,7 @@ func connect(t *testing.T) *sdk.ClientSession {
 			t.Logf("close session: %v", err)
 		}
 	})
-	return cs
+	return cs, wd
 }
 
 func call(t *testing.T, cs *sdk.ClientSession, tool string, args any) *sdk.CallToolResult {

@@ -104,6 +104,10 @@ flowchart TD
   changed since it started: finished steps (`success`, `skipped`, or `failed` with `allow_failure`)
   are kept with their results and variables, the first unfinished step and all later ones run
   again from their start, including a `loop`, `parallel` or `call` step that was cut off.
+  **Fix and continue:** after a run failed, edit the workflow file and run
+  `blueprint resume <run-id> --fix`. The steps that finished must stay exactly as they were
+  (same position, id and definition); the failed step and the ones after it may change, and
+  steps may be added or removed there. Without `--fix` an edited workflow is refused.
   **Write steps so that running them twice is safe (idempotent):** a step that was interrupted
   may have done part of its work, e.g. use `git worktree add` only if the directory is missing.
 

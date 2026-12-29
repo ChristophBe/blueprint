@@ -28,7 +28,7 @@ type Backend interface {
 	Runs() ([]store.Run, error)
 	Run(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run)) (store.Run, error)
 	Answer(runID, stepID string, a store.Answer) error
-	Resume(ctx context.Context, runID string, onUpdate func(store.Run)) (store.Run, error)
+	Resume(ctx context.Context, runID string, fix bool, onUpdate func(store.Run)) (store.Run, error)
 }
 
 type (
@@ -488,6 +488,9 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 			if msg.end.refusal != "" {
 				// refused: the run is as stored, show why
 				m.notice = "resume refused: " + msg.end.refusal
+				if strings.Contains(msg.end.refusal, "changed since") {
+					m.notice += " (use `blueprint resume --fix` to continue with the changed workflow)"
+				}
 				rv.live = false
 				rv.cancel()
 			} else {
@@ -1047,7 +1050,7 @@ func (m Model) resume() (Model, tea.Cmd) {
 	}
 	backend, id := m.backend, rv.run.ID
 	ch, result, cancel := spawn(func(ctx context.Context, send func(store.Run)) ended {
-		run, err := backend.Resume(ctx, id, send)
+		run, err := backend.Resume(ctx, id, false, send)
 		end := ended{run: run}
 		if run.ID == "" && err != nil {
 			end.refusal = err.Error()

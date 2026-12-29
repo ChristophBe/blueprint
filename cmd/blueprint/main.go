@@ -33,9 +33,11 @@ commands:
   run <workflow> [-p k=v]...   run a workflow [--json] [--quiet]
                                step progress goes to stderr (not stdout), also
                                when piped; --json and --quiet turn it off
-  resume <run-id> [--json] [--quiet]
+  resume <run-id> [--fix] [--json] [--quiet]
                                continue a stopped, failed or dead run from its
-                               saved steps (ctrl+c stops a run, it can be resumed)
+                               saved steps (ctrl+c stops a run, it can be resumed);
+                               --fix continues with the workflow as edited since
+                               (finished steps must stay unchanged)
   runs [--json]                list stored runs
   result <run-id> [step] [--json]  print a step's stored output (default: last step);
                                --json prints its parsed data (output_format: json);
@@ -277,6 +279,7 @@ func cmdRun(ctx context.Context, a app.App, args []string, stdout, stderr io.Wri
 // cmdResume continues a stopped, failed or stale run from its saved steps.
 func cmdResume(ctx context.Context, a app.App, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
+	fix := fs.Bool("fix", false, "continue with the workflow as edited since the run")
 	asJSON := fs.Bool("json", false, "print JSON")
 	quiet := fs.Bool("quiet", false, "no step progress on stderr")
 	fs.BoolVar(quiet, "q", false, "same as --quiet")
@@ -285,11 +288,11 @@ func cmdResume(ctx context.Context, a app.App, args []string, stdout, stderr io.
 		return code
 	}
 	if len(pos) != 1 {
-		sayln(stderr, "usage: blueprint resume <run-id> [--json] [--quiet]")
+		sayln(stderr, "usage: blueprint resume <run-id> [--fix] [--json] [--quiet]")
 		return 2
 	}
 	return runAndReport(*asJSON, *quiet, stdout, stderr, func(push func(store.Run)) (store.Run, error) {
-		return a.Resume(ctx, pos[0], push)
+		return a.Resume(ctx, pos[0], *fix, push)
 	})
 }
 

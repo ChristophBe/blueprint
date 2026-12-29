@@ -92,8 +92,9 @@ func findWorkflow(wfs []workflow.Workflow, name string) (workflow.Workflow, bool
 
 // Resume continues a stopped, failed or stale run from its saved steps, see
 // engine.Engine.Resume. A zero run (empty ID) means it did not restart (not
-// resumable, unknown or changed workflow).
-func (a App) Resume(ctx context.Context, runID string, onUpdate func(store.Run)) (store.Run, error) {
+// resumable, unknown or changed workflow). With fix the workflow may have
+// changed from the first unfinished step on (see engine.Engine.Fix).
+func (a App) Resume(ctx context.Context, runID string, fix bool, onUpdate func(store.Run)) (store.Run, error) {
 	prev, err := a.store().Get(runID)
 	if err != nil {
 		return store.Run{}, fmt.Errorf("resume run %s: %w", runID, err)
@@ -110,7 +111,9 @@ func (a App) Resume(ctx context.Context, runID string, onUpdate func(store.Run))
 	if !ok {
 		return store.Run{}, fmt.Errorf("unknown workflow %q", prev.Workflow)
 	}
-	return a.engine(wfs, "", onUpdate).Resume(ctx, w, prev)
+	e := a.engine(wfs, "", onUpdate)
+	e.Fix = fix
+	return e.Resume(ctx, w, prev)
 }
 
 // engine builds the engine that runs the project's workflows wfs.
