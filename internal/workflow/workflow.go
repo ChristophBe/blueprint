@@ -175,13 +175,19 @@ func Funcs() template.FuncMap {
 	f["isJSON"] = isJSON
 	f["jsonValid"] = isJSON
 	f["hasKey"] = func(m, k any) bool {
-		mm, ok := m.(map[string]any)
 		key, kok := k.(string)
-		if !ok || !kok {
+		if !kok {
 			return false
 		}
-		_, ok = mm[key]
-		return ok
+		switch mm := m.(type) {
+		case map[string]any:
+			_, ok := mm[key]
+			return ok
+		case map[string]string:
+			_, ok := mm[key]
+			return ok
+		}
+		return false
 	}
 	f["jsonType"] = JSONType
 	return f

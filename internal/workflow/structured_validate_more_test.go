@@ -156,3 +156,50 @@ func TestHasKeyNonStringArgs(t *testing.T) {
 		t.Errorf("out = %q err = %v", b.String(), err)
 	}
 }
+
+func TestHasKeyOnStringMap(t *testing.T) {
+	tm, err := template.New("t").Funcs(Funcs()).Parse(`{{hasKey .m "a"}}{{hasKey .m "b"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := tm.Execute(&b, map[string]any{"m": map[string]string{"a": "x"}}); err != nil || b.String() != "truefalse" {
+		t.Errorf("out = %q err = %v", b.String(), err)
+	}
+}
+
+func TestValidateKindBeforeEnum(t *testing.T) {
+	s := Schema{Enum: []any{"a"}, Properties: map[string]Schema{"k": {}}}
+	if err := ValidateStructured(s, "b"); err == nil || !strings.Contains(err.Error(), "expected object, got string") {
+		t.Errorf("err = %v", err)
+	}
+	// a schema without type but with required/properties rejects null
+	for _, sc := range []Schema{
+		{Required: []string{"a"}, Properties: map[string]Schema{"a": {}}},
+		{Properties: map[string]Schema{"a": {}}},
+	} {
+		if err := ValidateStructured(sc, nil); err == nil || !strings.Contains(err.Error(), "expected object, got null") {
+			t.Errorf("err = %v", err)
+		}
+	}
+}
+
+func TestEnumEqualHugeExponent(t *testing.T) {
+	for _, in := range []string{"1e999999999", "1e-999999999", "123456789012345678901234567890e999999999"} {
+		if enumEqual(1, val(t, in)) || enumEqual(0, val(t, in)) {
+			t.Errorf("%s equals a small number", in)
+		}
+		if !enumEqual(val(t, in), val(t, in)) {
+			t.Errorf("%s not equal to itself", in)
+		}
+	}
+}
+
+func TestOutputSchemaMustBeMapping(t *testing.T) {
+	for _, sc := range []string{"string", "[type, object]", "42"} {
+		_, err := Parse([]byte("name: w\nsteps:\n  - {id: a, run: x, output_format: json, output_schema: " + sc + "}\n"))
+		if err == nil {
+			t.Errorf("output_schema: %s accepted", sc)
+		}
+	}
+}
