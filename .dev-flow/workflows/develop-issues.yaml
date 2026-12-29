@@ -2,14 +2,19 @@ name: develop-issues
 description: Orchestrator - implement the open GitHub issues of a milestone or label, one develop run (and PR) per issue
 # Needs: git, gh (logged in) and claude, like `develop`. Each issue is a child `develop` run branched from origin/<base>;
 # its plan approval and other gates are answered on the child run (`dev-flow pending`). A failed issue does not stop the batch.
-# Limit: at most 50 issues per run (the literal loop max below). Issues that already have a linked PR are skipped
-# (the PR of `develop` says "Closes #N"), so run it again for the rest or after a failure; finished issues are not repeated.
+# Limit: at most 50 issues per run (the literal loop max below; `--limit 50` and the warning in `report` must match it).
+# Issues that already have a linked PR are skipped (the PR of `develop` says "Closes #N"), so run it again for the rest.
+# `-linked:pr` is the only dedup: with a `base` other than the default branch the merge does not close the issue, and an
+# issue whose PR was closed unmerged is listed (and implemented) again. A failed issue is listed again too; its retry gets
+# a new branch (-2, -3 ...) and the failed attempt's branch and worktree stay. Issues that keep failing use up the 50
+# slots: narrow or order the list with `search` (e.g. `sort:created-asc`, or `-label:wontfix`).
 # SECURITY: issue titles and bodies go into the prompt of an agent that edits files, runs commands and opens PRs.
 # Use it only where everyone who can file an issue is trusted, or narrow it with a label only maintainers can set.
 run_name: 'develop-issues: {{ .params.milestone | default .params.label | default "open issues" }}'
 params:
   milestone: {default: ""}   # only issues of this milestone (title or number)
   label: {default: ""}       # only issues with this label
+  search: {default: ""}      # more GitHub search terms: narrow or order the list, e.g. "sort:created-asc -label:wontfix"
   base: {default: main}      # branch the PRs target
   test_cmd: {default: make test}   # must pass before anything is pushed
 
@@ -19,13 +24,13 @@ steps:
   - id: issues   # a JSON array: .steps.issues.json; values are shell-quoted ('  becomes '\'')
     output_format: json
     run: >-
-      gh issue list --state open --limit 50 --search '-linked:pr' --json number,title,body
+      gh issue list --state open --limit 50 --search '-linked:pr{{ if .params.search }} {{ replace "'" `'\''` .params.search }}{{ end }}' --json number,title,body
       {{- if .params.milestone }} --milestone '{{ replace "'" `'\''` .params.milestone }}'{{ end }}
       {{- if .params.label }} --label '{{ replace "'" `'\''` .params.label }}'{{ end }}
 
   - id: each   # until is true after the last issue, so finishing is not "max iterations reached"; an empty list skips the body
     loop:
-      max: 50
+      max: 50   # the issue limit, see the header
       until: '{{ ge .loop.index (len .steps.issues.json) }}'
       steps:
         - id: develop
@@ -51,11 +56,11 @@ steps:
           set:
             summary: '{{ .vars.summary }}{{ .steps.record.output | trim }}{{ "\n" }}'
 
-  - id: report   # a successful develop run means its PR was opened
+  - id: report   # a successful develop run means its PR was opened; 50 below is the issue limit, see the header
     run: |
       cat <<'DEVFLOW_EOF'
       {{ if .vars.summary }}Issues (success = PR opened):
       {{ .vars.summary | trim }}{{ else }}No open issues found.{{ end }}
-      {{ if ge (len .steps.issues.json) 50 }}Warning: 50 issues is the limit of one run, more may be left. Run it again.
+      {{ if ge (len .steps.issues.json) 50 }}Warning: 50 issues were listed, the limit of one run, so more may be left. Run it again or narrow the list with the search param.
       {{ end -}}
       DEVFLOW_EOF
