@@ -52,6 +52,7 @@ func (s *syncExec) ran(command string) bool {
 
 // syncStore is a goroutine-safe Saver (called runs save concurrently).
 type syncStore struct {
+	noResume
 	mu    sync.Mutex
 	saves []store.Run
 }
@@ -475,6 +476,7 @@ steps:
 
 // failingStore fails every save of a run for which failWhen holds.
 type failingStore struct {
+	noResume
 	failWhen func(store.Run) bool
 }
 

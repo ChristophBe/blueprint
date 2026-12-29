@@ -75,6 +75,12 @@ func (m *memStore) Lock(id string) (func(), error) {
 	return func() { delete(m.locked, id) }, nil
 }
 
+// noResume gives fakes that never resume the Get and Lock a Saver needs.
+type noResume struct{}
+
+func (noResume) Get(string) (store.Run, error) { return store.Run{}, store.ErrNotFound }
+func (noResume) Lock(string) (func(), error)   { return func() {}, nil }
+
 // storeOf is a memStore that holds prev as its latest saved state, the
 // starting point of a Resume.
 func storeOf(prev store.Run) *memStore { return &memStore{saves: []store.Run{prev}} }

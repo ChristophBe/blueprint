@@ -65,23 +65,27 @@ name), so there is no extra storage. A run is *resumable* (`store.Run.Resumable`
 `stopped`, `failed` or stale (its process died); a finished run and a run that is alive elsewhere
 are not.
 
-- **Stop.** If the cancellation ends the run (the error is a kill or `context.Canceled` and the
-  context is done), `engine.Run` stores it as `stopped` and skips the defers, leaving them
-  `pending`: in `develop` the cleanup defer would remove the worktree the resume needs. A second
+- **Stop.** If the cancellation ends the run (every error is a kill or `context.Canceled` and the
+  context is done; a real failure next to a kill is a failure), `engine.Run` stores it as `stopped`
+  and skips the defers, leaving them `pending`. A top-level step with `allow_failure` that was cut
+  off is stored as `pending` again, so a resume runs it instead of keeping it as an allowed failure: in `develop` the cleanup defer would remove the worktree the resume needs. A second
   ctrl+c is still handled by `engine.WithAbort`, but only matters for defers that run after a
   failure. Defers inside a loop iteration or parallel branch still unwind with their own scope.
 - **Resume.** `Engine.Resume` (via `App.Resume`, `dev-flow resume`, the TUI `R` key and the MCP tool
   `resume_run`) continues the stored run under the same id, keeping vars, `var_data` and the name.
-  It claims the run with `Store.Lock` and re-reads it under the claim, so two resumes of one run
-  cannot both start. It refuses a run that is not resumable (finished, or alive elsewhere), a
+  It claims the run with `Store.Lock`, re-reads it under the claim and saves it as `running`, then
+  releases the claim: the claim is a short critical section (a lock file, taken over by renaming
+  it away once it is 30s old), and the `running` state keeps a second resume out for the rest of
+  the run. It refuses a run that is not resumable (finished, or alive elsewhere), a
   `failed` run whose defers already ran (they undid what the finished steps made) and a workflow
-  that changed since the run started (`Run.Def` is a hash of the steps, nested ones included).
+  that changed since the run started (`Run.Def` is a hash of the steps, nested ones included, and
+  of the params, vars, `run_name` and agent).
   Nothing cleans up a stopped run that is never resumed: its resources stay until removed by
   hand. Granularity is
   the top-level step: steps that are `success` or `skipped` (or failed with `allow_failure`) are
   kept; the first unfinished step and everything after it run again from their start, including a
-  cut-off `loop`, `parallel` or `call` step (a called child run is left as stored, the call
-  starts a new one). Defer steps are registered again, so the cleanup still runs at the end. A
+  cut-off `loop`, `parallel` or `call` step (the call starts a new child run; the old, stopped
+  child stays in the store as an orphan, still listed as resumable, and is not cleaned up). Defer steps are registered again, so the cleanup still runs at the end. A
   `waiting` gate asks its question again; an old answer is cleared.
 - Re-run steps run twice, so they should be idempotent (see `docs/TEMPLATES.md`).
 

@@ -40,22 +40,21 @@ type StreamExecutor interface {
 // variable so tests can turn the throttle off instead of sleeping.
 var streamInterval = 100 * time.Millisecond
 
-// Saver persists run state and tells where a run keeps its files.
+// Saver persists run state and tells where a run keeps its files. Get and Lock
+// are what Resume needs to re-read a run under a claim (store.Store implements
+// them all).
 type Saver interface {
 	Save(store.Run) error
 	Dir(id string) string
+	// Get returns the stored run.
+	Get(id string) (store.Run, error)
+	// Lock claims the run for a short critical section; the returned func
+	// releases the claim. It fails while another claim is held.
+	Lock(id string) (unlock func(), err error)
 	// Touch records that the engine of the run is alive. A run that waits at a
 	// gate or in a long step writes no state, so without the heartbeat other
 	// processes would take it for dead (stale).
 	Touch(id string) error
-}
-
-// resumeStore is a Saver that can also read a run and claim it, which Resume
-// needs (store.Store is one).
-type resumeStore interface {
-	Saver
-	Get(id string) (store.Run, error)
-	Lock(id string) (unlock func(), err error)
 }
 
 // HeartbeatEvery is how often a running engine touches its run; tests shorten it.
@@ -222,7 +221,11 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 			run.Vars[k] = v
 		}
 	}
-	run.Def = definition(wf)
+	def, err := definition(wf)
+	if err != nil {
+		return run, err
+	}
+	run.Def = def
 	return e.start(ctx, wf, run, false)
 }
 
@@ -233,21 +236,31 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 // Defers are always registered again (see restart) so cleanup still runs at the
 // end. Re-run steps should be idempotent. A zero run (empty ID) means the run
 // was refused: it is finished or alive, its defers already ran, or the
-// workflow changed. Resume claims the run, so two resumes of the same run
-// cannot both start.
+// workflow changed. Resume claims the run only while it checks it and marks it
+// running; from then on the running state keeps a second resume out. A call
+// step that was cut off runs again as a new child run; the stopped child it
+// leaves behind is not cleaned up (see docs/ARCHITECTURE.md).
 func (e Engine) Resume(ctx context.Context, wf workflow.Workflow, prev store.Run) (store.Run, error) {
-	st, ok := e.Store.(resumeStore)
-	if !ok {
-		return store.Run{}, errors.New("the run store cannot resume runs")
-	}
-	unlock, err := st.Lock(prev.ID)
+	run, err := e.claim(wf, prev)
 	if err != nil {
 		return store.Run{}, err
 	}
+	return e.start(ctx, wf, run, true)
+}
+
+// claim checks that prev can be resumed with wf and saves it as running. The
+// claim on the run is released right after that save, not when the run ends:
+// it is a short critical section (see store.Store.Lock).
+func (e Engine) claim(wf workflow.Workflow, prev store.Run) (store.Run, error) {
+	id := prev.ID
+	unlock, err := e.Store.Lock(id)
+	if err != nil {
+		return store.Run{}, fmt.Errorf("resume run %s: %w", id, err)
+	}
 	defer unlock()
 	// Re-read under the claim: another resume may have restarted the run.
-	if prev, err = st.Get(prev.ID); err != nil {
-		return store.Run{}, err
+	if prev, err = e.Store.Get(id); err != nil {
+		return store.Run{}, fmt.Errorf("resume run %s: %w", id, err)
 	}
 	if err := checkResumable(wf, prev); err != nil {
 		return store.Run{}, err
@@ -255,12 +268,11 @@ func (e Engine) Resume(ctx context.Context, wf workflow.Workflow, prev store.Run
 	run := prev.Clone()
 	run.Status, run.Error, run.Stale = store.Running, "", false
 	restart(wf.Steps, run.Steps)
-	// Saved before the claim is released: the run now shows as alive, so a
-	// second resume is refused.
+	// The run now shows as alive, so a second resume is refused.
 	if err := e.Store.Save(run); err != nil {
-		return store.Run{}, err
+		return store.Run{}, fmt.Errorf("resume run %s: %w", id, err)
 	}
-	return e.start(ctx, wf, run, true)
+	return run, nil
 }
 
 // checkResumable reports why prev cannot be resumed with wf, or nil.
@@ -280,8 +292,14 @@ func checkResumable(wf workflow.Workflow, prev store.Run) error {
 			return fmt.Errorf("run %s cannot be resumed: its defer %q already ran", prev.ID, s.ID)
 		}
 	}
-	if prev.Def != "" && prev.Def != definition(wf) {
-		return fmt.Errorf("workflow %q changed since run %s", wf.Name, prev.ID)
+	if prev.Def != "" {
+		def, err := definition(wf)
+		if err != nil {
+			return fmt.Errorf("resume run %s: %w", prev.ID, err)
+		}
+		if prev.Def != def {
+			return fmt.Errorf("workflow %q changed since run %s", wf.Name, prev.ID)
+		}
 	}
 	return nil
 }
@@ -297,11 +315,22 @@ func deferRan(res store.StepResult) bool {
 	return false
 }
 
-// definition fingerprints the steps of wf, nested steps included, so a resume
-// notices any edit to the workflow.
-func definition(wf workflow.Workflow) string {
-	b, _ := json.Marshal(wf.Steps) // plain data: cannot fail
-	return fmt.Sprintf("%x", sha256.Sum256(b))
+// definition fingerprints what a run's steps depend on: the steps (nested ones
+// included), the params and their defaults, the vars, the run name template and
+// the agent. A resume uses the stored params and vars, so it must notice an edit
+// to any of them. The description is left out: it does not change what runs.
+func definition(wf workflow.Workflow) (string, error) {
+	b, err := json.Marshal(struct {
+		Params  map[string]workflow.Param
+		Agent   string
+		RunName string
+		Vars    map[string]string
+		Steps   []workflow.Step
+	}{wf.Params, wf.Agent, wf.RunName, wf.Vars, wf.Steps})
+	if err != nil {
+		return "", fmt.Errorf("fingerprint workflow %q: %w", wf.Name, err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b)), nil
 }
 
 // finished reports whether a resumed run keeps the result of step s: it
@@ -367,7 +396,9 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 	err := r.steps(ctx, wf, wf.Steps, run.Steps, sc, resumed)
 	// A stopped run keeps its defers pending: they would remove what a resume needs.
 	stopped := err != nil && ctx.Err() != nil && isKill(err)
-	if !stopped {
+	if stopped {
+		r.mutate(func() { reopenCut(wf.Steps, run.Steps) })
+	} else {
 		err = r.unwind(ctx, wf, sc, wf.Steps, run.Steps, err)
 	}
 	stop()
@@ -390,6 +421,21 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 	}
 	r.mutate(func() { run.Status = store.Success })
 	return run, r.save()
+}
+
+// reopenCut makes the top-level step that the cancellation cut off unfinished
+// again. Steps run in order, so it is the last one that left pending. An
+// allow_failure step is stored as failed, which a resume would keep as finished.
+func reopenCut(steps []workflow.Step, results []store.StepResult) {
+	for i := len(results) - 1; i >= 0; i-- {
+		if results[i].Status == store.Pending {
+			continue
+		}
+		if steps[i].AllowFailure && results[i].Status == store.Failed {
+			results[i] = pending(steps[i : i+1])[0]
+		}
+		return
+	}
 }
 
 func pending(steps []workflow.Step) []store.StepResult {
@@ -469,6 +515,11 @@ func (r *runner) step(ctx context.Context, wf workflow.Workflow, s workflow.Step
 		return err
 	}
 	fail, err := r.settle(s, res, sc, skipped, err)
+	if !fail && err != nil && ctx.Err() != nil && isKill(err) {
+		// An allow_failure step cut off by the cancellation did not finish: the
+		// cancellation must stop the run, not be swallowed as an allowed failure.
+		fail = true
+	}
 	if uerr := r.update(); uerr != nil {
 		return uerr
 	}
@@ -1152,8 +1203,24 @@ launch:
 }
 
 // isKill reports whether err is what a step reports when cancellation stops
-// it: a context error, or a process killed by a signal.
+// it: a context error, or a process killed by a signal. For a joined error
+// every member must be a kill, so a real failure next to a cancelled sibling
+// is not taken for a stop.
 func isKill(err error) bool {
+	switch u := err.(type) {
+	case nil:
+		return false
+	case interface{ Unwrap() []error }:
+		errs := u.Unwrap()
+		for _, e := range errs {
+			if !isKill(e) {
+				return false
+			}
+		}
+		return len(errs) > 0
+	case interface{ Unwrap() error }:
+		return isKill(u.Unwrap())
+	}
 	if errors.Is(err, context.Canceled) {
 		return true
 	}
