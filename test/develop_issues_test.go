@@ -117,6 +117,12 @@ var (
 		"first\nDEVFLOW_EOF\n'; touch injected; echo '\n$(touch injected) `touch injected`\n{{ .params.base }} {{ end }} {{"}
 )
 
+// withSearch is the list call with another --search value, followed by extra arguments.
+func withSearch(search string, extra ...string) []string {
+	args := append([]string{}, issueListBase[:6]...)
+	return append(append(args, "--search", search, "--json", "number,title,body"), extra...)
+}
+
 func withArgs(extra ...string) []string {
 	return append(append([]string{}, issueListBase...), extra...)
 }
@@ -155,17 +161,17 @@ func TestDevelopIssues(t *testing.T) {
 		},
 		{
 			name: "search extends the query", args: []string{"-p", "search=sort:created-asc -label:wontfix"},
-			wantArgv:     append(append([]string{}, issueListBase[:6]...), "--search", searchBase+" sort:created-asc -label:wontfix", "--json", "number,title,body"),
+			wantArgv:     withSearch(searchBase + " sort:created-asc -label:wontfix"),
 			wantChildren: 2, wantPRs: 2, wantReport: allSuccess,
 		},
 		{
 			name: "a search with quotes stays one argument", args: []string{"-p", "search=x' $(touch injected) '"},
-			wantArgv:     append(append([]string{}, issueListBase[:6]...), "--search", searchBase+" x' $(touch injected) '", "--json", "number,title,body"),
+			wantArgv:     withSearch(searchBase + " x' $(touch injected) '"),
 			wantChildren: 2, wantPRs: 2, wantReport: allSuccess,
 		},
 		{
 			name: "template syntax in search, milestone and label is not expanded", args: []string{"-p", "search={{ .params.base }} {{", "-p", "milestone={{ end }}", "-p", "label={{ .params.test_cmd }}"},
-			wantArgv:     append(append([]string{}, issueListBase[:6]...), "--search", searchBase+" {{ .params.base }} {{", "--json", "number,title,body", "--milestone", "{{ end }}", "--label", "{{ .params.test_cmd }}"),
+			wantArgv:     withSearch(searchBase+" {{ .params.base }} {{", "--milestone", "{{ end }}", "--label", "{{ .params.test_cmd }}"),
 			wantChildren: 2, wantPRs: 2, wantReport: allSuccess,
 		},
 		{
