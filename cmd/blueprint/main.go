@@ -35,7 +35,8 @@ commands:
                                when piped; --json and --quiet turn it off
   resume <run-id> [--json] [--quiet]
                                continue a stopped, failed or dead run from its
-                               saved steps (ctrl+c stops a run, it can be resumed)
+                               saved steps (ctrl+c stops a run, it can be resumed;
+                               a failed run whose defers ran cannot)
   runs [--json]                list stored runs
   result <run-id> [step] [--json]  print a step's stored output (default: last step);
                                --json prints its parsed data (output_format: json);

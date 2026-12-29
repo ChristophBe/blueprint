@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -221,6 +222,14 @@ func (s *scriptExec) Exec(ctx context.Context, command, stdin string, env []stri
 		return "", nil
 	}
 	return s.fn(c, n)
+}
+
+// snapshot returns copies of the calls and envs so far; use it instead of
+// reading the fields while parallel branches may still be calling Exec.
+func (s *scriptExec) snapshot() ([]call, [][]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.calls), slices.Clone(s.envs)
 }
 
 func runWith(t *testing.T, ex Executor, yaml string, params map[string]string) (store.Run, error) {

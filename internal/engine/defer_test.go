@@ -17,7 +17,8 @@ import (
 // cmds lists the executed commands in order.
 func cmds(ex *scriptExec) []string {
 	var out []string
-	for _, c := range ex.calls {
+	calls, _ := ex.snapshot()
+	for _, c := range calls {
 		out = append(out, c.command)
 	}
 	return out

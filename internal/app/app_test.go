@@ -247,9 +247,11 @@ func TestResumeRefusals(t *testing.T) {
 func TestConcurrentResumesOfAStaleRun(t *testing.T) {
 	a := project(t)
 	st := a.store()
-	dead := store.Run{ID: "dead", Workflow: "demo", Params: map[string]string{"who": "Ada"}, Status: store.Running, Steps: []store.StepResult{
-		{ID: "one", Status: store.Success, Output: "hello Ada"}, {ID: "two", Status: store.Pending},
-	}}
+	// a real run carries the workflow fingerprint a resume needs; then it "dies"
+	dead, err := a.Run(context.Background(), "demo", map[string]string{"who": "Ada"}, nil)
+	must(t, err)
+	dead.ID, dead.Status = "dead", store.Running
+	dead.Steps[1] = store.StepResult{ID: "two", Status: store.Pending}
 	must(t, st.Save(dead))
 	old := time.Now().Add(-time.Hour)
 	must(t, os.Chtimes(filepath.Join(st.Dir("dead"), "run.json"), old, old))

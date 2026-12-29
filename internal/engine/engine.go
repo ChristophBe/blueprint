@@ -267,6 +267,7 @@ func (e Engine) claim(wf workflow.Workflow, prev store.Run) (store.Run, error) {
 	}
 	run := prev.Clone()
 	run.Status, run.Error, run.Stale = store.Running, "", false
+	run.Owner = store.NewID() // an engine that was paused, not dead, loses the run (see save)
 	restart(wf.Steps, run.Steps)
 	// The run now shows as alive, so a second resume is refused.
 	if err := e.Store.Save(run); err != nil {
@@ -292,14 +293,15 @@ func checkResumable(wf workflow.Workflow, prev store.Run) error {
 			return fmt.Errorf("run %s cannot be resumed: its defer %q already ran", prev.ID, s.ID)
 		}
 	}
-	if prev.Def != "" {
-		def, err := definition(wf)
-		if err != nil {
-			return fmt.Errorf("resume run %s: %w", prev.ID, err)
-		}
-		if prev.Def != def {
-			return fmt.Errorf("workflow %q changed since run %s", wf.Name, prev.ID)
-		}
+	if prev.Def == "" {
+		return fmt.Errorf("run %s cannot be resumed: it has no workflow fingerprint (stored by an older version)", prev.ID)
+	}
+	def, err := definition(wf)
+	if err != nil {
+		return fmt.Errorf("resume run %s: %w", prev.ID, err)
+	}
+	if prev.Def != def {
+		return fmt.Errorf("workflow %q changed since run %s", wf.Name, prev.ID)
 	}
 	return nil
 }
@@ -451,13 +453,26 @@ func pending(steps []workflow.Step) []store.StepResult {
 	return out
 }
 
-// save stores a snapshot of the run and notifies OnUpdate.
+// errTakenOver is returned by save once another engine has resumed the run.
+var errTakenOver = errors.New("run was resumed by another process")
+
+// save stores a snapshot of the run and notifies OnUpdate. It refuses to write
+// once the stored run has another Owner: a resume took the run over while this
+// engine was paused (laptop sleep, SIGSTOP), so it must not overwrite it. The
+// check and the write are not atomic; the window is a single save.
 func (r *runner) save() error {
 	r.notify.Lock()
 	defer r.notify.Unlock()
 	r.mu.Lock()
 	snap := r.run.Clone()
 	r.mu.Unlock()
+	switch stored, err := r.Store.Get(snap.ID); {
+	case errors.Is(err, store.ErrNotFound): // first save
+	case err != nil:
+		return err
+	case stored.Owner != snap.Owner:
+		return errTakenOver
+	}
 	if err := r.Store.Save(snap); err != nil {
 		return err
 	}

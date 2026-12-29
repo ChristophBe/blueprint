@@ -86,7 +86,12 @@ are not.
   the run. It refuses a run that is not resumable (finished, or alive elsewhere), a
   `failed` run whose defers already ran (they undid what the finished steps made) and a workflow
   that changed since the run started (`Run.Def` is a hash of the steps, nested ones included, and
-  of the params, vars, `run_name` and agent).
+  of the params, vars, `run_name` and agent; a run without `Def` is refused too). A resume stores a new
+  `Run.Owner`; `runner.save` compares it with the stored one, so an engine that was only paused (stale
+  means no heartbeat for 60s, not dead) stops with an error instead of overwriting the resumed run. The
+  step it was running when it woke up still finishes; the check and the write are not atomic.
+  A run with a `defer` step that failed on its own has already unwound, so it cannot be resumed; only a
+  `stopped` run (ctrl+c) keeps its defers pending.
   Nothing cleans up a stopped run that is never resumed: its resources stay until removed by
   hand. Granularity is
   the top-level step: steps that are `success` or `skipped` (or failed with `allow_failure`) are

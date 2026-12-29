@@ -140,6 +140,10 @@ type Run struct {
 	// Def fingerprints the workflow steps the run started with; a resume is
 	// refused when the workflow changed since.
 	Def string `json:"def,omitempty"`
+	// Owner is set by a resume to a new token. An engine that sees another
+	// owner in the stored run has been taken over (it was paused, not dead) and
+	// must stop writing.
+	Owner string `json:"owner,omitempty"`
 }
 
 // Heartbeat timing: a running engine touches the run's alive file every
