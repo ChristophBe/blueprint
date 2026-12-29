@@ -373,14 +373,14 @@ steps:
   the value.
 - Condition helpers never fail on bad input, so `when`, `loop.until` and `if` can test output
   without failing the step: `isJSON "text"` (alias `jsonValid`) is true when the text parses as
-  structured output; `hasKey map "k"` is true when a map has the key (false for other values);
+  structured output; `hasKey map "k"` is true when a map (`map[string]any` or `map[string]string`, such as `.vars`) has the key (false for other values);
   `jsonType v` returns `object`, `array`, `string`, `number`, `boolean` or `null`.
   Example: `when: '{{hasKey .steps.x.json "items"}}'`.
-- `.steps.<id>.valid` is true when the step succeeded, so it is also true for a step without
-  `output_format`, and false for a failed, skipped or not yet run step (the key is always present
-  for every step, so conditions never fail on it). With `output_format`/`output_schema` that
-  means the output parsed and passed the schema, so a loop can retry until it is valid (the step
-  needs `allow_failure: true` so a failure does not end the run):
+- `.steps.<id>.valid` is true only when the step succeeded and declares `output_format`, so its
+  output parsed and passed `output_schema`. It is false for a step without `output_format`, and
+  for a failed, skipped or not yet run step (the key is always present for every step, so
+  conditions never fail on it). A loop can retry until it is valid (the step needs
+  `allow_failure: true` so a failure does not end the run):
 
   ```yaml
   - id: ask

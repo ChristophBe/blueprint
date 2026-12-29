@@ -1378,9 +1378,10 @@ func (r *runner) render(text string, sc *scope) (string, error) {
 			j = store.TemplateData(s.Data)
 		}
 		steps[id] = map[string]any{"output": s.Output, "status": s.Status, "iterations": len(s.Iterations), "json": j,
-			// valid: the step succeeded; with output_format a parse or schema
-			// failure fails the step, so this also means the output is valid.
-			"valid": s.Status == store.Success}
+			// valid: the step succeeded and its output was checked, i.e. it
+			// declares output_format (a parse or schema failure fails the step
+			// and leaves no data). Always false without output_format.
+			"valid": s.Status == store.Success && s.Data != nil}
 	}
 	runInfo := map[string]string{"id": r.run.ID, "dir": r.Store.Dir(r.run.ID), "status": store.Running, "error": ""}
 	if o := sc.outcome; o != nil {

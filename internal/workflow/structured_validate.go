@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"math/big"
 	"slices"
 	"sort"
 	"strconv"
@@ -162,6 +161,12 @@ func validateAt(s Schema, v any, path string) error {
 		}
 		return fmt.Errorf("%s: expected %s, got %s", at, s.Type, got)
 	}
+	if (len(s.Required) > 0 || len(s.Properties) > 0) && got != "object" {
+		return fmt.Errorf("%s: expected object, got %s", at, got)
+	}
+	if s.Items != nil && got != "array" {
+		return fmt.Errorf("%s: expected array, got %s", at, got)
+	}
 	if len(s.Enum) > 0 {
 		found := false
 		for _, e := range s.Enum {
@@ -173,12 +178,6 @@ func validateAt(s Schema, v any, path string) error {
 		if !found {
 			return fmt.Errorf("%s: not one of the allowed values", at)
 		}
-	}
-	if (len(s.Required) > 0 || len(s.Properties) > 0) && got != "object" {
-		return fmt.Errorf("%s: expected object, got %s", at, got)
-	}
-	if s.Items != nil && got != "array" {
-		return fmt.Errorf("%s: expected array, got %s", at, got)
 	}
 	switch x := v.(type) {
 	case map[string]any:
@@ -213,12 +212,41 @@ func enumEqual(e, v any) bool {
 		return false
 	}
 	if te == "number" {
-		a, aok := new(big.Rat).SetString(fmt.Sprint(e))
-		b, bok := new(big.Rat).SetString(fmt.Sprint(v))
-		return aok && bok && a.Cmp(b) == 0
+		return numEqual(fmt.Sprint(e), fmt.Sprint(v))
 	}
 	if te == "object" || te == "array" {
 		return false
 	}
 	return e == v
+}
+
+// numEqual compares two decimal numbers without big arithmetic: the text of v
+// comes from a command's output, and an exponent like 1e999999999 must not cost
+// memory or time. Integers compare exactly; anything else compares as float64,
+// and a number out of float64 range equals nothing but identical text.
+func numEqual(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ia, aerr := strconv.ParseInt(a, 10, 64)
+	ib, berr := strconv.ParseInt(b, 10, 64)
+	if aerr == nil && berr == nil {
+		return ia == ib
+	}
+	fa, aok := finiteFloat(a)
+	fb, bok := finiteFloat(b)
+	return aok && bok && fa == fb
+}
+
+// finiteFloat parses s, refusing values that overflow or underflow to zero.
+func finiteFloat(s string) (float64, bool) {
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, false
+	}
+	mantissa, _, _ := strings.Cut(strings.ToLower(s), "e")
+	if f == 0 && strings.ContainsAny(mantissa, "123456789") {
+		return 0, false
+	}
+	return f, true
 }
