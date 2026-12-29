@@ -53,7 +53,7 @@ func TestResumeContinuesAStoppedRun(t *testing.T) {
 
 	ex2 := &scriptExec{}
 	var seen []store.Run
-	e := Engine{Exec: ex2, Store: &memStore{}, OnUpdate: func(r store.Run) { seen = append(seen, r) }}
+	e := Engine{Exec: ex2, Store: storeOf(prev), OnUpdate: func(r store.Run) { seen = append(seen, r) }}
 	run, err := e.Resume(context.Background(), wf(t, resumeFlow), prev)
 	if err != nil || run.Status != store.Success || run.Error != "" {
 		t.Fatalf("run = %+v err = %v", run, err)
@@ -80,8 +80,9 @@ func TestResumeContinuesAStoppedRun(t *testing.T) {
 }
 
 func TestResumeFailedRunRerunsFailedAndLaterSteps(t *testing.T) {
+	plain := "name: w\nsteps: [{id: a, run: one}, {id: b, run: two}, {id: z, run: three}]"
 	ex := &fakeExec{fail: map[string]error{"two": errors.New("exit status 1")}}
-	prev, err := Engine{Exec: ex, Store: &memStore{}}.Run(context.Background(), wf(t, resumeFlow), nil)
+	prev, err := Engine{Exec: ex, Store: &memStore{}}.Run(context.Background(), wf(t, plain), nil)
 	if err == nil || prev.Status != store.Failed {
 		t.Fatalf("run = %+v err = %v", prev, err)
 	}
@@ -89,7 +90,7 @@ func TestResumeFailedRunRerunsFailedAndLaterSteps(t *testing.T) {
 		t.Fatalf("z = %+v, want it unreached", z)
 	}
 	ex2 := &fakeExec{}
-	run, err := Engine{Exec: ex2, Store: &memStore{}}.Resume(context.Background(), wf(t, resumeFlow), prev)
+	run, err := Engine{Exec: ex2, Store: storeOf(prev)}.Resume(context.Background(), wf(t, plain), prev)
 	if err != nil || run.Status != store.Success {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
@@ -97,7 +98,7 @@ func TestResumeFailedRunRerunsFailedAndLaterSteps(t *testing.T) {
 	for _, c := range ex2.calls {
 		got = append(got, c.command)
 	}
-	if strings.Join(got, ",") != "two,three,cleanup" {
+	if strings.Join(got, ",") != "two,three" {
 		t.Errorf("calls = %v", got)
 	}
 }
@@ -119,7 +120,7 @@ func TestResumeAtAGateTakesTheAnswer(t *testing.T) {
 	// the question is asked again (an old answer is cleared) and answered now
 	box := newBox()
 	ex := &fakeExec{}
-	run, err := Engine{Exec: ex, Store: &memStore{}, Answers: box, Poll: time.Millisecond,
+	run, err := Engine{Exec: ex, Store: storeOf(prev), Answers: box, Poll: time.Millisecond,
 		OnUpdate: func(r store.Run) {
 			if w, ok := r.Waiting(); ok {
 				box.put(w.ID, store.Answer{Text: "bob"})
@@ -152,7 +153,7 @@ func TestResumeStartsAnUnfinishedLoopAgain(t *testing.T) {
 		t.Fatalf("run = %+v", prev)
 	}
 	ex2 := &scriptExec{}
-	run, err := Engine{Exec: ex2, Store: &memStore{}}.Resume(context.Background(), wf(t, yaml), prev)
+	run, err := Engine{Exec: ex2, Store: storeOf(prev)}.Resume(context.Background(), wf(t, yaml), prev)
 	if err != nil || run.Status != store.Success {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
@@ -179,14 +180,14 @@ func TestResumeRefusals(t *testing.T) {
 		prev store.Run
 		want string
 	}{
-		{"finished run", ok, "already finished"},
+		{"finished run", ok, "cannot be resumed"},
 		{"step renamed", renamed, "changed"},
 		{"step count", shorter, "changed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ex := &fakeExec{}
-			run, err := Engine{Exec: ex, Store: &memStore{}}.Resume(context.Background(), wf(t, resumeFlow), tt.prev)
+			run, err := Engine{Exec: ex, Store: storeOf(tt.prev)}.Resume(context.Background(), wf(t, resumeFlow), tt.prev)
 			if err == nil || !strings.Contains(err.Error(), tt.want) || run.ID != "" || len(ex.calls) != 0 {
 				t.Errorf("run = %+v err = %v calls = %v", run, err, ex.calls)
 			}

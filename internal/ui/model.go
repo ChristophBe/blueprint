@@ -141,6 +141,7 @@ type runView struct {
 	dismissed string          // identity (gateID) of the question whose dock was closed with esc
 	follow    bool            // the cursor tracks the step that is running
 	collapsed map[string]bool // step paths whose children are hidden
+	refusal   *string         // why a resume was refused; set before the run's events end
 }
 
 // watching is true for a run another process is executing: it comes from the
@@ -472,7 +473,15 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 	case doneMsg:
 		if rv := m.find(msg.key); rv != nil {
-			rv.finish()
+			if rv.refusal != nil && *rv.refusal != "" {
+				// refused: the run is as stored, show why
+				m.notice = "resume refused: " + *rv.refusal
+				rv.live = false
+				rv.cancel()
+			} else {
+				rv.finish()
+			}
+			rv.refusal = nil
 			m.fixSel()
 		}
 	case tea.KeyMsg:
@@ -893,7 +902,7 @@ func (m *Model) askCancel() {
 	}
 	m.push(&confirm{
 		title: "Cancel run?",
-		text:  runLabel(rv.run, nil) + " is still running. Cancelling stops it. Stopping can be resumed.",
+		text:  runLabel(rv.run, nil) + " is still running. Cancelling stops it; you can resume it later with R.",
 		yes:   func(*Model) tea.Cmd { rv.stop(); return nil },
 	})
 }
@@ -1028,20 +1037,18 @@ func (m Model) resume() (Model, tea.Cmd) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := make(chan store.Run, 64)
-	backend, prev := m.backend, rv.run
+	backend, id := m.backend, rv.run.ID
+	refusal := new(string) // written before ch is closed, read after: no race
 	go func() {
 		defer close(ch)
 		send := dropOldestSender(ctx, ch)
-		if run, err := backend.Resume(ctx, prev.ID, send); run.ID == "" && err != nil {
-			prev.Error = err.Error() // refused: show why, keep the stored state
-			if prev.Status == store.Running || prev.Status == store.Pending {
-				prev.Status = store.Failed
-			}
-			send(prev)
+		if run, err := backend.Resume(ctx, id, send); run.ID == "" && err != nil {
+			*refusal = err.Error()
 		}
 	}()
-	rv.events, rv.cancel, rv.live, rv.cancelled, rv.follow = ch, cancel, true, false, true
-	rv.run.Status, rv.run.Error, rv.run.Stale = store.Running, "", false
+	// rv.run stays as stored until the engine's first snapshot arrives; a
+	// refusal is shown as a notice (see doneMsg) and changes nothing.
+	rv.events, rv.cancel, rv.live, rv.cancelled, rv.follow, rv.refusal = ch, cancel, true, false, true, refusal
 	m.statusFilter, m.filtering, m.full = 0, false, false
 	m.fq.SetValue("")
 	m.focus = focusSteps

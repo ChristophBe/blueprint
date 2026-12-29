@@ -124,7 +124,16 @@ steps:
 
   - id: worktree
     set: {wt: '{{ .run.dir }}/worktree'}
-    run: git worktree add -b '{{ .vars.branch }}' '{{ .run.dir }}/worktree' 'origin/{{ .params.base }}'
+    run: |   # safe to run again on resume: reuses what an interrupted run already made
+      WT='{{ .run.dir }}/worktree'
+      BR='{{ .vars.branch }}'
+      if [ -e "$WT/.git" ]; then
+        echo "worktree $WT already exists"
+      elif git show-ref --verify --quiet "refs/heads/$BR"; then
+        git worktree prune && git worktree add "$WT" "$BR"
+      else
+        git worktree add -b "$BR" "$WT" 'origin/{{ .params.base }}'
+      fi
 
   - id: cleanup   # runs when the workflow ends, also after a failure (not after ctrl+c: a stopped run keeps its worktree for `dev-flow resume`); only registered once the worktree exists
     defer:

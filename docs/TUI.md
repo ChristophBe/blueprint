@@ -56,9 +56,10 @@ focused pane, or of the open overlay. Overlays are modal and get all keys; `esc`
    - `esc` closes the dock (the run keeps waiting, `?` stays in the sidebar and `⚠` in the status
      bar); `a` reopens it. A new question opens it again by itself.
    - A gate in a called workflow is answered on the child run.
-5. **Manage runs** – `x` cancel (asks first; the run ends `stopped` and can be resumed), `r` rerun
-   (form prefilled with the run's params), `R` resume a `stopped`, `failed` or dead run from its
-   saved steps (same run, same worktree and vars; it does nothing for other runs),
+5. **Manage runs** – `x` cancel (asks first; the run ends `stopped` and can be resumed later with `R`), `r` rerun
+   (form prefilled with the run's params), `R` resume a `stopped` or dead run, or a `failed` one
+   whose defers have not run, from its saved steps (same run, same worktree and vars; a refused
+   resume is explained in the notice line and changes nothing; other runs are ignored),
    `/` (runs pane) filters by name, `s` cycles the status filter all → running → waiting → failed → success → stopped.
 6. **Quit** – `ctrl+c` or `q`; asks first while runs are live (`ctrl+c` again or `y` confirms) and
    then cancels them.
