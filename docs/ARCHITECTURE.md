@@ -88,10 +88,13 @@ are not.
   that changed since the run started (`Run.Def` is a hash of the steps, nested ones included, and
   of the params, vars, `run_name` and agent).
   `--fix` (`Engine.Fix`, the `fix` input of `resume_run`) is the opt-in way to continue with an
-  edited workflow. The defer and resumable checks stay. The step-count, id and `Run.Def` checks
+  edited workflow. `claim` then calls `fixRun` instead of `checkResumable`; `fixRun` asks
+  `checkFixable` (in `resume.go`) for the checks. It keeps the status check, but the defer check
+  looks at the stored results (a step holding `Deferred` results already ran its defer), not at the
+  workflow's defer steps. The step-count, id and `Run.Def` checks
   become a prefix rule: every step before the first unfinished one must keep its id and its own
   definition (`Run.StepDefs` holds one hash per step), while the first unfinished step and all
-  later ones may change, be added or be removed. `claim` then rebuilds the later results from the
+  later ones may change, be added or be removed. `fixRun` rebuilds the later results from the
   new steps, stores the new `Run.Def` and `StepDefs` and adds the warning "resumed with a changed
   workflow" (once, and only when the definition did change). A run stored before `StepDefs` and
   `Run.Setup` existed cannot be fixed. A resume keeps the stored params and vars, so `--fix`

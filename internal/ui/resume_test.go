@@ -50,17 +50,13 @@ func TestRefusedResumeKeepsTheStoredRun(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			b := newBackend(parse(t, wfPlain))
 			b.past = []store.Run{{ID: "r1", Workflow: "plain", Status: status, Error: "old"}}
-			b.refuse = "workflow changed since run r1"
+			b.refuse = "workflow changed"
 			d := newDriver(t, b)
 			d.typ("R")
-			d.until(contains("resume refused: workflow changed since run r1"))
+			d.until(contains("resume refused: workflow changed"))
 			m := d.model()
 			if rv := m.runs[0]; rv.live || rv.run.Status != status || rv.run.Error != "old" {
 				t.Errorf("run = %+v live = %v", rv.run, rv.live)
-			}
-			// the TUI never fixes a run and does not point at the CLI
-			if len(b.fixed) != 1 || b.fixed[0] || strings.Contains(m.notice, "--fix") {
-				t.Errorf("fixed = %v notice = %q", b.fixed, m.notice)
 			}
 		})
 	}

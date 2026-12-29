@@ -19,10 +19,10 @@ func TestResumeFixPassesTheFlag(t *testing.T) {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
 	must(t, os.WriteFile(path, []byte("name: flaky\nsteps:\n  - {id: first, run: 'echo $$'}\n  - {id: second, run: 'echo fixed'}"), 0o644))
-	if r, err := a.Resume(context.Background(), run.ID, false, nil); err == nil || r.ID != "" {
+	if r, err := a.Resume(context.Background(), run.ID, nil); err == nil || r.ID != "" {
 		t.Fatalf("without fix: run = %+v err = %v, want a refusal", r, err)
 	}
-	got, err := a.Resume(context.Background(), run.ID, true, nil)
+	got, err := a.ResumeFix(context.Background(), run.ID, nil)
 	if err != nil || got.Status != store.Success || got.ID != run.ID {
 		t.Fatalf("with fix: run = %+v err = %v", got, err)
 	}

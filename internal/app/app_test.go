@@ -168,7 +168,7 @@ func TestResumeAStoppedRunAtItsGate(t *testing.T) {
 	}
 
 	resumed := make(chan store.Run, 1)
-	go func() { r, _ := a.Resume(context.Background(), p.RunID, false, nil); resumed <- r }()
+	go func() { r, _ := a.Resume(context.Background(), p.RunID, nil); resumed <- r }()
 	waitPending(t, a, "ask")
 	must(t, a.Answer(p.RunID, "ask", store.Answer{Text: "Ada", Approved: true}))
 	waitPending(t, a, "ok")
@@ -191,7 +191,7 @@ func TestResumeAFailedRunKeepsFinishedSteps(t *testing.T) {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
 	must(t, os.WriteFile(filepath.Join(a.Dir, "ready"), []byte("yes"), 0o644))
-	got, err := a.Resume(context.Background(), run.ID, false, nil)
+	got, err := a.Resume(context.Background(), run.ID, nil)
 	if err != nil || got.Status != store.Success || got.ID != run.ID {
 		t.Fatalf("resumed = %+v err = %v", got, err)
 	}
@@ -235,7 +235,7 @@ func TestResumeRefusals(t *testing.T) {
 		{"missing", "not found"},
 	}
 	for _, tt := range tests {
-		r, err := a.Resume(context.Background(), tt.id, false, nil)
+		r, err := a.Resume(context.Background(), tt.id, nil)
 		if err == nil || !strings.Contains(err.Error(), tt.want) || r.ID != "" {
 			t.Errorf("%s: run = %+v err = %v, want %q", tt.id, r, err, tt.want)
 		}
@@ -260,7 +260,7 @@ func TestConcurrentResumesOfAStaleRun(t *testing.T) {
 	const n = 2
 	results := make(chan store.Run, n)
 	for range n {
-		go func() { r, _ := a.Resume(context.Background(), "dead", false, nil); results <- r }()
+		go func() { r, _ := a.Resume(context.Background(), "dead", nil); results <- r }()
 	}
 	started := 0
 	for range n {
