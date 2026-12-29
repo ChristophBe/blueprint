@@ -1,0 +1,2 @@
+name: bad
+steps: [{id: s, run: 'echo fixed'}]

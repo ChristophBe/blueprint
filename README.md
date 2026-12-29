@@ -73,7 +73,8 @@ make build
 ./bin/blueprint list [--json]
 ./bin/blueprint run fix-bug -p issue=TestFoo [--json] [--quiet]
 ./bin/blueprint runs [--json]
-./bin/blueprint resume <run-id> [--json] [--quiet]   # continue a stopped, failed or dead run
+./bin/blueprint resume <run-id> [--fix] [--json] [--quiet]   # continue a stopped, failed or dead run
+./bin/blueprint resume <run-id> --fix   # ...after editing the workflow to fix the failed step
 ./bin/blueprint result <run-id> [step]   # raw stored output (default: last step)
 ./bin/blueprint pending [--json]      # steps waiting for a human answer
 ./bin/blueprint answer <run-id> <step> [text...] [--reject]   # answer an input/approve step

@@ -140,6 +140,9 @@ type Run struct {
 	// Def fingerprints the workflow steps the run started with; a resume is
 	// refused when the workflow changed since.
 	Def string `json:"def,omitempty"`
+	// StepDefs fingerprints each step on its own, so a fixing resume can check
+	// that the finished steps are unchanged.
+	StepDefs []string `json:"step_defs,omitempty"`
 }
 
 // Heartbeat timing: a running engine touches the run's alive file every
@@ -295,6 +298,7 @@ func (r Run) Rows() []Row {
 func (r Run) Clone() Run {
 	r.Steps = cloneSteps(r.Steps)
 	r.Warnings = slices.Clone(r.Warnings)
+	r.StepDefs = slices.Clone(r.StepDefs)
 	if r.Vars != nil {
 		vars := make(map[string]string, len(r.Vars))
 		for k, v := range r.Vars {

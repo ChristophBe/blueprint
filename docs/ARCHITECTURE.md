@@ -87,6 +87,14 @@ are not.
   `failed` run whose defers already ran (they undid what the finished steps made) and a workflow
   that changed since the run started (`Run.Def` is a hash of the steps, nested ones included, and
   of the params, vars, `run_name` and agent).
+  `--fix` (`Engine.Fix`, the `fix` input of `resume_run`) is the opt-in way to continue with an
+  edited workflow. The defer and resumable checks stay. The step-count, id and `Run.Def` checks
+  become a prefix rule: every step before the first unfinished one must keep its id and its own
+  definition (`Run.StepDefs` holds one hash per step), while the first unfinished step and all
+  later ones may change, be added or be removed. `claim` then rebuilds the later results from the
+  new steps, stores the new `Run.Def` and `StepDefs` and adds the warning "resumed with a changed
+  workflow". A run stored before `StepDefs` existed cannot be fixed. Params and vars stay as
+  stored.
   Nothing cleans up a stopped run that is never resumed: its resources stay until removed by
   hand. Granularity is
   the top-level step: steps that are `success` or `skipped` (or failed with `allow_failure`) are
