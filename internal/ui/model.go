@@ -28,6 +28,7 @@ type Backend interface {
 	Runs() ([]store.Run, error)
 	Run(ctx context.Context, name string, params map[string]string, onUpdate func(store.Run)) (store.Run, error)
 	Answer(runID, stepID string, a store.Answer) error
+	Resume(ctx context.Context, runID string, onUpdate func(store.Run)) (store.Run, error)
 }
 
 type (
@@ -652,6 +653,8 @@ func (m Model) handleKey(k tea.KeyMsg) (Model, tea.Cmd) {
 		return m, nil
 	case key.Matches(k, keys.Rerun):
 		return m.rerun()
+	case key.Matches(k, keys.Resume):
+		return m.resume()
 	case key.Matches(k, keys.Reopen):
 		if rv := m.selected(); rv != nil {
 			rv.dismissed = ""
@@ -890,7 +893,7 @@ func (m *Model) askCancel() {
 	}
 	m.push(&confirm{
 		title: "Cancel run?",
-		text:  runLabel(rv.run, nil) + " is still running. Cancelling stops it.",
+		text:  runLabel(rv.run, nil) + " is still running. Cancelling stops it. Stopping can be resumed.",
 		yes:   func(*Model) tea.Cmd { rv.stop(); return nil },
 	})
 }
@@ -1015,6 +1018,40 @@ func (m *Model) startRun(req startReq) tea.Cmd {
 	return waitRun(rv.key, ch)
 }
 
+// resume continues the selected stopped, failed or stale run in this session,
+// in the same sidebar entry.
+func (m Model) resume() (Model, tea.Cmd) {
+	rv := m.selected()
+	if rv == nil || rv.live || !rv.run.Resumable() {
+		m.notice = "no resumable run selected"
+		return m, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan store.Run, 64)
+	backend, prev := m.backend, rv.run
+	go func() {
+		defer close(ch)
+		send := dropOldestSender(ctx, ch)
+		if run, err := backend.Resume(ctx, prev.ID, send); run.ID == "" && err != nil {
+			prev.Error = err.Error() // refused: show why, keep the stored state
+			if prev.Status == store.Running || prev.Status == store.Pending {
+				prev.Status = store.Failed
+			}
+			send(prev)
+		}
+	}()
+	rv.events, rv.cancel, rv.live, rv.cancelled, rv.follow = ch, cancel, true, false, true
+	rv.run.Status, rv.run.Error, rv.run.Stale = store.Running, "", false
+	m.statusFilter, m.filtering, m.full = 0, false, false
+	m.fq.SetValue("")
+	m.focus = focusSteps
+	if !m.ticking {
+		m.ticking = true
+		return m, tea.Batch(waitRun(rv.key, ch), tick())
+	}
+	return m, waitRun(rv.key, ch)
+}
+
 // dropOldestSender returns a send function that never blocks the engine (and
 // with it the command's output pipe): snapshots are complete states, so when
 // the UI is behind, the oldest queued one is dropped to make room for the
@@ -1061,8 +1098,10 @@ func (rv *runView) finish() {
 		rv.cancel()
 	}
 	switch {
-	case rv.cancelled && rv.run.Status != store.Success:
-		rv.run.Status, rv.run.Error = store.Failed, "cancelled"
+	case rv.cancelled && (rv.run.Status == store.Running || rv.run.Status == store.Pending):
+		// the engine's final snapshot is dropped once the run's context is
+		// cancelled; the run is stopped and can be resumed
+		rv.run.Status, rv.run.Error = store.Stopped, "cancelled"
 	case rv.run.Status == store.Running || rv.run.Status == store.Pending:
 		rv.run.Status, rv.run.Error = store.Failed, "interrupted"
 	}

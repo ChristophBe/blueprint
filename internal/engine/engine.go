@@ -197,20 +197,62 @@ type deferred struct {
 
 // Run executes wf with already-resolved params. The returned run is always
 // populated; the error is non-nil if a step or the store failed.
+//
+// When ctx is cancelled the run ends as stopped, not failed, and its defers do
+// not run: they stay pending so the run can be resumed with Resume (a defer
+// that removed the worktree would destroy what the resume needs).
 func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string]string) (store.Run, error) {
 	run := store.Run{
 		ID: store.NewID(), Workflow: wf.Name, Params: params,
 		Status: store.Running, Started: time.Now().UTC(),
 		Steps: pending(wf.Steps), Parent: e.parent,
 	}
-	if e.budget == nil {
-		e.budget = &callBudget{limit: cmp.Or(e.CallLimit, MaxCallsPerTree)}
-	}
 	if len(wf.Vars) > 0 {
 		run.Vars = make(map[string]string, len(wf.Vars))
 		for k, v := range wf.Vars {
 			run.Vars[k] = v
 		}
+	}
+	return e.start(ctx, wf, run, false)
+}
+
+// Resume continues a stored run that is not finished (stopped, failed or
+// stale) under its ID, keeping vars and the name. Steps that finished
+// (success, or skipped by `when`) are kept; the first unfinished step and
+// everything after it run again from their start, a cut-off loop, parallel or
+// call step included. Defers of kept steps are registered again so cleanup
+// still runs at the end. Re-run steps should be idempotent. A zero run (empty
+// ID) means the run was refused: it is finished or the workflow changed.
+func (e Engine) Resume(ctx context.Context, wf workflow.Workflow, prev store.Run) (store.Run, error) {
+	if prev.Status == store.Success {
+		return store.Run{}, fmt.Errorf("run %s already finished successfully", prev.ID)
+	}
+	if len(prev.Steps) != len(wf.Steps) {
+		return store.Run{}, fmt.Errorf("workflow %q changed since run %s: it had %d steps, now %d", wf.Name, prev.ID, len(prev.Steps), len(wf.Steps))
+	}
+	for i, s := range wf.Steps {
+		if prev.Steps[i].ID != s.ID {
+			return store.Run{}, fmt.Errorf("workflow %q changed since run %s: step %d was %q, now %q", wf.Name, prev.ID, i+1, prev.Steps[i].ID, s.ID)
+		}
+	}
+	run := prev.Clone()
+	run.Status, run.Error, run.Stale = store.Running, "", false
+	reset := false
+	for i, s := range wf.Steps {
+		st := run.Steps[i].Status
+		finished := st == store.Success || st == store.Skipped || (st == store.Failed && s.AllowFailure)
+		if s.Defer != nil || reset || !finished {
+			reset = reset || (s.Defer == nil && !finished)
+			run.Steps[i] = pending([]workflow.Step{s})[0]
+		}
+	}
+	return e.start(ctx, wf, run, true)
+}
+
+// start runs the steps of run (new or resumed) and stores the outcome.
+func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, resumed bool) (store.Run, error) {
+	if e.budget == nil {
+		e.budget = &callBudget{limit: cmp.Or(e.CallLimit, MaxCallsPerTree)}
 	}
 	r := &runner{Engine: e, run: &run, env: []string{
 		"DEV_FLOW_RUN_ID=" + run.ID, "DEV_FLOW_RUN_DIR=" + e.Store.Dir(run.ID),
@@ -221,7 +263,7 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	// The name is rendered after run.ID is set (`.run.id` is available in run_name)
 	// and before the first r.save(), so the stored run carries it from the start.
 	// Keep it before r.save().
-	if e.RunName != "" {
+	if e.RunName != "" && !resumed { // a resumed run keeps its saved name
 		if run.Name = store.OneLine(e.RunName, store.MaxNameLen); run.Name == "" {
 			// only whitespace or control characters: say so instead of silently
 			// falling back to the workflow's run_name
@@ -247,7 +289,11 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 	defer stop()
 	sc := &scope{}
 	err := r.steps(ctx, wf, wf.Steps, run.Steps, sc)
-	err = r.unwind(ctx, wf, sc, wf.Steps, run.Steps, err)
+	// A stopped run keeps its defers pending: they would remove what a resume needs.
+	stopped := err != nil && ctx.Err() != nil && isKill(err)
+	if !stopped {
+		err = r.unwind(ctx, wf, sc, wf.Steps, run.Steps, err)
+	}
 	stop()
 	if err != nil {
 		var fatal fatalError
@@ -256,7 +302,11 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 			// including a step failure that preceded the store error.
 			return run, err
 		}
-		r.mutate(func() { run.Status, run.Error = store.Failed, err.Error() })
+		status := store.Failed
+		if stopped {
+			status = store.Stopped
+		}
+		r.mutate(func() { run.Status, run.Error = status, err.Error() })
 		if serr := r.save(); serr != nil {
 			return run, serr
 		}
@@ -306,6 +356,10 @@ func (r *runner) steps(ctx context.Context, wf workflow.Workflow, steps []workfl
 	for i, s := range steps {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		// Only a resumed run has finished results here; Resume resets defers.
+		if st := results[i].Status; st == store.Success || st == store.Skipped || (st == store.Failed && s.AllowFailure) {
+			continue
 		}
 		if err := r.step(ctx, wf, s, &results[i], sc); err != nil {
 			return err

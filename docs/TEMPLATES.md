@@ -77,6 +77,13 @@ steps:                        # required, run in order
 - By default a failing step stops the run. With `allow_failure: true` the failure is recorded
   (`status: failed`) and the run continues, so later `when`/`until` can react to it.
   A run with only tolerated failures ends `success`.
+- Cancelling a run (ctrl+c, TUI cancel) **stops** it: status `stopped`, not `failed`, and the
+  defers do not run (see [Defer](#defer)). `dev-flow resume <run-id>` continues a `stopped`,
+  `failed` or dead run: finished steps (`success`, `skipped`, or `failed` with `allow_failure`)
+  are kept with their results and variables, the first unfinished step and all later ones run
+  again from their start, including a `loop`, `parallel` or `call` step that was cut off.
+  **Write steps so that running them twice is safe (idempotent):** a step that was interrupted
+  may have done part of its work, e.g. use `git worktree add` only if the directory is missing.
 
 ## Loops
 ```yaml
@@ -150,8 +157,8 @@ when the workflow is loaded, templated ones when the step runs. While sleeping t
 
 The sleep ends early when the context ends: ctrl+c, or the `timeout` of a `defer` block
 (default 10 minutes, so a long wait in a defer body is cut short). The wait step then
-has status `failed` with `context canceled` / `context deadline exceeded` as its error and the run
-fails like any other cancelled step; defers still run.
+has status `failed` with `context canceled` / `context deadline exceeded` as its error. After
+ctrl+c the run is `stopped` (defers do not run, it can be resumed); a timed-out defer fails like any other step.
 ```yaml
 - id: poll
   loop:
@@ -221,7 +228,8 @@ out of `max` fails right away instead of sleeping one more time first.
 - If the parent's process dies, the child is not stopped or cleaned up: its run stays as stored
   (`running`, possibly at a gate) and never finishes. It is recognizable by a `parent` whose run is
   no longer running; answering its gate does nothing, as no process polls for the answer.
-  Cancelling (ctrl+c) a live parent cancels the child, which ends `failed`, and the call step fails.
+  Cancelling (ctrl+c) a live parent cancels the child, which ends `stopped`, and the call step fails.
+  Resuming the parent runs the call step again as a new child; the stopped child is not continued.
 - **Security:** `with` values are templated like params and inserted into the child's shell
   commands as-is. A value that comes from step output (`{{.steps.X.output}}`), especially of a
   `prompt` step or a command that handles untrusted data, can inject shell code into the child
@@ -292,14 +300,18 @@ succeeded or failed.
   never registered: it does not run and shows as `skipped`.
 - The scope is the workflow, or one loop iteration when the defer sits inside a loop body.
   Deferred blocks of a scope run in reverse order when it ends.
-- They also run after a failure and after cancellation (ctrl+c); then they use a context
-  detached from the cancellation. Each deferred block has its own timeout, 10 minutes by
+- They also run after a failure; then they use a context detached from the cancellation.
+  Each deferred block has its own timeout, 10 minutes by
   default, set with `timeout:` on the defer (a Go duration, e.g. `defer: {timeout: 30m, steps: [...]}`).
   One hung block does not stop the others; a timeout fails that block like any other error.
-  On the command line, ctrl+c once cancels the run and starts the defers (a note is
-  printed). ctrl+c a second time aborts **all remaining deferred blocks**: the running one
-  is cut short and the ones that have not started yet do not run. They show as `failed`
-  with `context canceled`.
+- **A stopped run (ctrl+c, TUI cancel) does not run its defers.** They stay `pending`, because
+  cleanup such as removing a worktree would destroy what `dev-flow resume` needs. When the
+  run is resumed, the defers of the kept steps are registered again and run when it ends.
+  A defer inside a loop iteration or `parallel` branch still runs when its scope is cut short.
+  If the cancellation happens while a step fails for another reason, the run is `failed`
+  and the defers run. On the command line, a second ctrl+c aborts **all remaining deferred
+  blocks** of such a run: the running one is cut short and the ones that have not started yet do
+  not run. They show as `failed` with `context canceled`.
 - **Exception:** after a store error (the run state cannot be saved) no defers run. They show
   as `skipped` and the run returns the store error. A defer that was running at that moment
   shows as `failed`.

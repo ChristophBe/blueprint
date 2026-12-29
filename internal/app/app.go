@@ -75,22 +75,50 @@ func (a App) RunWith(ctx context.Context, name string, params map[string]string,
 		if err != nil {
 			return store.Run{}, err
 		}
-		var ex engine.Executor = executor.Shell{Dir: a.Dir}
-		if a.Exec != nil {
-			ex = a.Exec
-		}
-		st := a.store()
-		resolve := func(n string) (workflow.Workflow, bool) {
-			for _, c := range wfs {
-				if c.Name == n {
-					return c, true
-				}
-			}
-			return workflow.Workflow{}, false
-		}
-		return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, RunName: o.name, OnUpdate: onUpdate, Resolver: resolve}.Run(ctx, w, resolved)
+		return a.engine(wfs, o.name, onUpdate).Run(ctx, w, resolved)
 	}
 	return store.Run{}, fmt.Errorf("unknown workflow %q", name)
+}
+
+// Resume continues a stopped, failed or stale run from its saved steps, see
+// engine.Engine.Resume. A zero run (empty ID) means it did not restart (not
+// resumable, unknown or changed workflow).
+func (a App) Resume(ctx context.Context, runID string, onUpdate func(store.Run)) (store.Run, error) {
+	prev, err := a.store().Get(runID)
+	if err != nil {
+		return store.Run{}, err
+	}
+	if !prev.Resumable() {
+		return store.Run{}, fmt.Errorf("run %s is %s and cannot be resumed", runID, prev.Status)
+	}
+	wfs, err := a.Workflows()
+	if err != nil {
+		return store.Run{}, err
+	}
+	for _, w := range wfs {
+		if w.Name == prev.Workflow {
+			return a.engine(wfs, "", onUpdate).Resume(ctx, w, prev)
+		}
+	}
+	return store.Run{}, fmt.Errorf("unknown workflow %q", prev.Workflow)
+}
+
+// engine builds the engine that runs the project's workflows wfs.
+func (a App) engine(wfs []workflow.Workflow, runName string, onUpdate func(store.Run)) engine.Engine {
+	var ex engine.Executor = executor.Shell{Dir: a.Dir}
+	if a.Exec != nil {
+		ex = a.Exec
+	}
+	st := a.store()
+	resolve := func(n string) (workflow.Workflow, bool) {
+		for _, c := range wfs {
+			if c.Name == n {
+				return c, true
+			}
+		}
+		return workflow.Workflow{}, false
+	}
+	return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, RunName: runName, OnUpdate: onUpdate, Resolver: resolve}
 }
 
 // Get returns one stored run.

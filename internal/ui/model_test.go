@@ -33,6 +33,8 @@ type fakeBackend struct {
 	gates map[string]chan struct{}
 	n     int
 	ctxs  []context.Context
+
+	resumed []string // ids passed to Resume
 }
 
 func newBackend(wfs []workflow.Workflow) *fakeBackend {
@@ -72,11 +74,34 @@ func (b *fakeBackend) Run(ctx context.Context, name string, params map[string]st
 			run.Steps = b.done
 		}
 	case <-ctx.Done():
-		run.Status, run.Error = store.Failed, "context canceled"
+		run.Status, run.Error = store.Stopped, "context canceled"
 		run.Steps = []store.StepResult{{ID: "step", Status: store.Failed}} // never mutate an emitted slice
 	}
 	on(run)
 	return run, nil
+}
+
+// Resume continues a past run of the fake: it runs until the workflow's gate is released.
+func (b *fakeBackend) Resume(ctx context.Context, runID string, on func(store.Run)) (store.Run, error) {
+	b.mu.Lock()
+	b.resumed = append(b.resumed, runID)
+	b.mu.Unlock()
+	for _, r := range b.past {
+		if r.ID != runID {
+			continue
+		}
+		r.Status, r.Error = store.Running, ""
+		on(r)
+		select {
+		case <-b.gates[r.Workflow]:
+			r.Status = store.Success
+		case <-ctx.Done():
+			r.Status, r.Error = store.Stopped, "context canceled"
+		}
+		on(r)
+		return r, nil
+	}
+	return store.Run{}, fmt.Errorf("run %s not found", runID)
 }
 
 type answerCall struct {
@@ -109,7 +134,7 @@ func (b *fakeBackend) askRun(ctx context.Context, id, name string, on func(store
 		run.Status = st
 		run.Steps = []store.StepResult{{ID: "gate", Status: st, Output: "got:" + a.ans.Text}}
 	case <-ctx.Done():
-		run.Status, run.Error = store.Failed, "context canceled"
+		run.Status, run.Error = store.Stopped, "context canceled"
 		run.Steps = []store.StepResult{{ID: "gate", Status: store.Failed}}
 	}
 	on(run)
@@ -322,11 +347,11 @@ func TestCancelSelectedRunAsksFirst(t *testing.T) {
 	}
 	d.keys(kCtrlX)
 	d.typ("y")
-	v := d.until(contains("cancelled"))
+	v := d.until(func(v string) bool { return contains("stopped")(v) && !d.model().runs[0].live })
 	if !d.model().runs[0].cancelled || d.model().runs[0].live {
 		t.Errorf("run = %+v", d.model().runs[0])
 	}
-	if !strings.Contains(v, "failed") {
+	if !strings.Contains(v, "stopped") {
 		t.Errorf("view:\n%s", v)
 	}
 }
@@ -651,7 +676,7 @@ func TestWaitingRunKeepsNavigationAndCancel(t *testing.T) {
 	d.keys(kEsc)
 	d.typ("x") // cancel the waiting run, with confirmation
 	d.typ("y")
-	d.until(contains("cancelled"))
+	d.until(contains("stopped"))
 	// a finished stored run never offers an answer box
 	b2 := newBackend(nil)
 	b2.past = []store.Run{{ID: "old", Workflow: "x", Status: store.Failed, Steps: []store.StepResult{{ID: "gate", Status: store.Waiting, Kind: "input", Question: "q"}}}}

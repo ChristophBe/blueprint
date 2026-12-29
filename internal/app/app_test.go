@@ -156,6 +156,84 @@ func TestGatesAreAnsweredAcrossProcessBoundary(t *testing.T) {
 	}
 }
 
+func TestResumeAStoppedRunAtItsGate(t *testing.T) {
+	a := gateProject(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan store.Run, 1)
+	go func() { r, _ := a.Run(ctx, "gated", nil, nil); done <- r }()
+	p := waitPending(t, a, "ask")
+	cancel()
+	if r := <-done; r.Status != store.Stopped {
+		t.Fatalf("stopped run = %+v", r)
+	}
+
+	resumed := make(chan store.Run, 1)
+	go func() { r, _ := a.Resume(context.Background(), p.RunID, nil); resumed <- r }()
+	waitPending(t, a, "ask")
+	must(t, a.Answer(p.RunID, "ask", store.Answer{Text: "Ada", Approved: true}))
+	waitPending(t, a, "ok")
+	must(t, a.Answer(p.RunID, "ok", store.Answer{Text: "fine", Approved: true}))
+	r := <-resumed
+	if r.ID != p.RunID || r.Status != store.Success {
+		t.Fatalf("resumed run = %+v", r)
+	}
+	if out, _ := a.Result(r.ID, "done"); strings.TrimSpace(out) != "Ada fine" {
+		t.Errorf("done = %q", out)
+	}
+}
+
+func TestResumeAFailedRunKeepsFinishedSteps(t *testing.T) {
+	a := project(t)
+	must(t, os.WriteFile(filepath.Join(a.Dir, ".dev-flow", "workflows", "flaky.yaml"),
+		[]byte("name: flaky\nsteps:\n  - {id: first, run: 'echo $$'}\n  - {id: second, run: 'cat ready'}"), 0o644))
+	run, err := a.Run(context.Background(), "flaky", nil, nil)
+	if err == nil || run.Status != store.Failed {
+		t.Fatalf("run = %+v err = %v", run, err)
+	}
+	must(t, os.WriteFile(filepath.Join(a.Dir, "ready"), []byte("yes"), 0o644))
+	got, err := a.Resume(context.Background(), run.ID, nil)
+	if err != nil || got.Status != store.Success || got.ID != run.ID {
+		t.Fatalf("resumed = %+v err = %v", got, err)
+	}
+	if first, _ := got.Step("first"); first.Output != run.Steps[0].Output {
+		t.Errorf("finished step ran again: %q vs %q", first.Output, run.Steps[0].Output)
+	}
+	if out, _ := a.Result(run.ID, "second"); strings.TrimSpace(out) != "yes" {
+		t.Errorf("second = %q", out)
+	}
+}
+
+func TestResumeRefusals(t *testing.T) {
+	a := project(t)
+	st := a.store()
+	steps := []store.StepResult{{ID: "one", Status: store.Success}, {ID: "two", Status: store.Pending}}
+	runs := []store.Run{
+		{ID: "live", Workflow: "demo", Status: store.Running, Steps: steps},
+		{ID: "done", Workflow: "demo", Status: store.Success, Steps: steps},
+		{ID: "gone", Workflow: "nope", Status: store.Failed, Steps: steps},
+		{ID: "more", Workflow: "demo", Status: store.Failed, Steps: append(steps[:2:2], store.StepResult{ID: "three"})},
+		{ID: "renamed", Workflow: "demo", Status: store.Stopped, Steps: []store.StepResult{{ID: "one"}, {ID: "zwei"}}},
+	}
+	for _, r := range runs {
+		must(t, st.Save(r))
+	}
+	must(t, st.Touch("live"))
+	tests := []struct{ id, want string }{
+		{"live", "cannot be resumed"},
+		{"done", "cannot be resumed"},
+		{"gone", "unknown workflow"},
+		{"more", "changed"},
+		{"renamed", "changed"},
+		{"missing", "not found"},
+	}
+	for _, tt := range tests {
+		r, err := a.Resume(context.Background(), tt.id, nil)
+		if err == nil || !strings.Contains(err.Error(), tt.want) || r.ID != "" {
+			t.Errorf("%s: run = %+v err = %v, want %q", tt.id, r, err, tt.want)
+		}
+	}
+}
+
 // Two gates of one parallel block wait at once; the second one can be answered
 // before the first, although Waiting() only reports the first.
 func TestAnswerSecondOfTwoWaitingGates(t *testing.T) {
@@ -221,7 +299,7 @@ func TestAnswerErrors(t *testing.T) {
 		t.Errorf("rejecting an input: %v", err)
 	}
 	cancel()
-	if r := <-done; r.Status != store.Failed {
+	if r := <-done; r.Status != store.Stopped {
 		t.Errorf("cancelled run = %+v", r)
 	}
 	if err := a.Answer(p.RunID, "ask", store.Answer{Approved: true}); err == nil {

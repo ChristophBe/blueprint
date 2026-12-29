@@ -68,7 +68,7 @@ func TestWaitCancelled(t *testing.T) {
 		return ctx.Err()
 	}}
 	run, err := eng.Run(ctx, wf(t, "name: w\nsteps: [{id: p, wait: 1h}, {id: n, run: never}]"), nil)
-	if !errors.Is(err, context.Canceled) || run.Status != store.Failed {
+	if !errors.Is(err, context.Canceled) || run.Status != store.Stopped {
 		t.Fatalf("run = %+v err = %v", run, err)
 	}
 	if st := run.Steps[0]; st.Status != store.Failed || st.Output != "interrupted" || !strings.Contains(st.Error, "context canceled") {

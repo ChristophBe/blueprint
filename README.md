@@ -66,13 +66,19 @@ make build
 ./bin/dev-flow list [--json]
 ./bin/dev-flow run fix-bug -p issue=TestFoo [--json] [--quiet]
 ./bin/dev-flow runs [--json]
+./bin/dev-flow resume <run-id> [--json] [--quiet]   # continue a stopped, failed or dead run
 ./bin/dev-flow result <run-id> [step]   # raw stored output (default: last step)
 ./bin/dev-flow pending [--json]      # steps waiting for a human answer
 ./bin/dev-flow answer <run-id> <step> [text...] [--reject]   # answer an input/approve step
 ./bin/dev-flow mcp                   # MCP server on stdio
 ```
 
-Exit codes: 0 ok, 1 a step or runtime failed, 2 usage error.
+Exit codes: 0 ok, 1 a step or runtime failed (or the run was stopped), 2 usage error.
+
+ctrl+c (or `x` in the TUI) **stops** a run: its status is `stopped`, its defers do not run (so
+the `develop` worktree stays) and every step keeps its saved result. `dev-flow resume <run-id>`
+continues a `stopped`, `failed` or dead run under the same id: finished steps are kept, the first
+unfinished step and the ones after it run again. Steps should therefore be safe to run twice.
 
 `run` reports progress on **stderr** while it works: `▶ step`, the step's output
 line by line (`  step │ …`) and `✓ step (1.2s)` when it ends. stdout carries only
@@ -106,7 +112,7 @@ terminal.
   ✗ failing     │    ✓ attempt           │
                 │    ● check             │
 ● running · 1/3 steps · 12s              ⚠ 1 run needs answer
-↑/k up • ↓/j down • / filter runs • s status • r rerun • x cancel • ? help
+↑/k up • ↓/j down • / filter runs • s status • r rerun • R resume • x cancel • ? help
 ```
 
 Three panes (runs, steps, output) and one focus: `tab` / `shift+tab` (or `h`/`l`, `←`/`→`) move
@@ -137,7 +143,7 @@ See [docs/TUI.md](docs/TUI.md) for the flows and the full key table.
 ```
 claude mcp add dev-flow -- /path/to/dev-flow mcp
 ```
-Tools: `list_workflows`, `run_workflow`, `get_run`, `list_runs`, `get_result`, `list_pending`, `answer_step`.
+Tools: `list_workflows`, `run_workflow`, `resume_run`, `get_run`, `list_runs`, `get_result`, `list_pending`, `answer_step`.
 `run_workflow` returns when the run has finished **or a step waits for a human answer**; the run
 continues in the background (poll with `get_run`). A failed run is returned as data (`status: failed`,
 `error`) so the AI can read what went wrong. Note that `answer_step` lets the AI approve gates:
