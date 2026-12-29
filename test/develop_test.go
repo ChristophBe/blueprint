@@ -36,12 +36,14 @@ case "$prompt" in
         *"Feedback to address"*) echo "1. create greet.txt (draft $np, revised: $(echo "$prompt" | sed -n '/Feedback to address/{n;p;}'))" ;;
         *) echo "1. create greet.txt (draft $np)" ;;
       esac ;;
-  *"short kebab-case"*) printf 'Sure, here it is: {"branch": "Add Greeting!!", "type": "feat", "scope": "greeting", "subject": "add greeting feature.", "summary": "Greeting feature"}\n' ;;
+  *"short kebab-case"*)
+      issue=$(echo "$prompt" | sed -n 's/.*issue #\([0-9]*\):.*/\1/p' | head -1) # develop-issues: one branch per issue
+      printf 'Sure, here it is: {"branch": "Add Greeting%s!!", "type": "feat", "scope": "greeting", "subject": "add greeting feature.", "summary": "Greeting feature"}\n' "${issue:+ $issue}" ;;
   *"Implement this task"*) echo hello > greet.txt; [ "$REVIEW_BREAKS" = 1 ] && touch ok.txt; echo implemented ;;
   *"checks of the pull request"*) echo "ci fix" >> greet.txt; echo "fixed ci" ;;
   *"A human gave this hint"*) touch ok.txt; echo "applied the hint" ;;
   *"fails in the current directory"*)
-      if [ "$FIX_TESTS" = "1" ]; then touch ok.txt; echo "fixed the tests"; else echo "could not fix"; fi ;;
+      if [ "$FIX_TESTS" = "1" ] && ! echo "$prompt" | grep -q "issue #$FAIL_ISSUE:"; then touch ok.txt; echo "fixed the tests"; else echo "could not fix"; fi ;;
   *"A code review found issues"*) echo "reviewed" >> greet.txt; [ "$REVIEW_BREAKS" = 1 ] && rm -f ok.txt; echo addressed ;;
   *"Review this change"*)
       n=$(cat "$FAKE_DIR/reviews" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_DIR/reviews"
@@ -66,6 +68,9 @@ case "$1 $2" in
         echo "all checks passed"; exit 0 ;;
     esac
     echo "checks registered"; exit 0 ;;
+  "issue list")
+    if [ "$NO_ISSUES" = 1 ]; then echo '[]'; else echo '[{"number": 1, "title": "Add greeting", "body": "Say hello"}, {"number": 2, "title": "Add farewell", "body": "Say bye"}]'; fi
+    exit 0 ;;
   "run list") echo 4242; exit 0 ;;
   "run view") echo "lint: errcheck: unchecked error in x.go"; exit 0 ;;
 esac
@@ -117,7 +122,7 @@ func newDevProject(t *testing.T, approveAt, fixTests string) *devProject {
 		".gitignore": ".dev-flow/runs/\n",
 		"Makefile":   "test:\n\t@test -f ok.txt || { echo 'ok.txt is missing'; exit 1; }\n",
 	}
-	for _, name := range []string{"develop", "commit"} { // develop calls commit
+	for _, name := range []string{"develop", "commit", "develop-issues"} { // develop calls commit
 		wf, err := os.ReadFile("../.dev-flow/workflows/" + name + ".yaml")
 		if err != nil {
 			t.Fatal(err)
@@ -155,7 +160,13 @@ type answer struct {
 // the next entry of answers[step], or approve (approve steps) / empty (input steps) when the list is used up.
 func (p *devProject) run(answers map[string][]answer) (int, store.Run) {
 	p.t.Helper()
-	cmd := exec.Command(p.bin, "run", "develop", "--json", "-p", "prompt=Add a greeting")
+	return p.runWorkflow(answers, "develop", "-p", "prompt=Add a greeting")
+}
+
+// runWorkflow is run for any workflow; args are the flags after its name.
+func (p *devProject) runWorkflow(answers map[string][]answer, name string, args ...string) (int, store.Run) {
+	p.t.Helper()
+	cmd := exec.Command(p.bin, append([]string{"run", name, "--json"}, args...)...)
 	cmd.Dir, cmd.Env = p.dir, p.env
 	var out, errOut strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errOut

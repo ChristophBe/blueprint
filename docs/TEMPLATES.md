@@ -210,7 +210,7 @@ out of `max` fails right away instead of sleeping one more time first.
 - The workflow name in `call` is literal (no templates). `dir` and `agent` do not apply.
 - Nesting is capped at 10 levels.
 - Every call creates a stored run. A run and everything it calls (at any depth) may execute at
-  most 100 calls together; a `call` in a `loop` counts per iteration. Beyond that the call step fails.
+  most 1000 calls together; a `call` in a `loop` counts per iteration. Beyond that the call step fails.
 - While the child waits at a gate, the call step stays `running` but shows the gate, also when
   the gate is in a workflow the child calls (`call_waiting` and `call_gate` in `run.json`, "⏸ waiting
   in <run>" in the TUI). In the TUI you answer it on the parent run like any other gate. Elsewhere
@@ -227,6 +227,27 @@ out of `max` fails right away instead of sleeping one more time first.
   `prompt` step or a command that handles untrusted data, can inject shell code into the child
   (a value like `x"; rm -rf ~ #` arrives unchanged). Pass only values you trust, or write the
   data to a file and pass its path.
+
+## Long-running and orchestrator workflows
+An orchestrator is a workflow that loops over work items and `call`s another workflow for each
+(see `develop-issues`, which runs `develop` for every open issue of a milestone or label).
+
+- Neither a step nor a run has a timeout; a run may take hours. Only `wait` and `defer` have their
+  own time limits.
+- While the process runs, it sends a heartbeat every 5 seconds, so a quiet run (a long agent step,
+  a gate nobody answered yet) is not reported as stale. A run whose heartbeat stopped for 60 seconds
+  is shown as stale.
+- A run whose process died cannot be resumed: start it again. Its children stay as stored (see
+  [Calling workflows](#calling-workflows-call)).
+- A run and everything it calls may execute 1000 calls together. One `develop` run costs about
+  10 (itself plus its `commit` calls), so one orchestrator run handles around 100 `develop` runs.
+- A `loop` needs a literal `max` (no template), so the batch size of an orchestrator is capped by it
+  (`develop-issues`: 50 issues; run it again for the rest).
+- Finish a loop over a list cleanly with `until: '{{ ge .loop.index (len .steps.list.json) }}'`.
+  With `until` set, a loop that reaches `max` fails; this way it ends after the last item instead.
+  Guard the body with `when: '{{ gt (len .steps.list.json) 0 }}'` so an empty list does nothing.
+- Use `allow_failure: true` on the `call` so one failed item does not stop the others, and collect
+  the results in a `vars` entry (`set`) that a final step reports.
 
 ## Defer
 Like Go's `defer`: cleanup or notification steps that run when a scope ends, whether it
