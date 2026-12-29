@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/store"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 // resolverOf serves the given workflows by name.
@@ -256,7 +256,7 @@ func TestCallChildGetsParentRunID(t *testing.T) {
 	}
 	found := false
 	for _, e := range envs[0] {
-		if e == "DEV_FLOW_PARENT_RUN_ID="+run.ID {
+		if e == "BLUEPRINT_PARENT_RUN_ID="+run.ID {
 			found = true
 		}
 	}

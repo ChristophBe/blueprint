@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // TestDeferInsideALoopRunsEveryIteration: an iteration's defers run LIFO when that iteration ends,
@@ -17,7 +17,7 @@ steps:
   - id: outer
     defer:
       steps:
-        - {id: bye, run: 'echo "bye" >> "$DEV_FLOW_RUN_DIR/order.txt"'}
+        - {id: bye, run: 'echo "bye" >> "$BLUEPRINT_RUN_DIR/order.txt"'}
   - id: each
     loop:
       max: 3
@@ -25,13 +25,13 @@ steps:
         - id: tidy
           defer:
             steps:
-              - {id: first_registered, run: 'echo "i{{.loop.index}}-registered-first" >> "$DEV_FLOW_RUN_DIR/order.txt"'}
+              - {id: first_registered, run: 'echo "i{{.loop.index}}-registered-first" >> "$BLUEPRINT_RUN_DIR/order.txt"'}
         - id: tidy2
           defer:
             steps:
-              - {id: second_registered, run: 'echo "i{{.loop.index}}-registered-second" >> "$DEV_FLOW_RUN_DIR/order.txt"'}
+              - {id: second_registered, run: 'echo "i{{.loop.index}}-registered-second" >> "$BLUEPRINT_RUN_DIR/order.txt"'}
         - id: work
-          run: 'echo "i{{.loop.index}}-work" >> "$DEV_FLOW_RUN_DIR/order.txt"; test {{.loop.index}} -ne 2'
+          run: 'echo "i{{.loop.index}}-work" >> "$BLUEPRINT_RUN_DIR/order.txt"; test {{.loop.index}} -ne 2'
           allow_failure: true
 `})
 	code, r := runJSON(t, bin, dir, "loopdefer")
@@ -63,7 +63,7 @@ steps:
       steps:
         - id: tidy
           defer:
-            steps: [{id: undo, run: 'echo "undo{{.loop.index}}" >> "$DEV_FLOW_RUN_DIR/order.txt"'}]
+            steps: [{id: undo, run: 'echo "undo{{.loop.index}}" >> "$BLUEPRINT_RUN_DIR/order.txt"'}]
         - {id: boom, run: exit 1}
 `})
 	code, r := runJSON(t, bin, dir, "loopfail")

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 var callFiles = map[string]string{
@@ -13,7 +13,7 @@ name: child
 params: {who: {required: true}, shout: {default: "no"}}
 steps:
   - id: make
-    run: 'echo "hello {{.params.who}} parent=$DEV_FLOW_PARENT_RUN_ID"'
+    run: 'echo "hello {{.params.who}} parent=$BLUEPRINT_PARENT_RUN_ID"'
   - id: last
     run: 'echo "last of {{.params.who}}"'
 `,

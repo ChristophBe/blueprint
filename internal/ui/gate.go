@@ -10,7 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 const gateAnswerHeight = 5 // lines of the answer box

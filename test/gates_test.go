@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 const gatedFlow = `

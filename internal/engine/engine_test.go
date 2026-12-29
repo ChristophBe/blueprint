@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/store"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 type call struct{ command, stdin string }

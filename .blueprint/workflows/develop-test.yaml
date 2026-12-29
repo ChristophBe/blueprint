@@ -1,0 +1,75 @@
+name: develop-test
+description: Run the tests in a directory, let an agent fix failures (3 rounds), ask a human for a hint, then gate hard. Part of `develop`.
+# Called by `develop`. Fails when the tests still fail at the end, so nothing is pushed.
+params:
+  dir: {required: true}        # git worktree (trusted: it is inserted into shell commands)
+  prompt: {required: true}     # the task, as context for the agent
+  test_cmd: {default: make test}   # trusted: it runs as a shell command
+
+agent: 'claude -p --no-session-persistence --permission-mode acceptEdits --allowedTools "Skill Bash(git:*) Bash(go:*) Bash(make:*)"'
+
+steps:
+  - id: test_loop   # the agent fixes failures, at most 3 rounds
+    allow_failure: true   # a still failing suite is reported by final_test with a hint
+    loop:
+      max: 3
+      until: '{{ eq .steps.test.status "success" }}'
+      steps:
+        - id: test
+          dir: '{{ .params.dir }}'
+          allow_failure: true
+          timeout: 30m
+          run: "{{ .params.test_cmd }} 2>&1"
+        - id: fix_tests
+          when: '{{ eq .steps.test.status "failed" }}'
+          dir: '{{ .params.dir }}'
+          timeout: 30m
+          retry: {max: 1, delay: 5s}
+          prompt: |
+            /blueprint-implement `{{ .params.test_cmd }}` fails in the current directory. Fix the code (or the tests, if they are wrong)
+            so that it passes. Do not commit and do not push.
+            Task: {{ .params.prompt }}
+            Output of {{ .params.test_cmd }} (tail):
+            {{ .steps.test.output | trunc -6000 }}
+        - id: commit_fix   # Conventional Commits message from the diff, see commit.yaml
+          when: '{{ eq .steps.test.status "failed" }}'
+          call: commit
+          with:
+            dir: '{{ .params.dir }}'
+            task: '{{ .params.prompt }}'
+            hint: 'a fix for failing tests'
+
+  - id: test_hint   # tests still fail after the automatic rounds: ask for a hint, empty = give up
+    when: '{{ ne .steps.test.status "success" }}'
+    input: |
+      Tests still fail after {{ .steps.test_loop.iterations }} fix rounds. Last output:
+      {{ .steps.test.output | trunc -3000 }}
+
+      Give the agent a hint for one more try (empty = give up and keep the worktree):
+
+  - id: fix_hint
+    when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
+    dir: '{{ .params.dir }}'
+    timeout: 30m
+    prompt: |
+      /blueprint-implement `{{ .params.test_cmd }}` still fails in the current directory. A human gave this hint:
+      {{ .steps.test_hint.output }}
+      Task: {{ .params.prompt }}
+      Output of {{ .params.test_cmd }} (tail):
+      {{ .steps.test.output | trunc -6000 }}
+      Fix the code (or the tests, if they are wrong) so that `{{ .params.test_cmd }}` passes.
+      Do not commit and do not push.
+
+  - id: commit_hint   # Conventional Commits message from the diff, see commit.yaml
+    when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
+    call: commit
+    with:
+      dir: '{{ .params.dir }}'
+      task: '{{ .params.prompt }}'
+      hint: 'a fix for failing tests, made after a human hint'
+
+  - id: final_test   # hard gate: nothing is pushed unless the tests pass (after a hint, this is the retry)
+    dir: '{{ .params.dir }}'
+    timeout: 30m
+    run: |
+      {{ .params.test_cmd }} 2>&1 || { echo; echo "Tests fail. The worktree is kept: git worktree remove --force '{{ .params.dir }}'"; exit 1; }

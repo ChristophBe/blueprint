@@ -1,9 +1,9 @@
 # Workflow templates
 
-One YAML file per workflow in `.dev-flow/workflows/`.
+One YAML file per workflow in `.blueprint/workflows/`.
 
 ```yaml
-name: fix-bug                 # required, unique; used by `dev-flow run <name>`
+name: fix-bug                 # required, unique; used by `blueprint run <name>`
 description: Reproduce and fix a bug
 agent: claude -p              # optional; command for prompt steps (default: claude -p)
 params:                       # optional run-time inputs
@@ -37,15 +37,15 @@ steps:                        # required, run in order
 ## Names and descriptions
 - `run_name: "fix {{.params.issue}}"` (workflow level, templated with `.params.*` and `.run.id`) names every
   run so you can tell runs of the same workflow apart in the TUI sidebar and header, in the window title of
-  runs started in the current TUI session (not of stored runs opened from disk), and in `dev-flow runs` and
-  `dev-flow pending`. It is stored as `name` in `run.json`. Only `.params.*` and `.run.id` are available
+  runs started in the current TUI session (not of stored runs opened from disk), and in `blueprint runs` and
+  `blueprint pending`. It is stored as `name` in `run.json`. Only `.params.*` and `.run.id` are available
   (no `.steps`, no `.loop`).
 - `set_name: "fix: {{.steps.pick.output | trim}}"` on a step renames the run from a template once the step has
   finished, so a name can summarize something that is only known later (a plan, a structured answer). The
   template may read params, vars and earlier steps (also the step itself); like `set` it does not apply to
   loops, defers or steps inside a `parallel` block. An empty or failing template keeps the current name and adds
   a warning; a `--name` override always wins. The name is stored and shown unmasked, so do not put secrets into it.
-- `dev-flow run <workflow> --name "my run"` (and the `name` input of the MCP `run_workflow` tool) replaces
+- `blueprint run <workflow> --name "my run"` (and the `name` input of the MCP `run_workflow` tool) replaces
   `run_name` for that run. The TUI cannot set a name; it always uses `run_name`. An override that is empty
   after normalization (only whitespace or control characters) is ignored with a warning.
 - Names are normalized when stored: ANSI escape sequences and control characters are removed, whitespace is
@@ -55,19 +55,19 @@ steps:                        # required, run in order
   never secret-masked. For that reason a description may not use step outputs: only `.steps.<id>.status` and
   `.steps.<id>.iterations` are allowed, anything else under `.steps` is rejected when the workflow is
   loaded. Params are stored in `run.json` anyway, but do not put params that hold secrets in names.
-- `dev-flow runs` and `dev-flow pending` keep their columns (id, workflow, status; and run, step, kind,
+- `blueprint runs` and `blueprint pending` keep their columns (id, workflow, status; and run, step, kind,
   workflow, question). `--names` appends the name as one more, trailing tab-separated column (empty
   without a name), so existing parsers keep working. `--json` always has `name`.
 - A step may have a `description` (templated like `prompt`, and checked when the workflow is loaded). It is
   rendered when the step starts, so it can use params, `.loop` and the status of earlier steps, and is shown
   next to the step id and in the title of its output pane in the TUI, and after the step id in the progress
-  of `dev-flow run` (`▶ id — description`). `dev-flow run` also prints `name: ...` in its text result.
+  of `blueprint run` (`▶ id — description`). `blueprint run` also prints `name: ...` in its text result.
   It is rendered before `when` is evaluated, so a
   skipped step has one too. Syntax, undeclared params and unknown functions are checked when the workflow
   is loaded and fail the load. A failure that only happens when rendering (e.g. `required`) is deliberately
   not fatal: a name or description is a label, so it stays empty and never fails the run. The problem is
   stored in the run's `warnings` (duplicates are dropped, at most 10 are kept), shown in the TUI under the
-  run's header, printed by `dev-flow run` on stderr (also with `--quiet` and `--json`; only the progress is
+  run's header, printed by `blueprint run` on stderr (also with `--quiet` and `--json`; only the progress is
   silenced) and included in the JSON run, so a script can see that the run is unnamed.
   A description of a loop step itself cannot use `.loop` (it is rejected when the workflow is loaded);
   only the steps inside the loop can.
@@ -80,7 +80,7 @@ steps:                        # required, run in order
   (`status: failed`) and the run continues, so later `when`/`until` can react to it.
   A run with only tolerated failures ends `success`.
 - Cancelling a run (ctrl+c, TUI cancel) **stops** it: status `stopped`, not `failed`, and the
-  defers do not run (see [Defer](#defer)). `dev-flow resume <run-id>` continues a `stopped`
+  defers do not run (see [Defer](#defer)). `blueprint resume <run-id>` continues a `stopped`
   or dead run, or a `failed` one whose defers have not run (a failed run that already ran its
   defers is refused: they undid what its steps made), and refuses a run whose workflow
   changed since it started: finished steps (`success`, `skipped`, or `failed` with `allow_failure`)
@@ -168,7 +168,7 @@ also runs several workflows in parallel.
   `dir` is rejected on the block; set it on the branches. A `defer` cannot be a branch itself;
   put it inside a `loop` branch to have it run when that branch ends.
 - `input`/`approve` steps work in branches; several can wait at once and can be answered in any
-  order (`dev-flow answer <run> <step>` names the step; `dev-flow pending` and the CLI list every waiting step; the TUI asks them one after the other and shows how many more wait).
+  order (`blueprint answer <run> <step>` names the step; `blueprint pending` and the CLI list every waiting step; the TUI asks them one after the other and shows how many more wait).
 - `run.json` holds the results in `branches` of the parallel step, in declaration order.
   Their output streams interleave, but each step keeps its own.
 - `max` applies to each block on its own: a `parallel` nested in a branch has its own limit, so
@@ -223,17 +223,17 @@ out of `max` fails right away instead of sleeping one more time first.
   "replan until approved" and the feedback is `{{.steps.approve_plan.output}}` in the next pass.
 - While waiting the step has status `waiting` (the run stays `running`) and `run.json` holds its
   `kind` (`input`/`approve`), `question` and `default`.
-- Answer in the TUI, with `dev-flow answer <run> <step> [text] [--reject]` (list with `dev-flow pending`)
+- Answer in the TUI, with `blueprint answer <run> <step> [text] [--reject]` (list with `blueprint pending`)
   or the MCP tool `answer_step`. No timeouts; cancelling the run ends the wait. `dir` and `agent` do not apply.
 
 ## Calling workflows
 ```yaml
 - id: build
-  call: build-image                    # name of another workflow in .dev-flow/workflows
+  call: build-image                    # name of another workflow in .blueprint/workflows
   with: {tag: "{{.params.version}}"}   # its params; values are templated
 ```
 - The called workflow runs as a **separate run** with its own id (see `call` and `call_workflow` on
-  the step in `run.json`). Its gates show up in `dev-flow pending` and are answered on the child run id.
+  the step in `run.json`). Its gates show up in `blueprint pending` and are answered on the child run id.
 - The step's output is the output of the child's last executed step. A failed child fails the
   step; `when` and `allow_failure` work as usual. Cancelling the parent cancels the child.
 - `with` keys must be params of the target, and its required params (without default) must be
@@ -241,7 +241,7 @@ out of `max` fails right away instead of sleeping one more time first.
   if its `with` value is empty or renders empty.
 - Targets, `with` keys and cycles (A→B→A) are checked when the workflows load.
 - Workflow names must be unique; a duplicate fails loading.
-- A broken `call` fails loading, like any other invalid workflow file: `dev-flow list` and
+- A broken `call` fails loading, like any other invalid workflow file: `blueprint list` and
   every other command report it and load no workflows.
 - The workflow name in `call` is literal (no templates). `dir` and `agent` do not apply.
 - Nesting is capped at 10 levels.
@@ -250,10 +250,10 @@ out of `max` fails right away instead of sleeping one more time first.
 - While the child waits at a gate, the call step stays `running` but shows the gate, also when
   the gate is in a workflow the child calls (`call_waiting` and `call_gate` in `run.json`, "⏸ waiting
   in <run>" in the TUI). In the TUI you answer it on the parent run like any other gate. Elsewhere
-  answer it on the run that holds the gate: `dev-flow answer <child-run> <step>` (see `call_gate.run`).
+  answer it on the run that holds the gate: `blueprint answer <child-run> <step>` (see `call_gate.run`).
 - If the child's last executed step failed under `allow_failure`, the call step's output is that
   step's output.
-- The child's steps see `DEV_FLOW_PARENT_RUN_ID`, and its `run.json` has `"parent": "<run id>"`.
+- The child's steps see `BLUEPRINT_PARENT_RUN_ID`, and its `run.json` has `"parent": "<run id>"`.
 - If the parent's process dies, the child is not stopped or cleaned up: its run stays as stored
   (`running`, possibly at a gate) and never finishes. It is recognizable by a `parent` whose run is
   no longer running; answering its gate does nothing, as no process polls for the answer.
@@ -284,13 +284,13 @@ An orchestrator is a workflow that loops over work items and `call`s another wor
   `develop-*` child calls, a retry of `develop-publish` and 13 `commit` calls, with every loop at
   its max), so the 50 issues of `develop-issues` need at most about 1300. Retries count too. The
   numbers are only an illustration and may lag a change of a loop or of the workflows.
-- Every call writes a run directory under `.dev-flow/runs/` (worktrees included) and nothing
+- Every call writes a run directory under `.blueprint/runs/` (worktrees included) and nothing
   deletes them, so a big batch grows the disk use. Clean up old runs yourself.
 - A `loop` needs a literal `max` (no template), so the batch size of an orchestrator is capped by it
   (`develop-issues`: 50 issues; the literal appears as `--limit 50`, `max: 50` and in the `report`
   warning of the workflow, and here and in the README). `develop-issues` skips issues that already
   have a linked PR, so running it again continues with the rest; it warns that there may be more
-  when the list holds 50 issues. A failed issue is labelled `dev-flow-failed` (best effort) and is
+  when the list holds 50 issues. A failed issue is labelled `blueprint-failed` (best effort) and is
   not listed again, so it neither uses up the limit nor leaves a new branch and worktree on every
   run. Remove the label to retry it: the retry gets a new branch (`-2`, `-3`) because the failed
   attempt's branch and worktree stay. The run itself ends `failed` when an issue failed (after the
@@ -306,7 +306,7 @@ An orchestrator is a workflow that loops over work items and `call`s another wor
   (stdin) and `with` params, never a shell command. Params that do reach a shell, and agent output
   that may quote the issue (PR text, commit message), are single-quoted in the workflow with
   ``replace "'" `'\''` ``, since values are not escaped by the engine; a heredoc would end at a
-  `DEVFLOW_EOF` inside the text.
+  `BLUEPRINT_EOF` inside the text.
 - Finish a loop over a list cleanly with `until: '{{ ge .loop.index (len .steps.list.json) }}'`.
   With `until` set, a loop that reaches `max` fails; this way it ends after the last item instead.
   Guard the body with `when: '{{ gt (len .steps.list.json) 0 }}'` so an empty list does nothing.
@@ -322,7 +322,7 @@ succeeded or failed.
   defer:
     steps:
       - id: notify
-        run: 'notify "run $DEV_FLOW_RUN_STATUS: $DEV_FLOW_RUN_ERROR"'
+        run: 'notify "run $BLUEPRINT_RUN_STATUS: $BLUEPRINT_RUN_ERROR"'
 ```
 
 - A defer registers when execution **reaches** it. If an earlier step fails first, the defer
@@ -334,7 +334,7 @@ succeeded or failed.
   default, set with `timeout:` on the defer (a Go duration, e.g. `defer: {timeout: 30m, steps: [...]}`).
   One hung block does not stop the others; a timeout fails that block like any other error.
 - **A stopped run (ctrl+c, TUI cancel) does not run its defers.** They stay `pending`, because
-  cleanup such as removing a worktree would destroy what `dev-flow resume` needs. When the
+  cleanup such as removing a worktree would destroy what `blueprint resume` needs. When the
   run is resumed, the defers of the kept steps are registered again and run when it ends.
   A defer inside a loop iteration or `parallel` branch still runs when its scope is cut short.
   If the cancellation happens while a step fails for another reason, the run is `failed`
@@ -354,8 +354,8 @@ succeeded or failed.
 - `run.error` contains double quotes and can be multi-line, so **do not paste it into a
   shell command**. Validation rejects `.run.error`, and any use of `.run` as a whole
   (`{{.run | toJson}}`, `{{index .run "error"}}`, `{{with .run}}`), in the `run` and `dir` of
-  a defer step. `.run.id`, `.run.dir` and `.run.status` are fine. Use the environment variables `$DEV_FLOW_RUN_STATUS` and `$DEV_FLOW_RUN_ERROR`
-  (always quote them: `"$DEV_FLOW_RUN_ERROR"`); they are set only inside defers and also
+  a defer step. `.run.id`, `.run.dir` and `.run.status` are fine. Use the environment variables `$BLUEPRINT_RUN_STATUS` and `$BLUEPRINT_RUN_ERROR`
+  (always quote them: `"$BLUEPRINT_RUN_ERROR"`); they are set only inside defers and also
   reach the agent of `prompt` steps. `{{.run.error}}` is fine in `prompt` and `when`.
   The error text seen by defers is cut to 32 KiB (marked `[truncated]`) so the environment
   stays within OS limits; the stored run keeps the full text.
@@ -419,7 +419,7 @@ steps:
 ## Structured output
 `output_format: json` on a `run`, `prompt` or `call` step parses its output as JSON. The result is
 stored as `data` of the step in `run.json` (the raw `output` stays) and is readable as
-`.steps.<id>.json`; `dev-flow result <run> <step> --json` and the MCP `get_result` tool return it too.
+`.steps.<id>.json`; `blueprint result <run> <step> --json` and the MCP `get_result` tool return it too.
 
 ```yaml
 vars: {items: ""}
@@ -516,7 +516,7 @@ Templates are Go `text/template` with the [Sprig](https://masterminds.github.io/
 | `{{.steps.<id>.json}}` | The parsed output of a step with `output_format: json` (see [Structured output](#structured-output)). Reading a field of a step without parsed data is an error. Like the output, it is not allowed in descriptions or `run_name`. |
 | `{{.steps.<id>.status}}` | `success`, `failed` (only with `allow_failure`), `skipped`, or `pending` (not run yet, or a defer that registered and has not run yet). `waiting` only shows in the stored run. A `defer` step is `skipped` if it never registered or never got to run (store error). |
 | `{{.steps.<loop-id>.iterations}}` | Number of passes the loop has made. |
-| `{{.run.id}}`, `{{.run.dir}}` | Id and absolute directory (`.dev-flow/runs/<id>`) of the current run. |
+| `{{.run.id}}`, `{{.run.dir}}` | Id and absolute directory (`.blueprint/runs/<id>`) of the current run. |
 | `{{.run.status}}` | Outside a `defer`: always `running`. Inside a `defer`: `success` or `failed`, the outcome of the scope that is ending. |
 | `{{.run.error}}` | Inside a `defer`: the error of the scope that is ending (empty on success). Outside: empty. |
 | `{{.loop.index}}`, `{{.loop.max}}` | Current pass (1-based) and the limit; only inside a loop block. |
@@ -537,11 +537,11 @@ A missing key or a failing function fails the step with that message.
 ## Environment of every step
 | Variable | Value |
 |----------|-------|
-| `DEV_FLOW_RUN_ID` | Id of the current run. |
-| `DEV_FLOW_RUN_DIR` | `.dev-flow/runs/<run-id>` (holds `run.json`). |
+| `BLUEPRINT_RUN_ID` | Id of the current run. |
+| `BLUEPRINT_RUN_DIR` | `.blueprint/runs/<run-id>` (holds `run.json`). |
 
-An agent can read earlier results from `$DEV_FLOW_RUN_DIR/run.json` or via
-`dev-flow result $DEV_FLOW_RUN_ID <step>` (for inner loop steps: the latest executed result).
+An agent can read earlier results from `$BLUEPRINT_RUN_DIR/run.json` or via
+`blueprint result $BLUEPRINT_RUN_ID <step>` (for inner loop steps: the latest executed result).
 
 ## Stored run (`run.json`)
 ```json

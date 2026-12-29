@@ -432,7 +432,7 @@ func (s Store) Save(r Run) error {
 		return fmt.Errorf("save run: %w", err)
 	}
 	// Write to a temp file and rename it over run.json, so a concurrent Get (the
-	// TUI, `dev-flow answer`, MCP tools read runs of other goroutines/processes)
+	// TUI, `blueprint answer`, MCP tools read runs of other goroutines/processes)
 	// never sees a half-written file.
 	tmp, err := os.CreateTemp(s.Dir(r.ID), "run-*.json.tmp")
 	if err != nil {

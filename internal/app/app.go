@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/engine"
-	"github.com/ChristophBe/dev-flow/internal/executor"
-	"github.com/ChristophBe/dev-flow/internal/store"
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/engine"
+	"github.com/ChristophBe/blueprint/internal/executor"
+	"github.com/ChristophBe/blueprint/internal/store"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 // App operates on one project directory.
@@ -31,8 +31,10 @@ type Pending struct {
 	Default  string `json:"default,omitempty"`
 }
 
-func (a App) workflowsDir() string { return filepath.Join(a.Dir, ".dev-flow", "workflows") }
-func (a App) store() store.Store   { return store.Store{Root: filepath.Join(a.Dir, ".dev-flow", "runs")} }
+func (a App) workflowsDir() string { return filepath.Join(a.Dir, ".blueprint", "workflows") }
+func (a App) store() store.Store {
+	return store.Store{Root: filepath.Join(a.Dir, ".blueprint", "runs")}
+}
 
 // Workflows lists the project's workflow templates.
 func (a App) Workflows() ([]workflow.Workflow, error) { return workflow.Load(a.workflowsDir()) }

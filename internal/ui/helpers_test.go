@@ -6,7 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 func parse(t *testing.T, ys ...string) []workflow.Workflow {

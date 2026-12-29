@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // Steps inside a defer block get their description, rendered when the deferred

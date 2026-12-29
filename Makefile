@@ -1,6 +1,6 @@
 .PHONY: build test vet lint
 build:
-	go build -o bin/dev-flow ./cmd/dev-flow
+	go build -o bin/blueprint ./cmd/blueprint
 vet:
 	test -z "$$(gofmt -l cmd internal test)" && go vet ./...
 lint:
@@ -11,7 +11,7 @@ lint:
 # writes to the renderer's output on the event-loop goroutine while
 # standardRenderer.flush writes to it from the renderer goroutine, without a
 # common lock. A minimal program whose Update returns tea.SetWindowTitle on
-# every key message (no dev-flow code) reproduces it under `go test -race
+# every key message (no blueprint code) reproduces it under `go test -race
 # -count=10`. The TUI tests still run in the plain `go test ./...`.
 test: vet
 	go test ./...

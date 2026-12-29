@@ -12,8 +12,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/store"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 // fakeBackend runs workflows that finish when released (gate) or cancelled.
@@ -379,7 +379,7 @@ func TestQuitCancelsAllRunsAfterConfirmation(t *testing.T) {
 	if cmd := d.send(kCtrlC); cmd != nil {
 		t.Fatal("quit with live runs must ask first")
 	}
-	if v := d.m.View(); !strings.Contains(v, "Quit dev-flow?") || !strings.Contains(v, "2 runs") {
+	if v := d.m.View(); !strings.Contains(v, "Quit blueprint?") || !strings.Contains(v, "2 runs") {
 		t.Errorf("view:\n%s", v)
 	}
 	cmd := d.send(kCtrlC) // ctrl+c again confirms

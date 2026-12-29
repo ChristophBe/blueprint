@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // A step with allow_failure that the cancellation cut off did not finish: the

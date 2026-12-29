@@ -14,7 +14,7 @@ import (
 // A package missing here fails the layering test, so new packages must be
 // placed on purpose.
 var allowedImports = map[string][]string{
-	"cmd/dev-flow":      {"internal/app", "internal/engine", "internal/mcp", "internal/store", "internal/ui"},
+	"cmd/blueprint":     {"internal/app", "internal/engine", "internal/mcp", "internal/store", "internal/ui"},
 	"internal/app":      {"internal/engine", "internal/executor", "internal/store", "internal/workflow"},
 	"internal/mcp":      {"internal/app", "internal/store", "internal/workflow"},
 	"internal/ui":       {"internal/app", "internal/store", "internal/workflow"},

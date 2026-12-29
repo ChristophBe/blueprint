@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/app"
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/app"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // must fails the test when setting it up failed.
@@ -40,7 +40,7 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-// bgRun is a dev-flow process that keeps running while the test talks to it.
+// bgRun is a blueprint process that keeps running while the test talks to it.
 type bgRun struct {
 	cmd    *exec.Cmd
 	stdout lockedBuffer
@@ -82,7 +82,7 @@ func (b *bgRun) wait(t *testing.T, timeout time.Duration) int {
 	case <-b.done:
 		return b.code
 	case <-time.After(timeout):
-		t.Fatalf("dev-flow did not end within %s\nstdout: %s\nstderr: %s", timeout, b.stdout.String(), b.stderr.String())
+		t.Fatalf("blueprint did not end within %s\nstdout: %s\nstderr: %s", timeout, b.stdout.String(), b.stderr.String())
 		return -1
 	}
 }
@@ -99,7 +99,7 @@ func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool)
 	}
 }
 
-// pendingGates lists the steps that wait for a human answer (`dev-flow pending --json`).
+// pendingGates lists the steps that wait for a human answer (`blueprint pending --json`).
 func pendingGates(t *testing.T, bin, dir string) []app.Pending {
 	t.Helper()
 	code, out, errOut := exec1(t, bin, dir, "pending", "--json")
@@ -130,7 +130,7 @@ func waitForGate(t *testing.T, bin, dir, step string) app.Pending {
 // readRun loads a stored run by id from its run.json.
 func readRun(t *testing.T, dir, id string) store.Run {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, ".dev-flow", "runs", id, "run.json"))
+	b, err := os.ReadFile(filepath.Join(dir, ".blueprint", "runs", id, "run.json"))
 	must(t, err)
 	var r store.Run
 	must(t, json.Unmarshal(b, &r))
@@ -139,5 +139,5 @@ func readRun(t *testing.T, dir, id string) store.Run {
 
 // runFile is the path of a file in the directory of a stored run.
 func runFile(dir, id, name string) string {
-	return filepath.Join(dir, ".dev-flow", "runs", id, name)
+	return filepath.Join(dir, ".blueprint", "runs", id, name)
 }

@@ -18,8 +18,8 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/store"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 // Backend is what the UI needs from the application (implemented by app.App).
@@ -55,7 +55,7 @@ type (
 
 const (
 	tickInterval = 100 * time.Millisecond
-	baseTitle    = "dev-flow"
+	baseTitle    = "blueprint"
 	// failedRefreshes is how many reloads in a row must fail before the user
 	// is told; a single failure is usually a run being written.
 	failedRefreshes = 3
@@ -884,7 +884,7 @@ func (m Model) quitRequest() (Model, tea.Cmd) {
 	}
 	m.overlays = nil
 	m.push(&confirm{
-		title: "Quit dev-flow?",
+		title: "Quit blueprint?",
 		text:  plural(n, "run", "runs") + " still live. Quitting cancels them.",
 		quit:  true,
 		yes:   func(m *Model) tea.Cmd { return m.quitNow() },
@@ -941,7 +941,7 @@ func (m Model) rerun() (Model, tea.Cmd) {
 
 func (m *Model) openPalette() {
 	if len(m.workflows) == 0 {
-		m.notice = "no workflows found in .dev-flow/workflows/"
+		m.notice = "no workflows found in .blueprint/workflows/"
 		return
 	}
 	m.push(newPalette(m.workflows))

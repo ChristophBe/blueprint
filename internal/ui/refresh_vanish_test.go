@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // A run deleted elsewhere stays listed but is no longer watched or answerable.

@@ -1,12 +1,15 @@
-# dev-flow
+# Blueprint
 
 Define fixed workflows per project that mix AI CLI tools (e.g. `claude -p`) with ordinary
 commands. Step results are stored and can feed later steps. Use them from a TUI, the CLI,
 or let an AI tool drive them over MCP.
 
+> **Renamed from dev-flow.** To migrate: `mv .dev-flow .blueprint`, rename `DEV_FLOW_*` environment
+> variables to `BLUEPRINT_*`, and rename the `dev-flow-*` skills to `blueprint-*`.
+
 ## Workflow templates
 
-Put YAML files in `.dev-flow/workflows/`:
+Put YAML files in `.blueprint/workflows/`:
 
 ```yaml
 name: fix-bug
@@ -49,14 +52,14 @@ steps:
   Step data: `{{.steps.<id>.output}}`, `{{.steps.<id>.status}}`.
   Step ids use letters, digits, `_`. Params are inserted as-is into shell commands: they are your own input.
 - Steps run in order; the first failure (without `allow_failure`) stops the run.
-- Steps get `DEV_FLOW_RUN_ID` and `DEV_FLOW_RUN_DIR` in their environment.
+- Steps get `BLUEPRINT_RUN_ID` and `BLUEPRINT_RUN_DIR` in their environment.
 - `call: other-workflow` (with `with: {param: value}`) runs another workflow as a separate run
   and uses its last output; see [calling workflows](docs/TEMPLATES.md#calling-workflows).
   A gate (`input`/`approve`) in a called workflow is answered in the TUI like any other.
   **Security:** `with` values are inserted into the child's shell commands as-is, so step output
   passed through `with` can inject shell code; see the docs.
 
-Results are stored in `.dev-flow/runs/<run-id>/run.json` (add `.dev-flow/runs/` to your `.gitignore`).
+Results are stored in `.blueprint/runs/<run-id>/run.json` (add `.blueprint/runs/` to your `.gitignore`).
 
 Details: [template reference](docs/TEMPLATES.md) · [architecture](docs/ARCHITECTURE.md).
 
@@ -64,21 +67,21 @@ Details: [template reference](docs/TEMPLATES.md) · [architecture](docs/ARCHITEC
 
 ```
 make build
-./bin/dev-flow                       # interactive TUI session (see below)
-./bin/dev-flow list [--json]
-./bin/dev-flow run fix-bug -p issue=TestFoo [--json] [--quiet]
-./bin/dev-flow runs [--json]
-./bin/dev-flow resume <run-id> [--json] [--quiet]   # continue a stopped, failed or dead run
-./bin/dev-flow result <run-id> [step]   # raw stored output (default: last step)
-./bin/dev-flow pending [--json]      # steps waiting for a human answer
-./bin/dev-flow answer <run-id> <step> [text...] [--reject]   # answer an input/approve step
-./bin/dev-flow mcp                   # MCP server on stdio
+./bin/blueprint                       # interactive TUI session (see below)
+./bin/blueprint list [--json]
+./bin/blueprint run fix-bug -p issue=TestFoo [--json] [--quiet]
+./bin/blueprint runs [--json]
+./bin/blueprint resume <run-id> [--json] [--quiet]   # continue a stopped, failed or dead run
+./bin/blueprint result <run-id> [step]   # raw stored output (default: last step)
+./bin/blueprint pending [--json]      # steps waiting for a human answer
+./bin/blueprint answer <run-id> <step> [text...] [--reject]   # answer an input/approve step
+./bin/blueprint mcp                   # MCP server on stdio
 ```
 
 Exit codes: 0 ok, 1 a step or runtime failed (or the run was stopped), 2 usage error.
 
 ctrl+c (or `x` in the TUI) **stops** a run: its status is `stopped`, its defers do not run (so
-the `develop` worktree stays) and every step keeps its saved result. `dev-flow resume <run-id>`
+the `develop` worktree stays) and every step keeps its saved result. `blueprint resume <run-id>`
 continues a `stopped` or dead run, or a `failed` one whose defers have not run, under the same id:
 finished steps are kept, the first unfinished step and the ones after it run again. Steps should
 therefore be safe to run twice. Nothing cleans up a stopped run: resume it, or remove its resources
@@ -106,7 +109,7 @@ One session to start workflows and follow several runs, like Claude Code. The
 terminal window title shows the selected run (and that a run waits for an
 answer). On a terminal the previous title is saved on start and restored on exit
 (xterm title stack); terminals without one, such as macOS Terminal.app, keep the
-last title dev-flow set after exit. Nothing is written when the output is not a
+last title blueprint set after exit. Nothing is written when the output is not a
 terminal.
 
 ```
@@ -137,7 +140,7 @@ Narrow terminals show runs | detail below 100 columns and one pane at a time bel
   answer takes the default. For `approve` press `a` to approve or `r` to reject with feedback.
   `esc` closes the dock (the run keeps waiting), `a` reopens it, `]`/`[` jump between waiting runs.
 - `x` cancels the selected run and `ctrl+c`/`q` quits, both after a confirmation while runs are live.
-- `dev-flow run` prints the question and the `dev-flow answer ...` command to stderr; answer from
+- `blueprint run` prints the question and the `blueprint answer ...` command to stderr; answer from
   another terminal (or let a script do it). There are no timeouts: cancel with `x` / `ctrl+c`.
 
 See [docs/TUI.md](docs/TUI.md) for the flows and the full key table.
@@ -145,7 +148,7 @@ See [docs/TUI.md](docs/TUI.md) for the flows and the full key table.
 ### Let Claude Code use it
 
 ```
-claude mcp add dev-flow -- /path/to/dev-flow mcp
+claude mcp add blueprint -- /path/to/blueprint mcp
 ```
 Tools: `list_workflows`, `run_workflow`, `resume_run`, `get_run`, `list_runs`, `get_result`, `list_pending`, `answer_step`.
 `run_workflow` returns when the run has finished **or a step waits for a human answer**; the run
@@ -161,7 +164,7 @@ instruct it to relay the question to you instead.
 | `develop-issues` | Orchestrator: lists the open GitHub issues (optionally of a `milestone` and/or `label`, more terms with `search`, at most 50) and runs `develop` for each, one PR per issue. A failed issue does not stop the others; the last step reports which issues got a PR. Needs `gh` (logged in), `claude` and `git`; the plan approval and other gates are answered on the child runs. |
 | `example`, `heal` | Small demos (an agent step; a retry loop). |
 
-The agent steps of `develop` run Claude skills: the repo-owned `dev-flow-plan`, `dev-flow-implement`, `dev-flow-arch-review`, `dev-flow-pr-body` and `dev-flow-standards` (in `.claude/skills/`, they must exist on the base branch) and the built-in `/code-review` and `/simplify`.
+The agent steps of `develop` run Claude skills: the repo-owned `blueprint-plan`, `blueprint-implement`, `blueprint-arch-review`, `blueprint-pr-body` and `blueprint-standards` (in `.claude/skills/`, they must exist on the base branch) and the built-in `/code-review` and `/simplify`.
 
 `develop` needs `git`, `gh` (logged in) and `claude` on the `PATH`. The agent may edit files and run `git`, `go`
 and `make` in the worktree; planning, review and PR text use a read-only agent. Tests must pass before anything is
@@ -171,8 +174,8 @@ A `preflight` step checks the tools, the `gh` login and the base branch first, r
 and the branch is created from `origin/<base>`.
 
 ```
-./bin/dev-flow run develop -p "prompt=Add a --version flag"     # or /develop in the TUI
-./bin/dev-flow result <run-id>                                  # prints the PR URL
+./bin/blueprint run develop -p "prompt=Add a --version flag"     # or /develop in the TUI
+./bin/blueprint result <run-id>                                  # prints the PR URL
 ```
 
 ## Development
@@ -194,7 +197,7 @@ Layout (see [coding guide](docs/CODING_GUIDE.md)):
 
 | Path | Responsibility |
 |------|----------------|
-| `cmd/dev-flow` | arg dispatch, exit codes |
+| `cmd/blueprint` | arg dispatch, exit codes |
 | `internal/app` | the one API used by CLI, MCP and TUI |
 | `internal/workflow` | template types, YAML loading, validation |
 | `internal/engine` | run steps in order, render templates, save results |

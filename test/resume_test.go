@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 // A run that always fails at step two, after registering a defer.
@@ -18,7 +18,7 @@ steps:
   - id: tidy
     defer:
       steps:
-        - {id: undo, run: 'echo undone >> "$DEV_FLOW_RUN_DIR/undo.txt"'}
+        - {id: undo, run: 'echo undone >> "$BLUEPRINT_RUN_DIR/undo.txt"'}
   - id: one
     run: 'echo first'
   - id: two
@@ -61,18 +61,18 @@ steps:
   - id: cleanup
     defer:
       steps:
-        - {id: undo, run: 'echo undone >> "$DEV_FLOW_RUN_DIR/undo.txt"'}
+        - {id: undo, run: 'echo undone >> "$BLUEPRINT_RUN_DIR/undo.txt"'}
   - id: one
-    run: 'echo one >> "$DEV_FLOW_RUN_DIR/runs.txt"; echo first'
+    run: 'echo one >> "$BLUEPRINT_RUN_DIR/runs.txt"; echo first'
   - id: slow
-    run: 'echo started >> "$DEV_FLOW_RUN_DIR/runs.txt"; if [ -f "$DEV_FLOW_RUN_DIR/go" ]; then echo done; else sleep 60; fi'
+    run: 'echo started >> "$BLUEPRINT_RUN_DIR/runs.txt"; if [ -f "$BLUEPRINT_RUN_DIR/go" ]; then echo done; else sleep 60; fi'
   - id: three
     run: 'echo "{{.steps.one.output | trim}} then {{.steps.slow.output | trim}}"'
 `})
 	bg := startBg(t, bin, dir, "run", "stoppable", "--json")
 	var runDir string
 	waitFor(t, 20*time.Second, "the slow step to start", func() bool {
-		ms, _ := filepath.Glob(filepath.Join(dir, ".dev-flow", "runs", "*", "runs.txt"))
+		ms, _ := filepath.Glob(filepath.Join(dir, ".blueprint", "runs", "*", "runs.txt"))
 		if len(ms) == 1 && len(lines(t, ms[0])) == 2 {
 			runDir = filepath.Dir(ms[0])
 			return true
@@ -129,9 +129,9 @@ func TestResumeFailedRunWithoutDefers(t *testing.T) {
 name: plain
 steps:
   - id: one
-    run: 'echo one >> "$DEV_FLOW_RUN_DIR/runs.txt"; echo first'
+    run: 'echo one >> "$BLUEPRINT_RUN_DIR/runs.txt"; echo first'
   - id: two
-    run: 'echo two >> "$DEV_FLOW_RUN_DIR/runs.txt"; test -f "$DEV_FLOW_RUN_DIR/fixed" && echo second'
+    run: 'echo two >> "$BLUEPRINT_RUN_DIR/runs.txt"; test -f "$BLUEPRINT_RUN_DIR/fixed" && echo second'
   - id: three
     run: 'echo "{{.steps.one.output | trim}}+{{.steps.two.output | trim}}"'
 `})
@@ -139,7 +139,7 @@ steps:
 	if code != 1 || r.Status != store.Failed {
 		t.Fatalf("first run: code %d, %+v", code, r)
 	}
-	runDir := filepath.Join(dir, ".dev-flow", "runs", r.ID)
+	runDir := filepath.Join(dir, ".blueprint", "runs", r.ID)
 	must(t, os.WriteFile(filepath.Join(runDir, "fixed"), nil, 0o644))
 
 	if code, _, errOut := exec1(t, bin, dir, "resume", r.ID, "--quiet"); code != 0 {

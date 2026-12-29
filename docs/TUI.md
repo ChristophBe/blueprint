@@ -3,7 +3,7 @@
 Keyboard-first, built with Bubble Tea and `bubbles` (viewport, textarea, textinput, help/key).
 Only the mouse wheel is used (to scroll). Bubble Tea has no wheel-only mouse mode, so the program
 captures the mouse: to select and copy text, hold `shift` (`option` in some macOS terminals) while
-dragging. Set `DEV_FLOW_NO_MOUSE=1` (`0`/`false` count as unset) to not capture the mouse at all (no wheel scrolling, native
+dragging. Set `BLUEPRINT_NO_MOUSE=1` (`0`/`false` count as unset) to not capture the mouse at all (no wheel scrolling, native
 selection). Code: `internal/ui`.
 
 ## Layout

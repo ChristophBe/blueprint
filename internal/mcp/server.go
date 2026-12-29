@@ -1,4 +1,4 @@
-// Package mcp exposes dev-flow to AI tools as an MCP server.
+// Package mcp exposes blueprint to AI tools as an MCP server.
 package mcp
 
 import (
@@ -6,9 +6,9 @@ import (
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/ChristophBe/dev-flow/internal/app"
-	"github.com/ChristophBe/dev-flow/internal/store"
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/app"
+	"github.com/ChristophBe/blueprint/internal/store"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 type (
@@ -49,7 +49,7 @@ type (
 // Failed workflow runs are returned as data (status "failed"), not as protocol
 // errors, so the AI can read what went wrong. Runs live as long as ctx.
 func NewServer(ctx context.Context, a app.App) *sdk.Server {
-	s := sdk.NewServer(&sdk.Implementation{Name: "dev-flow", Version: "0.1.0"}, nil)
+	s := sdk.NewServer(&sdk.Implementation{Name: "blueprint", Version: "0.1.0"}, nil)
 
 	sdk.AddTool(s, &sdk.Tool{Name: "list_workflows", Description: "List the project's workflow templates"},
 		func(_ context.Context, _ *sdk.CallToolRequest, _ noInput) (*sdk.CallToolResult, any, error) {

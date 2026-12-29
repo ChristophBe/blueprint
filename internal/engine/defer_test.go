@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/executor"
-	"github.com/ChristophBe/dev-flow/internal/store"
-	"github.com/ChristophBe/dev-flow/internal/workflow"
+	"github.com/ChristophBe/blueprint/internal/executor"
+	"github.com/ChristophBe/blueprint/internal/store"
+	"github.com/ChristophBe/blueprint/internal/workflow"
 )
 
 // cmds lists the executed commands in order.
@@ -291,10 +291,10 @@ func TestPromptInDeferGetsRunEnv(t *testing.T) {
 		t.Errorf("call = %+v", ex.calls[1])
 	}
 	env := ex.envs[1]
-	if !hasEnv(env, "DEV_FLOW_RUN_STATUS=failed") || !hasEnv(env, "DEV_FLOW_RUN_ERROR="+run.Error) || !hasEnv(env, "DEV_FLOW_RUN_ID="+run.ID) {
+	if !hasEnv(env, "BLUEPRINT_RUN_STATUS=failed") || !hasEnv(env, "BLUEPRINT_RUN_ERROR="+run.Error) || !hasEnv(env, "BLUEPRINT_RUN_ID="+run.ID) {
 		t.Errorf("env = %v", env)
 	}
-	if hasEnv(ex.envs[0], "DEV_FLOW_RUN_STATUS=failed") || len(ex.envs[0]) != 2 {
+	if hasEnv(ex.envs[0], "BLUEPRINT_RUN_STATUS=failed") || len(ex.envs[0]) != 2 {
 		t.Errorf("outside a defer the outcome must not be set: %v", ex.envs[0])
 	}
 }
@@ -309,9 +309,9 @@ steps:
     defer:
       steps:
         - id: notify
-          run: 'printf "%s|%s" "$DEV_FLOW_RUN_STATUS" "$DEV_FLOW_RUN_ERROR" > "$OUT"'
+          run: 'printf "%s|%s" "$BLUEPRINT_RUN_STATUS" "$BLUEPRINT_RUN_ERROR" > "$OUT"'
   - id: a
-    run: 'test -z "${DEV_FLOW_RUN_STATUS+x}" && exit 3'
+    run: 'test -z "${BLUEPRINT_RUN_STATUS+x}" && exit 3'
 `
 	run, err := Engine{Exec: executor.Shell{}, Store: &memStore{}}.Run(context.Background(), wf(t, y), nil)
 	if err == nil || run.Status != store.Failed {
@@ -370,7 +370,7 @@ func TestRunErrorSeenByDeferIsTruncated(t *testing.T) {
 	}
 	var got string
 	for _, kv := range ex.envs[1] {
-		if v, ok := strings.CutPrefix(kv, "DEV_FLOW_RUN_ERROR="); ok {
+		if v, ok := strings.CutPrefix(kv, "BLUEPRINT_RUN_ERROR="); ok {
 			got = v
 		}
 	}

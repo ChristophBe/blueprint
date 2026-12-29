@@ -224,9 +224,9 @@ steps:
 	}
 }
 
-// The workflows shipped in .dev-flow/workflows must always be valid.
+// The workflows shipped in .blueprint/workflows must always be valid.
 func TestBundledWorkflowsAreValid(t *testing.T) {
-	ws, err := Load("../../.dev-flow/workflows")
+	ws, err := Load("../../.blueprint/workflows")
 	if err != nil {
 		t.Fatal(err)
 	}

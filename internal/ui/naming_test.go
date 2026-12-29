@@ -6,7 +6,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 func TestLongRunNameKeepsElapsedTimeInSidebar(t *testing.T) {
@@ -30,7 +30,7 @@ func TestNameAndDescriptionAreShown(t *testing.T) {
 	run.Steps[1].Description = "build\x1b[31m it\nnow"
 	run = run.Normalize() // the UI shows texts as loaded; the store sanitizes them
 	m, _ := liveModel(t, run)
-	if want := "● dev-flow · develop: issue 42 · implement"; m.windowTitle() != want {
+	if want := "● blueprint · develop: issue 42 · implement"; m.windowTitle() != want {
 		t.Errorf("title = %q, want %q", m.windowTitle(), want)
 	}
 	v := m.View()
@@ -41,7 +41,7 @@ func TestNameAndDescriptionAreShown(t *testing.T) {
 	}
 	m.runs[0].run.Steps[1].Status = store.Waiting
 	m.runs[0].run.Steps[1].Kind = "input"
-	if got := m.windowTitle(); !strings.HasPrefix(got, "? dev-flow · develop: issue 42 · waiting") {
+	if got := m.windowTitle(); !strings.HasPrefix(got, "? blueprint · develop: issue 42 · waiting") {
 		t.Errorf("waiting title = %q", got)
 	}
 }

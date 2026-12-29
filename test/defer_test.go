@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 const deferred = `
@@ -16,7 +16,7 @@ steps:
   - id: cleanup
     defer:
       steps:
-        - {id: tidy, run: 'echo "tidy {{.run.status}}" > "$DEV_FLOW_RUN_DIR/tidy.txt"; echo tidy {{.run.status}}'}
+        - {id: tidy, run: 'echo "tidy {{.run.status}}" > "$BLUEPRINT_RUN_DIR/tidy.txt"; echo tidy {{.run.status}}'}
   - id: work
     run: test "{{.params.fail}}" = no
   - id: late
@@ -52,7 +52,7 @@ func TestDefer(t *testing.T) {
 			t.Errorf("error = %q", r.Error)
 		}
 		// persisted and readable afterwards
-		b, err := os.ReadFile(filepath.Join(dir, ".dev-flow", "runs", r.ID, "tidy.txt"))
+		b, err := os.ReadFile(filepath.Join(dir, ".blueprint", "runs", r.ID, "tidy.txt"))
 		if err != nil || strings.TrimSpace(string(b)) != "tidy failed" {
 			t.Errorf("tidy.txt = %q, %v", b, err)
 		}

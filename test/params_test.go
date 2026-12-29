@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ChristophBe/dev-flow/internal/store"
+	"github.com/ChristophBe/blueprint/internal/store"
 )
 
 const paramsFlow = `
@@ -129,7 +129,7 @@ steps:
 	}
 	abs, _ := r.Step("abs")
 	rel, _ := r.Step("rel")
-	if strings.TrimSpace(abs.Output) != want(filepath.Join(dir, ".dev-flow", "runs", r.ID, "work")) {
+	if strings.TrimSpace(abs.Output) != want(filepath.Join(dir, ".blueprint", "runs", r.ID, "work")) {
 		t.Errorf("abs = %q", abs.Output)
 	}
 	if strings.TrimSpace(rel.Output) != want(filepath.Join(dir, "sub")) {
