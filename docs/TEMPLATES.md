@@ -246,7 +246,7 @@ out of `max` fails right away instead of sleeping one more time first.
 - The workflow name in `call` is literal (no templates). `dir` and `agent` do not apply.
 - Nesting is capped at 10 levels.
 - Every call creates a stored run. A run and everything it calls (at any depth) may execute at
-  most 1000 calls together; a `call` in a `loop` counts per iteration. Beyond that the call step fails.
+  most 2500 calls together; a `call` in a `loop` counts per iteration. Beyond that the call step fails.
 - While the child waits at a gate, the call step stays `running` but shows the gate, also when
   the gate is in a workflow the child calls (`call_waiting` and `call_gate` in `run.json`, "⏸ waiting
   in <run>" in the TUI). In the TUI you answer it on the parent run like any other gate. Elsewhere
@@ -279,11 +279,11 @@ An orchestrator is a workflow that loops over work items and `call`s another wor
   `internal/store/stale_test.go` and `internal/engine/heartbeat_test.go`).
 - A run whose process died cannot be resumed and nothing continues an orchestrator after a crash:
   start it again. Its children stay as stored (see [Calling workflows](#calling-workflows-call)).
-- A run and everything it calls may execute `MaxCallsPerTree` (1000) calls together. This is the
-  one place with the worked example: one `develop` run is at most 14 calls (itself and 13 `commit`
-  calls, with every loop at its max), so the 50 issues of `develop-issues` need at most 700.
-  `TestDevelopIssuesFitsTheCallBudget` (in `test/`) counts this from the workflow files and fails
-  when they outgrow the cap; the numbers here are only an illustration and may lag a loop change.
+- A run and everything it calls may execute `MaxCallsPerTree` (2500) calls together. This is the
+  one place with the worked example: one `develop` run is at most about 25 calls (itself, its 5
+  `develop-*` child calls, a retry of `develop-publish` and 13 `commit` calls, with every loop at
+  its max), so the 50 issues of `develop-issues` need at most about 1300. Retries count too. The
+  numbers are only an illustration and may lag a change of a loop or of the workflows.
 - Every call writes a run directory under `.dev-flow/runs/` (worktrees included) and nothing
   deletes them, so a big batch grows the disk use. Clean up old runs yourself.
 - A `loop` needs a literal `max` (no template), so the batch size of an orchestrator is capped by it

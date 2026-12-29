@@ -896,7 +896,7 @@ func (r *runner) call(ctx context.Context, s workflow.Step, res *store.StepResul
 // so nesting cannot multiply the cap. It is sized for orchestrators that call
 // a workflow per work item and still stops runaway recursion (the worked
 // example is in docs/TEMPLATES.md).
-const MaxCallsPerTree = 1000
+const MaxCallsPerTree = 2500
 
 // callBudget counts the calls of one call tree against a limit.
 type callBudget struct {
