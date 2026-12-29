@@ -78,8 +78,10 @@ steps:                        # required, run in order
   (`status: failed`) and the run continues, so later `when`/`until` can react to it.
   A run with only tolerated failures ends `success`.
 - Cancelling a run (ctrl+c, TUI cancel) **stops** it: status `stopped`, not `failed`, and the
-  defers do not run (see [Defer](#defer)). `dev-flow resume <run-id>` continues a `stopped`,
-  `failed` or dead run: finished steps (`success`, `skipped`, or `failed` with `allow_failure`)
+  defers do not run (see [Defer](#defer)). `dev-flow resume <run-id>` continues a `stopped`
+  or dead run, or a `failed` one whose defers have not run (a failed run that already ran its
+  defers is refused: they undid what its steps made), and refuses a run whose workflow
+  changed since it started: finished steps (`success`, `skipped`, or `failed` with `allow_failure`)
   are kept with their results and variables, the first unfinished step and all later ones run
   again from their start, including a `loop`, `parallel` or `call` step that was cut off.
   **Write steps so that running them twice is safe (idempotent):** a step that was interrupted

@@ -18,6 +18,34 @@ func age(t *testing.T, s Store, id string, d time.Duration) {
 	}
 }
 
+func TestLockIsExclusiveUntilReleasedOrAbandoned(t *testing.T) {
+	s := Store{Root: t.TempDir()}
+	if err := s.Save(Run{ID: "r", Status: Stopped}); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := s.Lock("r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Lock("r"); err == nil {
+		t.Fatal("a second claim must be refused")
+	}
+	unlock()
+	unlock, err = s.Lock("r")
+	if err != nil {
+		t.Fatalf("after release: %v", err)
+	}
+	// an abandoned claim (its owner died) is taken over
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(s.Dir("r"), "lock"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Lock("r"); err != nil {
+		t.Errorf("abandoned claim: %v", err)
+	}
+	unlock()
+}
+
 func TestStaleRunsAreMarked(t *testing.T) {
 	s := Store{Root: t.TempDir()}
 	for _, r := range []Run{

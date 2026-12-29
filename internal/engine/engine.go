@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,14 @@ type Saver interface {
 	// gate or in a long step writes no state, so without the heartbeat other
 	// processes would take it for dead (stale).
 	Touch(id string) error
+}
+
+// resumeStore is a Saver that can also read a run and claim it, which Resume
+// needs (store.Store is one).
+type resumeStore interface {
+	Saver
+	Get(id string) (store.Run, error)
+	Lock(id string) (unlock func(), err error)
 }
 
 // HeartbeatEvery is how often a running engine touches its run; tests shorten it.
@@ -213,40 +222,107 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 			run.Vars[k] = v
 		}
 	}
+	run.Def = definition(wf)
 	return e.start(ctx, wf, run, false)
 }
 
 // Resume continues a stored run that is not finished (stopped, failed or
 // stale) under its ID, keeping vars and the name. Steps that finished
-// (success, or skipped by `when`) are kept; the first unfinished step and
-// everything after it run again from their start, a cut-off loop, parallel or
-// call step included. Defers of kept steps are registered again so cleanup
-// still runs at the end. Re-run steps should be idempotent. A zero run (empty
-// ID) means the run was refused: it is finished or the workflow changed.
+// (see finished) are kept; the first unfinished step and everything after it
+// run again from their start, a cut-off loop, parallel or call step included.
+// Defers are always registered again (see restart) so cleanup still runs at the
+// end. Re-run steps should be idempotent. A zero run (empty ID) means the run
+// was refused: it is finished or alive, its defers already ran, or the
+// workflow changed. Resume claims the run, so two resumes of the same run
+// cannot both start.
 func (e Engine) Resume(ctx context.Context, wf workflow.Workflow, prev store.Run) (store.Run, error) {
-	if prev.Status == store.Success {
-		return store.Run{}, fmt.Errorf("run %s already finished successfully", prev.ID)
+	st, ok := e.Store.(resumeStore)
+	if !ok {
+		return store.Run{}, errors.New("the run store cannot resume runs")
 	}
-	if len(prev.Steps) != len(wf.Steps) {
-		return store.Run{}, fmt.Errorf("workflow %q changed since run %s: it had %d steps, now %d", wf.Name, prev.ID, len(prev.Steps), len(wf.Steps))
+	unlock, err := st.Lock(prev.ID)
+	if err != nil {
+		return store.Run{}, err
 	}
-	for i, s := range wf.Steps {
-		if prev.Steps[i].ID != s.ID {
-			return store.Run{}, fmt.Errorf("workflow %q changed since run %s: step %d was %q, now %q", wf.Name, prev.ID, i+1, prev.Steps[i].ID, s.ID)
-		}
+	defer unlock()
+	// Re-read under the claim: another resume may have restarted the run.
+	if prev, err = st.Get(prev.ID); err != nil {
+		return store.Run{}, err
+	}
+	if err := checkResumable(wf, prev); err != nil {
+		return store.Run{}, err
 	}
 	run := prev.Clone()
 	run.Status, run.Error, run.Stale = store.Running, "", false
-	reset := false
-	for i, s := range wf.Steps {
-		st := run.Steps[i].Status
-		finished := st == store.Success || st == store.Skipped || (st == store.Failed && s.AllowFailure)
-		if s.Defer != nil || reset || !finished {
-			reset = reset || (s.Defer == nil && !finished)
-			run.Steps[i] = pending([]workflow.Step{s})[0]
-		}
+	restart(wf.Steps, run.Steps)
+	// Saved before the claim is released: the run now shows as alive, so a
+	// second resume is refused.
+	if err := e.Store.Save(run); err != nil {
+		return store.Run{}, err
 	}
 	return e.start(ctx, wf, run, true)
+}
+
+// checkResumable reports why prev cannot be resumed with wf, or nil.
+func checkResumable(wf workflow.Workflow, prev store.Run) error {
+	if !prev.Resumable() {
+		return fmt.Errorf("run %s is %s and cannot be resumed", prev.ID, prev.Status)
+	}
+	if len(prev.Steps) != len(wf.Steps) {
+		return fmt.Errorf("workflow %q changed since run %s: it had %d steps, now %d", wf.Name, prev.ID, len(prev.Steps), len(wf.Steps))
+	}
+	for i, s := range wf.Steps {
+		if prev.Steps[i].ID != s.ID {
+			return fmt.Errorf("workflow %q changed since run %s: step %d was %q, now %q", wf.Name, prev.ID, i+1, prev.Steps[i].ID, s.ID)
+		}
+		if s.Defer != nil && deferRan(prev.Steps[i]) {
+			// the defers undid what the finished steps made (e.g. removed a worktree)
+			return fmt.Errorf("run %s cannot be resumed: its defer %q already ran", prev.ID, s.ID)
+		}
+	}
+	if prev.Def != "" && prev.Def != definition(wf) {
+		return fmt.Errorf("workflow %q changed since run %s", wf.Name, prev.ID)
+	}
+	return nil
+}
+
+// deferRan reports whether a registered defer step has run its body, which
+// only happens when the run unwound.
+func deferRan(res store.StepResult) bool {
+	for _, d := range res.Deferred {
+		if d.Status != store.Pending {
+			return true
+		}
+	}
+	return false
+}
+
+// definition fingerprints the steps of wf, nested steps included, so a resume
+// notices any edit to the workflow.
+func definition(wf workflow.Workflow) string {
+	b, _ := json.Marshal(wf.Steps) // plain data: cannot fail
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
+// finished reports whether a resumed run keeps the result of step s: it
+// succeeded, was skipped by `when`, or failed but was allowed to.
+func finished(res store.StepResult, s workflow.Step) bool {
+	return res.Status == store.Success || res.Status == store.Skipped || (res.Status == store.Failed && s.AllowFailure)
+}
+
+// restart resets the results a resumed run runs again: the first unfinished
+// step and everything after it, and every defer step (it is registered again
+// when reached, so cleanup still runs at the end).
+func restart(steps []workflow.Step, results []store.StepResult) {
+	again := false
+	for i, s := range steps {
+		if s.Defer == nil && !finished(results[i], s) {
+			again = true
+		}
+		if again || s.Defer != nil {
+			results[i] = pending([]workflow.Step{s})[0]
+		}
+	}
 }
 
 // start runs the steps of run (new or resumed) and stores the outcome.
@@ -288,7 +364,7 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 	stop := func() { stopOnce.Do(stopBeat) }
 	defer stop()
 	sc := &scope{}
-	err := r.steps(ctx, wf, wf.Steps, run.Steps, sc)
+	err := r.steps(ctx, wf, wf.Steps, run.Steps, sc, resumed)
 	// A stopped run keeps its defers pending: they would remove what a resume needs.
 	stopped := err != nil && ctx.Err() != nil && isKill(err)
 	if !stopped {
@@ -352,13 +428,15 @@ func (r *runner) update() error {
 }
 
 // steps runs steps in order, writing into results (same length and order).
-func (r *runner) steps(ctx context.Context, wf workflow.Workflow, steps []workflow.Step, results []store.StepResult, sc *scope) error {
+//
+// resumed is true only for the top level of a resumed run, whose finished
+// results are kept. Every other scope starts from pending results.
+func (r *runner) steps(ctx context.Context, wf workflow.Workflow, steps []workflow.Step, results []store.StepResult, sc *scope, resumed bool) error {
 	for i, s := range steps {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// Only a resumed run has finished results here; Resume resets defers.
-		if st := results[i].Status; st == store.Success || st == store.Skipped || (st == store.Failed && s.AllowFailure) {
+		if resumed && finished(results[i], s) {
 			continue
 		}
 		if err := r.step(ctx, wf, s, &results[i], sc); err != nil {
@@ -941,7 +1019,7 @@ func (r *runner) loop(ctx context.Context, wf workflow.Workflow, s workflow.Step
 			return err
 		}
 		sc := &scope{loop: &loopInfo{Index: n, Max: l.Max}, outcome: parent.outcome}
-		err := r.steps(ctx, wf, l.Steps, inner, sc)
+		err := r.steps(ctx, wf, l.Steps, inner, sc, false)
 		err = r.unwind(ctx, wf, sc, l.Steps, inner, err)
 		if err != nil {
 			return err
@@ -1238,7 +1316,7 @@ func (r *runner) deferBody(ctx context.Context, wf workflow.Workflow, d deferred
 	}
 	dctx, cancel := context.WithTimeout(base, timeout)
 	defer cancel()
-	err := r.steps(dctx, wf, d.step.Defer.Steps, d.res.Deferred, body)
+	err := r.steps(dctx, wf, d.step.Defer.Steps, d.res.Deferred, body, false)
 	r.mutate(func() { skipPending(d.step.Defer.Steps, d.res.Deferred, false) })
 	return err
 }

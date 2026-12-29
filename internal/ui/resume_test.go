@@ -44,6 +44,24 @@ func TestResumeKeyOnlyForResumableRuns(t *testing.T) {
 	}
 }
 
+// A refused resume leaves the run as stored and says why in the notice.
+func TestRefusedResumeKeepsTheStoredRun(t *testing.T) {
+	for _, status := range []string{store.Stopped, store.Failed} {
+		t.Run(status, func(t *testing.T) {
+			b := newBackend(parse(t, wfPlain))
+			b.past = []store.Run{{ID: "r1", Workflow: "plain", Status: status, Error: "old"}}
+			b.refuse = "workflow changed"
+			d := newDriver(t, b)
+			d.typ("R")
+			d.until(contains("resume refused: workflow changed"))
+			m := d.model()
+			if rv := m.runs[0]; rv.live || rv.run.Status != status || rv.run.Error != "old" {
+				t.Errorf("run = %+v live = %v", rv.run, rv.live)
+			}
+		})
+	}
+}
+
 func TestResumeKeyIsInTheHelp(t *testing.T) {
 	d := storedDriver(t, numbered(1))
 	d.typ("?")

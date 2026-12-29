@@ -134,6 +134,9 @@ type Run struct {
 	// running or pending but whose owner stopped sending heartbeats: its
 	// process was killed or crashed, so it will never move on.
 	Stale bool `json:"-"`
+	// Def fingerprints the workflow steps the run started with; a resume is
+	// refused when the workflow changed since.
+	Def string `json:"def,omitempty"`
 }
 
 // Heartbeat timing: a running engine touches the run's alive file every
@@ -469,6 +472,31 @@ func (s Store) Touch(id string) error {
 		return fmt.Errorf("touch run: %w", err)
 	}
 	return nil
+}
+
+// lockExpiry is how long a claim from Lock holds before it counts as
+// abandoned (its owner died between Lock and unlock).
+const lockExpiry = 30 * time.Second
+
+// Lock claims the run for a short critical section, e.g. a resume that checks
+// the run and marks it running. It fails when another claim is held; the
+// returned func releases it. A claim older than lockExpiry is taken over.
+func (s Store) Lock(id string) (unlock func(), err error) {
+	path := filepath.Join(s.Dir(id), "lock")
+	for range 2 {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(path) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("lock run: %w", err)
+		}
+		if fi, serr := os.Stat(path); serr == nil && now().Sub(fi.ModTime()) > lockExpiry {
+			_ = os.Remove(path) // abandoned
+		}
+	}
+	return nil, fmt.Errorf("run %s is being resumed by another process", id)
 }
 
 // markStale sets r.Stale for an unfinished run without a recent sign of life:

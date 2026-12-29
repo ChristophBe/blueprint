@@ -67,17 +67,25 @@ func (a App) RunWith(ctx context.Context, name string, params map[string]string,
 	if err != nil {
 		return store.Run{}, err
 	}
-	for _, w := range wfs {
-		if w.Name != name {
-			continue
-		}
-		resolved, err := w.ResolveParams(params)
-		if err != nil {
-			return store.Run{}, err
-		}
-		return a.engine(wfs, o.name, onUpdate).Run(ctx, w, resolved)
+	w, ok := findWorkflow(wfs, name)
+	if !ok {
+		return store.Run{}, fmt.Errorf("unknown workflow %q", name)
 	}
-	return store.Run{}, fmt.Errorf("unknown workflow %q", name)
+	resolved, err := w.ResolveParams(params)
+	if err != nil {
+		return store.Run{}, err
+	}
+	return a.engine(wfs, o.name, onUpdate).Run(ctx, w, resolved)
+}
+
+// findWorkflow returns the workflow called name.
+func findWorkflow(wfs []workflow.Workflow, name string) (workflow.Workflow, bool) {
+	for _, w := range wfs {
+		if w.Name == name {
+			return w, true
+		}
+	}
+	return workflow.Workflow{}, false
 }
 
 // Resume continues a stopped, failed or stale run from its saved steps, see
@@ -88,19 +96,15 @@ func (a App) Resume(ctx context.Context, runID string, onUpdate func(store.Run))
 	if err != nil {
 		return store.Run{}, err
 	}
-	if !prev.Resumable() {
-		return store.Run{}, fmt.Errorf("run %s is %s and cannot be resumed", runID, prev.Status)
-	}
 	wfs, err := a.Workflows()
 	if err != nil {
 		return store.Run{}, err
 	}
-	for _, w := range wfs {
-		if w.Name == prev.Workflow {
-			return a.engine(wfs, "", onUpdate).Resume(ctx, w, prev)
-		}
+	w, ok := findWorkflow(wfs, prev.Workflow)
+	if !ok {
+		return store.Run{}, fmt.Errorf("unknown workflow %q", prev.Workflow)
 	}
-	return store.Run{}, fmt.Errorf("unknown workflow %q", prev.Workflow)
+	return a.engine(wfs, "", onUpdate).Resume(ctx, w, prev)
 }
 
 // engine builds the engine that runs the project's workflows wfs.
@@ -110,14 +114,7 @@ func (a App) engine(wfs []workflow.Workflow, runName string, onUpdate func(store
 		ex = a.Exec
 	}
 	st := a.store()
-	resolve := func(n string) (workflow.Workflow, bool) {
-		for _, c := range wfs {
-			if c.Name == n {
-				return c, true
-			}
-		}
-		return workflow.Workflow{}, false
-	}
+	resolve := func(n string) (workflow.Workflow, bool) { return findWorkflow(wfs, n) }
 	return engine.Engine{Exec: ex, Store: st, Answers: st, Poll: a.Poll, RunName: runName, OnUpdate: onUpdate, Resolver: resolve}
 }
 

@@ -206,13 +206,19 @@ func TestResumeAFailedRunKeepsFinishedSteps(t *testing.T) {
 func TestResumeRefusals(t *testing.T) {
 	a := project(t)
 	st := a.store()
-	steps := []store.StepResult{{ID: "one", Status: store.Success}, {ID: "two", Status: store.Pending}}
+	steps := func(ids ...string) []store.StepResult {
+		var out []store.StepResult
+		for _, id := range ids {
+			out = append(out, store.StepResult{ID: id, Status: store.Pending})
+		}
+		return out
+	}
 	runs := []store.Run{
-		{ID: "live", Workflow: "demo", Status: store.Running, Steps: steps},
-		{ID: "done", Workflow: "demo", Status: store.Success, Steps: steps},
-		{ID: "gone", Workflow: "nope", Status: store.Failed, Steps: steps},
-		{ID: "more", Workflow: "demo", Status: store.Failed, Steps: append(steps[:2:2], store.StepResult{ID: "three"})},
-		{ID: "renamed", Workflow: "demo", Status: store.Stopped, Steps: []store.StepResult{{ID: "one"}, {ID: "zwei"}}},
+		{ID: "live", Workflow: "demo", Status: store.Running, Steps: steps("one", "two")},
+		{ID: "done", Workflow: "demo", Status: store.Success, Steps: steps("one", "two")},
+		{ID: "gone", Workflow: "nope", Status: store.Failed, Steps: steps("one", "two")},
+		{ID: "more", Workflow: "demo", Status: store.Failed, Steps: steps("one", "two", "three")},
+		{ID: "renamed", Workflow: "demo", Status: store.Stopped, Steps: steps("one", "zwei")},
 	}
 	for _, r := range runs {
 		must(t, st.Save(r))
@@ -231,6 +237,40 @@ func TestResumeRefusals(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tt.want) || r.ID != "" {
 			t.Errorf("%s: run = %+v err = %v, want %q", tt.id, r, err, tt.want)
 		}
+	}
+}
+
+// A run whose process died (stale) is resumed by exactly one of two concurrent
+// resumes; the other one is refused.
+func TestConcurrentResumesOfAStaleRun(t *testing.T) {
+	a := project(t)
+	st := a.store()
+	dead := store.Run{ID: "dead", Workflow: "demo", Params: map[string]string{"who": "Ada"}, Status: store.Running, Steps: []store.StepResult{
+		{ID: "one", Status: store.Success, Output: "hello Ada"}, {ID: "two", Status: store.Pending},
+	}}
+	must(t, st.Save(dead))
+	old := time.Now().Add(-time.Hour)
+	must(t, os.Chtimes(filepath.Join(st.Dir("dead"), "run.json"), old, old))
+	if got, _ := st.Get("dead"); !got.Stale {
+		t.Fatalf("run = %+v, want it stale", got)
+	}
+
+	const n = 2
+	results := make(chan store.Run, n)
+	for range n {
+		go func() { r, _ := a.Resume(context.Background(), "dead", nil); results <- r }()
+	}
+	started := 0
+	for range n {
+		if r := <-results; r.ID != "" {
+			started++
+			if r.Status != store.Success || r.Stale {
+				t.Errorf("resumed = %+v", r)
+			}
+		}
+	}
+	if started != 1 {
+		t.Errorf("%d resumes started, want 1", started)
 	}
 }
 

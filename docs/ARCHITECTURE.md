@@ -72,7 +72,12 @@ are not.
   failure. Defers inside a loop iteration or parallel branch still unwind with their own scope.
 - **Resume.** `Engine.Resume` (via `App.Resume`, `dev-flow resume`, the TUI `R` key and the MCP tool
   `resume_run`) continues the stored run under the same id, keeping vars, `var_data` and the name.
-  It refuses a `success` run and a workflow whose step ids no longer match the run. Granularity is
+  It claims the run with `Store.Lock` and re-reads it under the claim, so two resumes of one run
+  cannot both start. It refuses a run that is not resumable (finished, or alive elsewhere), a
+  `failed` run whose defers already ran (they undid what the finished steps made) and a workflow
+  that changed since the run started (`Run.Def` is a hash of the steps, nested ones included).
+  Nothing cleans up a stopped run that is never resumed: its resources stay until removed by
+  hand. Granularity is
   the top-level step: steps that are `success` or `skipped` (or failed with `allow_failure`) are
   kept; the first unfinished step and everything after it run again from their start, including a
   cut-off `loop`, `parallel` or `call` step (a called child run is left as stored, the call

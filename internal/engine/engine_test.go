@@ -39,6 +39,7 @@ func (f *fakeExec) Exec(_ context.Context, command, stdin string, _ []string) (s
 type memStore struct {
 	saves  []store.Run
 	failOn int // fail the Nth save (1-based), 0 = never
+	locked map[string]bool
 }
 
 func (m *memStore) Save(r store.Run) error {
@@ -51,6 +52,32 @@ func (m *memStore) Save(r store.Run) error {
 func (m *memStore) Dir(id string) string { return "/runs/" + id }
 
 func (m *memStore) Touch(string) error { return nil }
+
+// Get returns the latest saved snapshot of the run.
+func (m *memStore) Get(id string) (store.Run, error) {
+	for i := len(m.saves) - 1; i >= 0; i-- {
+		if m.saves[i].ID == id {
+			return m.saves[i].Clone(), nil
+		}
+	}
+	return store.Run{}, store.ErrNotFound
+}
+
+// Lock fails while another claim on the run is held.
+func (m *memStore) Lock(id string) (func(), error) {
+	if m.locked[id] {
+		return nil, errors.New("being resumed")
+	}
+	if m.locked == nil {
+		m.locked = map[string]bool{}
+	}
+	m.locked[id] = true
+	return func() { delete(m.locked, id) }, nil
+}
+
+// storeOf is a memStore that holds prev as its latest saved state, the
+// starting point of a Resume.
+func storeOf(prev store.Run) *memStore { return &memStore{saves: []store.Run{prev}} }
 
 func wf(t *testing.T, y string) workflow.Workflow {
 	t.Helper()

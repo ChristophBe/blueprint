@@ -77,8 +77,10 @@ Exit codes: 0 ok, 1 a step or runtime failed (or the run was stopped), 2 usage e
 
 ctrl+c (or `x` in the TUI) **stops** a run: its status is `stopped`, its defers do not run (so
 the `develop` worktree stays) and every step keeps its saved result. `dev-flow resume <run-id>`
-continues a `stopped`, `failed` or dead run under the same id: finished steps are kept, the first
-unfinished step and the ones after it run again. Steps should therefore be safe to run twice.
+continues a `stopped` or dead run, or a `failed` one whose defers have not run, under the same id:
+finished steps are kept, the first unfinished step and the ones after it run again. Steps should
+therefore be safe to run twice. Nothing cleans up a stopped run: resume it, or remove its resources
+by hand (for `develop`: `git worktree remove --force <worktree>`).
 
 `run` reports progress on **stderr** while it works: `▶ step`, the step's output
 line by line (`  step │ …`) and `✓ step (1.2s)` when it ends. stdout carries only

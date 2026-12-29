@@ -35,6 +35,7 @@ type fakeBackend struct {
 	ctxs  []context.Context
 
 	resumed []string // ids passed to Resume
+	refuse  string   // when set, Resume is refused with this error
 }
 
 func newBackend(wfs []workflow.Workflow) *fakeBackend {
@@ -86,6 +87,9 @@ func (b *fakeBackend) Resume(ctx context.Context, runID string, on func(store.Ru
 	b.mu.Lock()
 	b.resumed = append(b.resumed, runID)
 	b.mu.Unlock()
+	if b.refuse != "" {
+		return store.Run{}, errors.New(b.refuse)
+	}
 	for _, r := range b.past {
 		if r.ID != runID {
 			continue

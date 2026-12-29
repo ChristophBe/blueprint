@@ -73,10 +73,19 @@ func TestResumeAFailedRun(t *testing.T) {
 // An interrupt ends the run as stopped (exit code 1), and resume finishes it.
 func TestInterruptStopsTheRunAndResumeContinues(t *testing.T) {
 	project(t)
-	addWorkflow(t, "slow", "name: slow\nsteps:\n  - {id: first, run: 'echo before'}\n  - {id: wait, run: 'sleep 30; echo after'}")
+	// the step announces itself and waits to be interrupted; once `go` exists it finishes
+	addWorkflow(t, "slow", "name: slow\nsteps:\n  - {id: first, run: 'echo before'}\n  - {id: wait, run: 'if [ -e go ]; then echo after; else touch started; sleep 30; fi'}")
 	a := app.App{Dir: mustWd(t)}
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(300*time.Millisecond, cancel)
+	go func() {
+		for {
+			if _, err := os.Stat("started"); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
 	var out, errOut bytes.Buffer
 	if code := cmdRun(ctx, a, []string{"slow", "-q"}, &out, &errOut); code != 1 {
 		t.Fatalf("exit code = %d stderr = %q", code, errOut.String())
@@ -86,16 +95,16 @@ func TestInterruptStopsTheRunAndResumeContinues(t *testing.T) {
 	}
 	_, runs, _ := do("runs")
 	fields := strings.Fields(runs)
-	if fields[0] == "" || fields[2] != "stopped" {
+	if len(fields) < 3 || fields[2] != "stopped" {
 		t.Fatalf("runs = %q", runs)
 	}
+	id := fields[0]
 
-	// resume with a faster step: edit the workflow body, the step ids stay
-	addWorkflow(t, "slow", "name: slow\nsteps:\n  - {id: first, run: 'echo before'}\n  - {id: wait, run: 'echo after'}")
-	if code, out, errOut := do("resume", fields[0]); code != 0 || !strings.Contains(out, "success") {
+	must(t, os.WriteFile("go", nil, 0o644))
+	if code, out, errOut := do("resume", id); code != 0 || !strings.Contains(out, "success") {
 		t.Fatalf("resume: %d %q %q", code, out, errOut)
 	}
-	if _, after, _ := do("result", fields[0], "wait"); strings.TrimSpace(after) != "after" {
+	if _, after, _ := do("result", id, "wait"); strings.TrimSpace(after) != "after" {
 		t.Errorf("wait = %q", after)
 	}
 }
