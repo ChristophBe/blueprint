@@ -242,19 +242,25 @@ An orchestrator is a workflow that loops over work items and `call`s another wor
   `internal/store/stale_test.go` and `internal/engine/heartbeat_test.go`).
 - A run whose process died cannot be resumed and nothing continues an orchestrator after a crash:
   start it again. Its children stay as stored (see [Calling workflows](#calling-workflows-call)).
-- A run and everything it calls may execute `maxCallsPerTree` (1000) calls together. One `develop`
-  run is at most 14 calls (itself and 13 `commit` calls, with every loop at its max), so the 50
-  issues of `develop-issues` need at most 700. `TestCallBudgetFitsDevelopIssues` counts this from
-  the workflow files and fails when they outgrow the cap.
+- A run and everything it calls may execute `MaxCallsPerTree` (1000) calls together. This is the
+  one place with the worked example: one `develop` run is at most 14 calls (itself and 13 `commit`
+  calls, with every loop at its max), so the 50 issues of `develop-issues` need at most 700.
+  `TestDevelopIssuesFitsTheCallBudget` (in `test/`) counts this from the workflow files and fails
+  when they outgrow the cap; the numbers here are only an illustration and may lag a loop change.
 - Every call writes a run directory under `.dev-flow/runs/` (worktrees included) and nothing
   deletes them, so a big batch grows the disk use. Clean up old runs yourself.
 - A `loop` needs a literal `max` (no template), so the batch size of an orchestrator is capped by it
   (`develop-issues`: 50 issues; the literal appears as `--limit 50`, `max: 50` and in the `report`
   warning of the workflow, and here and in the README). `develop-issues` skips issues that already
-  have a linked PR, so running it again continues with the rest; it warns when the list hit the
-  limit. Issues that failed are listed again, and a retry gets a new branch (`-2`, `-3`) because
-  the failed attempt's branch and worktree stay. Failing issues use up the limit, so narrow or order
-  the list with the `search` param (`-p 'search=sort:created-asc -label:wontfix'`).
+  have a linked PR, so running it again continues with the rest; it warns that there may be more
+  when the list holds 50 issues. A failed issue is labelled `dev-flow-failed` (best effort) and is
+  not listed again, so it neither uses up the limit nor leaves a new branch and worktree on every
+  run. Remove the label to retry it: the retry gets a new branch (`-2`, `-3`) because the failed
+  attempt's branch and worktree stay. The run itself ends `failed` when an issue failed (after the
+  report), so a caller or CI check sees it. Narrow or order the list with the `search` param
+  (`-p 'search=sort:created-asc -label:wontfix'`).
+- The `base` param is checked in `develop`'s preflight (letters, digits and `. _ / -`) because it
+  is used in many shell commands. `test_cmd` is trusted: it is run as a shell command on purpose.
 - The `Closes #N` of the PR only closes the issue when the PR targets the repository's default
   branch. The search `-linked:pr` is the only dedup: with another `base`, or after a PR was closed
   without merging, the issue is listed and implemented again.

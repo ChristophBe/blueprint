@@ -6,49 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/ChristophBe/dev-flow/internal/workflow"
 )
-
-// worstCalls is the most call steps one run of the steps can execute, with every loop at its max and
-// every called workflow counted too (each call step itself included).
-func worstCalls(steps []workflow.Step, byName map[string]workflow.Workflow) int {
-	n := 0
-	for _, s := range steps {
-		if s.Call != "" {
-			n += 1 + worstCalls(byName[s.Call].Steps, byName)
-		}
-		if s.Loop != nil {
-			n += s.Loop.Max * worstCalls(s.Loop.Steps, byName)
-		}
-		if s.Defer != nil {
-			n += worstCalls(s.Defer.Steps, byName)
-		}
-		if s.Parallel != nil {
-			n += worstCalls(s.Parallel.Steps, byName)
-		}
-	}
-	return n
-}
-
-// The budget is derived from the real workflows: all 50 issues of develop-issues, each at its worst
-// case, must fit. Raising a loop max in develop.yaml or the issue limit fails here, not in a long run.
-func TestCallBudgetFitsDevelopIssues(t *testing.T) {
-	all, err := workflow.Load("../../.dev-flow/workflows")
-	if err != nil {
-		t.Fatal(err)
-	}
-	byName := map[string]workflow.Workflow{}
-	for _, w := range all {
-		byName[w.Name] = w
-	}
-	if got := 1 + worstCalls(byName["develop"].Steps, byName); got != 14 {
-		t.Errorf("worst case of one develop run = %d calls, the comment at maxCallsPerTree says 14", got)
-	}
-	if got := worstCalls(byName["develop-issues"].Steps, byName); got > maxCallsPerTree {
-		t.Errorf("develop-issues needs up to %d calls, the cap is %d", got, maxCallsPerTree)
-	}
-}
 
 // ctxExec records whether the context of each command had a deadline.
 type ctxExec struct{ deadlines []bool }
@@ -115,8 +73,9 @@ steps:
 }
 
 // A call that hits the call budget fails its step like any other error, so an allow_failure call
-// reports "failed" and the loop goes on.
+// reports "failed" and the loop goes on. A small CallLimit keeps the test fast.
 func TestCallBudgetFailureIsAFailedStatus(t *testing.T) {
+	const limit = 3
 	callee := wf(t, "name: callee\nsteps: [{id: a, run: echo x}]")
 	caller := wf(t, fmt.Sprintf(`
 name: caller
@@ -130,9 +89,9 @@ steps:
           call: callee
         - id: r
           run: echo st-{{ .steps.c.status }}
-`, maxCallsPerTree+1))
+`, limit+1))
 	ex := &fakeExec{}
-	if _, err := (Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(callee)}).Run(context.Background(), caller, nil); err != nil {
+	if _, err := (Engine{Exec: ex, Store: &memStore{}, Resolver: resolverOf(callee), CallLimit: limit}).Run(context.Background(), caller, nil); err != nil {
 		t.Fatal(err)
 	}
 	var failed, ok int
@@ -144,7 +103,7 @@ steps:
 			ok++
 		}
 	}
-	if ok != maxCallsPerTree || failed != 1 {
-		t.Errorf("success %d failed %d, want %d and 1", ok, failed, maxCallsPerTree)
+	if ok != limit || failed != 1 {
+		t.Errorf("success %d failed %d, want %d and 1", ok, failed, limit)
 	}
 }

@@ -102,19 +102,18 @@ func find(t *testing.T, dir, name string) string {
 // originBranches lists the feature branches pushed to origin.
 func (p *devProject) originBranches() []string {
 	p.t.Helper()
-	var out []string
-	for _, b := range strings.Fields(git(p.t, p.origin, "branch", "--list", "feature/*")) {
-		out = append(out, b)
-	}
-	return out
+	return strings.Fields(git(p.t, p.origin, "branch", "--list", "feature/*"))
 }
 
+// searchBase is the search every list starts with: no linked PR, not a failed attempt.
+const searchBase = "-linked:pr -label:dev-flow-failed"
+
 var (
-	issueListBase = []string{"issue", "list", "--state", "open", "--limit", "50", "--search", "-linked:pr", "--json", "number,title,body"}
+	issueListBase = []string{"issue", "list", "--state", "open", "--limit", "50", "--search", searchBase, "--json", "number,title,body"}
 	allSuccess    = "Issues (success = PR opened):\n#1: success\n#2: success\n"
 	// hostile is issue text that would break or run a shell command if it ever reached one, or
 	// that a template engine would expand if it were evaluated twice.
-	hostile = issue{1, "Fix 'quotes' \"dq\" {{ .params.base }} $(touch injected)",
+	hostile = issue{1, "Fix 'quotes' \"dq\" {{ .params.base }} $(touch injected) DEVFLOW_EOF",
 		"first\nDEVFLOW_EOF\n'; touch injected; echo '\n$(touch injected) `touch injected`\n{{ .params.base }} {{ end }} {{"}
 )
 
@@ -156,13 +155,22 @@ func TestDevelopIssues(t *testing.T) {
 		},
 		{
 			name: "search extends the query", args: []string{"-p", "search=sort:created-asc -label:wontfix"},
-			wantArgv:     append(append([]string{}, issueListBase[:6]...), "--search", "-linked:pr sort:created-asc -label:wontfix", "--json", "number,title,body"),
+			wantArgv:     append(append([]string{}, issueListBase[:6]...), "--search", searchBase+" sort:created-asc -label:wontfix", "--json", "number,title,body"),
 			wantChildren: 2, wantPRs: 2, wantReport: allSuccess,
 		},
 		{
 			name: "a search with quotes stays one argument", args: []string{"-p", "search=x' $(touch injected) '"},
-			wantArgv:     append(append([]string{}, issueListBase[:6]...), "--search", "-linked:pr x' $(touch injected) '", "--json", "number,title,body"),
+			wantArgv:     append(append([]string{}, issueListBase[:6]...), "--search", searchBase+" x' $(touch injected) '", "--json", "number,title,body"),
 			wantChildren: 2, wantPRs: 2, wantReport: allSuccess,
+		},
+		{
+			name: "template syntax in search, milestone and label is not expanded", args: []string{"-p", "search={{ .params.base }} {{", "-p", "milestone={{ end }}", "-p", "label={{ .params.test_cmd }}"},
+			wantArgv:     append(append([]string{}, issueListBase[:6]...), "--search", searchBase+" {{ .params.base }} {{", "--json", "number,title,body", "--milestone", "{{ end }}", "--label", "{{ .params.test_cmd }}"),
+			wantChildren: 2, wantPRs: 2, wantReport: allSuccess,
+		},
+		{
+			name: "empty search, milestone and label add nothing", args: []string{"-p", "search=", "-p", "milestone=", "-p", "label="},
+			wantArgv: issueListBase, wantChildren: 2, wantPRs: 2, wantReport: allSuccess,
 		},
 		{
 			name: "base and test_cmd reach the children", args: []string{"-p", "base=main", "-p", "test_cmd=test -f ok.txt"},
@@ -230,7 +238,7 @@ func TestDevelopIssues(t *testing.T) {
 				p.withCI(issuesEnv(t, issues))
 			}
 			code, r := p.runWorkflow(tt.answers, "develop-issues", tt.args...)
-			if tt.wantFail {
+			if tt.wantFail || strings.Contains(tt.wantReport, ": failed") { // a failed issue fails the run after the report
 				if code == 0 || r.Status != store.Failed {
 					t.Fatalf("code %d run %s, want a failed run", code, r.Status)
 				}
@@ -289,6 +297,14 @@ func TestDevelopIssues(t *testing.T) {
 			if f := find(t, p.dir, "injected"); f != "" {
 				t.Errorf("a param or issue text was run as shell code: %s exists", f)
 			}
+			// a failed issue gets the label that keeps it out of the next list, a successful one does not
+			for _, is := range issues {
+				labelled := strings.Contains(gh, fmt.Sprintf("issue edit %d --add-label dev-flow-failed", is.Number))
+				failed := strings.Contains(tt.wantReport, fmt.Sprintf("#%d: failed", is.Number))
+				if labelled != failed {
+					t.Errorf("issue %d: labelled %v, failed %v", is.Number, labelled, failed)
+				}
+			}
 			report, ok := r.Step("report")
 			if !ok {
 				t.Fatal("no report step")
@@ -309,6 +325,14 @@ func TestDevelopIssues(t *testing.T) {
 				if !strings.Contains(body, "Closes #"+n) || strings.Count(body, "Closes #") != 1 {
 					t.Errorf("PR body of %s = %q, want exactly one \"Closes #%s\"", branch, body, n)
 				}
+				// the fake agents quote the task in the PR body and the commit message: it must arrive unchanged
+				task := "Implement issue #" + n + ": " + issueByNumber(issues, c.Params["issue"]).Title
+				if !strings.Contains(body, task) {
+					t.Errorf("PR body of %s = %q, want it to contain %q", branch, body, task)
+				}
+				if msg := git(t, p.origin, "log", "--format=%B", "main.."+branch); !strings.Contains(msg, "Task: "+task) {
+					t.Errorf("commit messages of %s = %q, want them to contain %q", branch, msg, "Task: "+task)
+				}
 			}
 			if prs != tt.wantPRs {
 				t.Errorf("pushed issue branches = %d, want %d: %q", prs, tt.wantPRs, p.originBranches())
@@ -316,6 +340,16 @@ func TestDevelopIssues(t *testing.T) {
 			p.assertMainUntouched()
 		})
 	}
+}
+
+// issueByNumber returns the listed issue with the number n (a decimal string).
+func issueByNumber(issues []issue, n string) issue {
+	for _, is := range issues {
+		if strconv.Itoa(is.Number) == n {
+			return is
+		}
+	}
+	return issue{}
 }
 
 func contains(list []string, s string) bool {
@@ -334,17 +368,14 @@ func TestDevelopIssuesRerun(t *testing.T) {
 	p := newDevProject(t, "1", "1")
 	p.withCI("FAIL_ISSUE=1", issuesEnv(t, numbered(2)))
 	code, r := p.runWorkflow(nil, "develop-issues")
-	if code != 0 || r.Status != store.Success {
-		t.Fatalf("first run: code %d run %s (%s)", code, r.Status, r.Error)
+	if code == 0 || r.Status != store.Failed { // a failed issue fails the run, after the report
+		t.Fatalf("first run: code %d run %s (%s), want a failed run", code, r.Status, r.Error)
 	}
 	if report, _ := r.Step("report"); !strings.Contains(report.Output, "#1: failed\n#2: success\n") {
 		t.Fatalf("first report = %q", report.Output)
 	}
-	// #2 has its PR now, #1 is listed again; its failed attempt left the local branch and a worktree
-	retry := []struct {
-		suffix string
-	}{{"-2"}, {"-3"}} // the second retry also finds the branch the first one pushed
-	for i, tc := range retry {
+	// #2 has its PR now; the label was removed by hand and #1 is listed again. Its failed attempt left the local branch and a worktree.
+	for i, suffix := range []string{"-2", "-3"} { // the second retry also finds the branch the first one pushed
 		p.withCI("FAIL_ISSUE=", issuesEnv(t, numbered(1)))
 		code, r = p.runWorkflow(nil, "develop-issues")
 		if code != 0 || r.Status != store.Success {
@@ -353,11 +384,11 @@ func TestDevelopIssuesRerun(t *testing.T) {
 		if report, _ := r.Step("report"); report.Output != "Issues (success = PR opened):\n#1: success\n" {
 			t.Errorf("retry %d: report = %q", i+1, report.Output)
 		}
-		want := "feature/add-greeting-issue-1" + tc.suffix
+		want := "feature/add-greeting-issue-1" + suffix
 		if got := p.originBranches(); !contains(got, want) {
 			t.Errorf("retry %d: branch %s was not pushed: %q", i+1, want, got)
 		}
-		if body := p.read("pr-body-feature_add-greeting-issue-1" + tc.suffix + ".md"); !strings.Contains(body, "Closes #1") {
+		if body := p.read("pr-body-feature_add-greeting-issue-1" + suffix + ".md"); !strings.Contains(body, "Closes #1") {
 			t.Errorf("retry %d: PR body = %q", i+1, body)
 		}
 	}
@@ -384,11 +415,74 @@ func TestDevelopIssueParamIsSanitised(t *testing.T) {
 	}
 }
 
+// A branch that exists only on origin (pushed before CI failed, in another clone) is taken too: the
+// local show-ref check alone would hand out the name, only the ls-remote check finds it.
+func TestDevelopIssuesBranchOnlyOnOrigin(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	git(t, p.dir, "push", "origin", "main:refs/heads/feature/add-greeting-issue-1")
+	p.withCI(issuesEnv(t, numbered(1)))
+	code, r := p.runWorkflow(nil, "develop-issues")
+	if code != 0 || r.Status != store.Success {
+		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	if got := p.originBranches(); !contains(got, "feature/add-greeting-issue-1-2") {
+		t.Errorf("branches = %q, want feature/add-greeting-issue-1-2 next to the existing one", got)
+	}
+}
+
+// A base other than the default reaches the children and the PR: they branch from it and target it,
+// and a base with shell syntax is refused before it can reach a shell.
+func TestDevelopIssuesBase(t *testing.T) {
+	p := newDevProject(t, "1", "1")
+	git(t, p.dir, "push", "origin", "main:refs/heads/release/1.0")
+	p.withCI(issuesEnv(t, numbered(1)))
+	code, r := p.runWorkflow(nil, "develop-issues", "-p", "base=release/1.0")
+	if code != 0 || r.Status != store.Success {
+		t.Fatalf("code %d run %s (%s)", code, r.Status, r.Error)
+	}
+	if c := p.children(r.ID); len(c) != 1 || c[0].Params["base"] != "release/1.0" {
+		t.Errorf("children = %+v, want one with base release/1.0", c)
+	}
+	var created []string
+	for _, c := range ghCalls(p.read("gh-argv.log")) {
+		if len(c) > 1 && c[0] == "pr" && c[1] == "create" {
+			created = c
+		}
+	}
+	if !contains(created, "release/1.0") || created[indexOf(created, "--base")+1] != "release/1.0" {
+		t.Errorf("pr create = %q, want --base release/1.0", created)
+	}
+	if body := p.read("pr-body.md"); !strings.Contains(body, "Closes #1") {
+		t.Errorf("PR body = %q", body)
+	}
+
+	p = newDevProject(t, "1", "1")
+	p.withCI(issuesEnv(t, numbered(1)))
+	if code, r := p.runWorkflow(nil, "develop-issues", "-p", "base=main; touch injected"); code == 0 || r.Status != store.Failed {
+		t.Errorf("code %d run %s, want a failed run", code, r.Status)
+	}
+	if f := find(t, p.dir, "injected"); f != "" {
+		t.Errorf("the base was run as shell code: %s exists", f)
+	}
+	if strings.Contains(p.read("gh.log"), "pr create") {
+		t.Error("a PR was opened for a refused base")
+	}
+}
+
+func indexOf(list []string, s string) int {
+	for i, x := range list {
+		if x == s {
+			return i
+		}
+	}
+	return -1
+}
+
 // A full page of 50 issues ends cleanly (no "max iterations reached") and the report warns that
-// more may be left.
+// more may be left. It runs 50 develop runs, so it is opt-in: DEV_FLOW_SLOW_TESTS=1.
 func TestDevelopIssuesAtTheLimit(t *testing.T) {
-	if testing.Short() {
-		t.Skip("50 develop runs")
+	if os.Getenv("DEV_FLOW_SLOW_TESTS") != "1" {
+		t.Skip("50 develop runs: set DEV_FLOW_SLOW_TESTS=1")
 	}
 	p := newDevProject(t, "1", "1")
 	p.withCI(issuesEnv(t, numbered(50)))
