@@ -63,7 +63,7 @@ result so later steps, the user and AI tools can use it. Three front ends share 
    `set_name` are outside the loop and run once.
 7. A failing step stops the run (`failed`, later steps stay `pending`) unless it has
    `allow_failure`. The run is always returned and stored.
-6. When the context is cancelled (ctrl+c, TUI cancel) the run ends as `stopped`, not `failed`, and
+8. When the context is cancelled (ctrl+c, TUI cancel) the run ends as `stopped`, not `failed`, and
    its defers do not run, see "Stop and resume".
 
 ## Stop and resume
