@@ -143,6 +143,9 @@ type Run struct {
 	// StepDefs fingerprints each step on its own, so a fixing resume can check
 	// that the finished steps are unchanged.
 	StepDefs []string `json:"step_defs,omitempty"`
+	// Setup fingerprints the params, vars, run name and agent the run started
+	// with; a fixing resume refuses a change to them (it keeps the stored values).
+	Setup string `json:"setup,omitempty"`
 }
 
 // Heartbeat timing: a running engine touches the run's alive file every

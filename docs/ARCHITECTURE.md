@@ -93,8 +93,13 @@ are not.
   definition (`Run.StepDefs` holds one hash per step), while the first unfinished step and all
   later ones may change, be added or be removed. `claim` then rebuilds the later results from the
   new steps, stores the new `Run.Def` and `StepDefs` and adds the warning "resumed with a changed
-  workflow". A run stored before `StepDefs` existed cannot be fixed. Params and vars stay as
-  stored.
+  workflow" (once, and only when the definition did change). A run stored before `StepDefs` and
+  `Run.Setup` existed cannot be fixed. A resume keeps the stored params and vars, so `--fix`
+  refuses an edit to the params, vars, `run_name` or agent (`Run.Setup` hashes them) instead of
+  continuing with stale values. A step counts as finished only when it is unchanged, so adding
+  `allow_failure` to the failed step does not keep the failure. The TUI resume key `R` never
+  fixes: it passes `fix=false`, and a refused resume (also a changed workflow) is shown in the
+  notice line; fixing a run is done with `blueprint resume --fix` or `resume_run` with `fix`.
   Nothing cleans up a stopped run that is never resumed: its resources stay until removed by
   hand. Granularity is
   the top-level step: steps that are `success` or `skipped` (or failed with `allow_failure`) are

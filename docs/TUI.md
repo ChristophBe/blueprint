@@ -58,7 +58,9 @@ focused pane, or of the open overlay. Overlays are modal and get all keys; `esc`
 5. **Manage runs** – `x` cancel (asks first; the run ends `stopped` and can be resumed later with `R`), `r` rerun
    (form prefilled with the run's params), `R` resume a `stopped` or dead run, or a `failed` one
    whose defers have not run, from its saved steps (same run, same worktree and vars; a refused
-   resume is explained in the notice line and changes nothing; other runs are ignored),
+   resume is explained in the notice line and changes nothing, also when the workflow changed
+   since the run started: `R` never fixes a run, use `blueprint resume --fix` for that; other
+   runs are ignored),
    `/` (runs pane) filters by name, `s` cycles the status filter all → running → waiting → failed → success → stopped.
 6. **Quit** – `ctrl+c` or `q`; asks first while runs are live (`ctrl+c` again or `y` confirms) and
    then cancels them.

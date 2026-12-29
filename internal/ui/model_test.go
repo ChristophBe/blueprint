@@ -36,6 +36,7 @@ type fakeBackend struct {
 
 	resumed []string // ids passed to Resume
 	refuse  string   // when set, Resume is refused with this error
+	fixed   []bool   // the fix flag of each Resume
 
 	// cancelEnds, when set, is the status a cancelled Run ends with: the final
 	// snapshot is not sent (the UI drops it) but the returned run has it, like
@@ -92,9 +93,10 @@ func (b *fakeBackend) Run(ctx context.Context, name string, params map[string]st
 }
 
 // Resume continues a past run of the fake: it runs until the workflow's gate is released.
-func (b *fakeBackend) Resume(ctx context.Context, runID string, _ bool, on func(store.Run)) (store.Run, error) {
+func (b *fakeBackend) Resume(ctx context.Context, runID string, fix bool, on func(store.Run)) (store.Run, error) {
 	b.mu.Lock()
 	b.resumed = append(b.resumed, runID)
+	b.fixed = append(b.fixed, fix)
 	b.mu.Unlock()
 	if b.refuse != "" {
 		return store.Run{}, errors.New(b.refuse)

@@ -488,9 +488,6 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 			if msg.end.refusal != "" {
 				// refused: the run is as stored, show why
 				m.notice = "resume refused: " + msg.end.refusal
-				if strings.Contains(msg.end.refusal, "changed since") {
-					m.notice += " (use `blueprint resume --fix` to continue with the changed workflow)"
-				}
 				rv.live = false
 				rv.cancel()
 			} else {
