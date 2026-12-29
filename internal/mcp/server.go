@@ -73,7 +73,10 @@ func NewServer(ctx context.Context, a app.App) *sdk.Server {
 		"steps that finished must be unchanged, later ones may change. Returns like run_workflow."},
 		func(_ context.Context, _ *sdk.CallToolRequest, in resumeIn) (*sdk.CallToolResult, any, error) {
 			run, err := follow(ctx, func(push func(store.Run)) (store.Run, error) {
-				return a.Resume(ctx, in.RunID, in.Fix, push)
+				if in.Fix {
+					return a.ResumeFix(ctx, in.RunID, push)
+				}
+				return a.Resume(ctx, in.RunID, push)
 			})
 			return nil, run, err
 		})

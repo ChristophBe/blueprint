@@ -292,7 +292,10 @@ func cmdResume(ctx context.Context, a app.App, args []string, stdout, stderr io.
 		return 2
 	}
 	return runAndReport(*asJSON, *quiet, stdout, stderr, func(push func(store.Run)) (store.Run, error) {
-		return a.Resume(ctx, pos[0], *fix, push)
+		if *fix {
+			return a.ResumeFix(ctx, pos[0], push)
+		}
+		return a.Resume(ctx, pos[0], push)
 	})
 }
 
