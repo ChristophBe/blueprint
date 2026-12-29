@@ -1,6 +1,12 @@
 name: develop
-description: Plan, implement, test, review and open a PR for a task, in a separate git worktree
+description: Plan, implement, test, review and open a PR for a task, in a separate git worktree (orchestrates the develop-* workflows)
 # Needs: git, gh (logged in) and claude. Base branch and test command are params (defaults: main, make test).
+# The phases are separate workflows, each one a stored run that can be read (and started) on its own:
+#   develop-plan (plan + approval), develop-review (reviewers, fixes, simplify), develop-test (tests + hint gate),
+#   develop-publish (push, PR text, PR) and develop-ci (GitHub Actions checks). This workflow keeps the git
+#   worktree and its cleanup defer (a defer runs when its own workflow ends), the naming and the first commit.
+# Reliability: network and agent steps have retry/timeout, and every phase ends in a check (a change exists,
+# the tree is clean, the branch is on origin, the PR exists).
 run_name: 'develop: {{ .params.prompt | trunc 50 }}'
 params:
   prompt: {required: true}   # what to build or fix
@@ -17,28 +23,6 @@ vars: {branch: "", wt: "", title: ""}
 agent: 'claude -p --no-session-persistence --permission-mode acceptEdits --allowedTools "Skill Bash(git:*) Bash(go:*) Bash(make:*)"'
 x-read-only-agent: &ro 'claude -p --no-session-persistence --permission-mode plan --allowedTools "Skill"'
 
-# Waits for the GitHub Actions checks of the PR (exit code of `gh pr checks --watch`: 0 = green).
-# Right after the push no checks are registered yet, so it waits for them to show up; a repository
-# without CI reports "no checks" and counts as green. DEV_FLOW_CI_POLL is the poll interval in seconds.
-x-ci-check: &ci_check |
-  BR='{{ .vars.branch }}'
-  POLL="${DEV_FLOW_CI_POLL:-10}"
-  n=0
-  while [ "$n" -lt 12 ]; do
-    out=$(gh pr checks "$BR" 2>&1)
-    case "$out" in *"no checks reported"*) n=$((n+1)); sleep "$POLL" ;; *) break ;; esac
-  done
-  case "$out" in *"no checks reported"*) echo "no CI checks reported for $BR"; exit 0 ;; esac
-  gh pr checks "$BR" --watch --interval "$POLL" 2>&1
-
-# Output of the failed Actions jobs of the current commit.
-x-ci-logs: &ci_logs |
-  BR='{{ .vars.branch }}'
-  for id in $(gh run list --branch "$BR" --commit "$(git rev-parse HEAD)" --status failure --json databaseId --jq '.[].databaseId'); do
-    echo "=== failed run $id ==="
-    gh run view "$id" --log-failed 2>&1 | tail -c 6000
-  done
-
 steps:
   - id: preflight   # fail in seconds, not after the plan was approved and the code written
     description: Check tools, GitHub login and the base branch
@@ -46,38 +30,31 @@ steps:
       for t in git gh claude; do command -v "$t" >/dev/null || { echo "$t is not on the PATH"; exit 1; }; done
       gh auth status >/dev/null 2>&1 || { echo "gh is not logged in: run gh auth login"; exit 1; }
       case '{{ .params.base }}' in ''|*[!A-Za-z0-9._/-]*|-*) echo "base must match [A-Za-z0-9._/-]+ and not start with -"; exit 1 ;; esac
+      git rev-parse --git-dir >/dev/null 2>&1 || { echo "not a git repository"; exit 1; }
+      for m in rebase-merge rebase-apply MERGE_HEAD CHERRY_PICK_HEAD; do
+        [ -e "$(git rev-parse --git-path "$m")" ] && { echo "a rebase, merge or cherry-pick is in progress in this repository ($m)"; exit 1; }
+      done
+      tc='{{ .params.test_cmd }}'; set -- $tc
+      command -v "$1" >/dev/null || { echo "test command $1 is not on the PATH"; exit 1; }
+      echo "tools, login and test command ok"
+
+  - id: fetch_base   # network: retried
+    description: Fetch the base branch
+    timeout: 5m
+    retry: {max: 3, delay: 2s, backoff: exponential, max_delay: 30s}
+    run: |
       git fetch origin '{{ .params.base }}' 2>&1 || { echo "cannot fetch origin/{{ .params.base }}"; exit 1; }
       echo "base origin/{{ .params.base }} is $(git rev-parse --short 'origin/{{ .params.base }}')"
 
-  - id: plan_loop   # nothing is built before a human approves the plan; feedback goes to the next draft
-    loop:
-      max: 3
-      until: '{{ eq .steps.approve_plan.status "success" }}'
-      steps:
-        - id: plan
-          description: 'Plan, draft {{ .loop.index }}/{{ .loop.max }}'
-          agent: *ro
-          prompt: |
-            /dev-flow-plan You are planning a change to the repository in the current directory.
-            Task: {{ .params.prompt }}
-            {{- if .steps.approve_plan.output }}
-            Your previous plan was rejected. Previous plan:
-            {{ .steps.plan.output }}
-            Feedback to address:
-            {{ .steps.approve_plan.output }}
-            {{- end }}
-            Explore the code as needed, then output a concise numbered implementation plan
-            (files to change, tests to add). Do not change any files.
-        - id: approve_plan
-          allow_failure: true   # a rejection sends the feedback back to the planner
-          approve: |
-            Approve this plan? Enter = approve, or type feedback to have it revised.
-
-            {{ .steps.plan.output }}
-
+  - id: plan   # nothing is built before a human approves the plan, see develop-plan
+    call: develop-plan
+    with:
+      prompt: '{{ .params.prompt }}'
   - id: naming   # structured: .steps.naming.json.branch / .type / .scope / .subject / .summary
     agent: *ro
     output_format: json
+    timeout: 10m
+    retry: {max: 2, delay: 5s}
     set:
       # Conventional Commits title (also the PR title); an unknown type becomes chore
       title: >-
@@ -154,6 +131,8 @@ steps:
   - id: implement
     description: Implement the approved plan
     dir: '{{ .vars.wt }}'
+    timeout: 60m
+    retry: {max: 1, delay: 10s}   # the plan is the same on a retry; the agent continues in the same worktree
     prompt: |
       /dev-flow-implement Implement this task in the current directory (a git worktree on a feature branch).
       Task: {{ .params.prompt }}
@@ -168,292 +147,54 @@ steps:
       task: '{{ .params.prompt }}'
       hint: 'the first commit: the implementation of the task. Planned title: {{ .vars.title }}'
 
-  - id: review_loop   # two reviewers in parallel, fix the findings, at most 3 rounds; an unapproved result does not block the PR
-    allow_failure: true
-    loop:
-      max: 3
-      until: '{{ and (eq .steps.review_code.json.verdict "approved") (eq .steps.review_tests.json.verdict "approved") (eq .steps.review_arch.json.verdict "approved") }}'
-      steps:
-        - id: diff
-          dir: '{{ .vars.wt }}'
-          run: git diff origin/{{ .params.base }}...HEAD
-        - id: reviews   # read-only agents, so they can share the worktree
-          description: 'Review round {{ .loop.index }}/{{ .loop.max }}'
-          parallel:
-            steps:
-              - id: review_code
-                output_format: json
-                agent: *ro
-                dir: '{{ .vars.wt }}'
-                prompt: |
-                  /code-review Review this change as a strict senior engineer. Look for bugs and missing error handling.
-                  Task: {{ .params.prompt }}
-                  Reply with one JSON object and nothing else:
-                  {"verdict": "approved" | "changes_requested", "issues": ["<concrete issue>", ...]}
-                  Use "approved" with an empty list if it is good to merge.
-                  Diff against {{ .params.base }}:
-                  {{ .steps.diff.output | trunc 60000 }}
-              - id: review_tests
-                output_format: json
-                agent: *ro
-                dir: '{{ .vars.wt }}'
-                prompt: |
-                  Review the tests of this change: are the new behaviour and the edge cases covered, and would
-                  the tests fail without the change? Ignore everything else.
-                  Task: {{ .params.prompt }}
-                  Reply with one JSON object and nothing else:
-                  {"verdict": "approved" | "changes_requested", "issues": ["<concrete issue>", ...]}
-                  Use "approved" with an empty list if the tests are good.
-                  Diff against {{ .params.base }}:
-                  {{ .steps.diff.output | trunc 60000 }}
-              - id: review_arch   # strict: any violation of docs/ARCHITECTURE.md or docs/CODING_GUIDE.md blocks the approval
-                output_format: json
-                agent: *ro
-                dir: '{{ .vars.wt }}'
-                prompt: |
-                  /dev-flow-arch-review Check the architecture and coding standards of this change.
-                  Task: {{ .params.prompt }}
-                  Diff against {{ .params.base }}:
-                  {{ .steps.diff.output | trunc 60000 }}
-        - id: summary   # both verdicts in one step: results of parallel branches are not readable after the loop
-          output_format: json
-          dir: '{{ .vars.wt }}'
-          # reviewer text may quote the task (issue text): a single-quoted string, never a heredoc whose end marker it could contain
-          run: printf '%s\n' '{{ replace "'" `'\''` (dict "code" .steps.review_code.json "tests" .steps.review_tests.json "arch" .steps.review_arch.json | toJson) }}'
-        - id: fix_review
-          when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") (ne .steps.review_arch.json.verdict "approved") }}'
-          dir: '{{ .vars.wt }}'
-          prompt: |
-            /dev-flow-implement A code review found issues. Fix them in the current directory, then run `{{ .params.test_cmd }}` and make
-            sure it passes. Do not commit and do not push.
-            Code review:
-            {{- range .steps.review_code.json.issues }}
-            - {{ . }}
-            {{- end }}
-            Test review:
-            {{- range .steps.review_tests.json.issues }}
-            - {{ . }}
-            {{- end }}
-            Architecture review:
-            {{- range .steps.review_arch.json.issues }}
-            - {{ . }}
-            {{- end }}
-        - id: commit_review   # Conventional Commits message from the diff, see commit.yaml
-          when: '{{ or (ne .steps.review_code.json.verdict "approved") (ne .steps.review_tests.json.verdict "approved") (ne .steps.review_arch.json.verdict "approved") }}'
-          call: commit
-          with:
-            dir: '{{ .vars.wt }}'
-            task: '{{ .params.prompt }}'
-            hint: 'fixes for the findings of the code, test and architecture review'
-
-  - id: simplify   # built-in /simplify cleans up the final diff; before the tests, so they cover its result
-    allow_failure: true
-    dir: '{{ .vars.wt }}'
-    prompt: |
-      /simplify Simplify the changes of this branch against origin/{{ .params.base }}. Do not change behaviour.
-      Do not commit and do not push.
-
-  - id: commit_simplify   # Conventional Commits message from the diff, see commit.yaml
-    call: commit
-    with:
-      dir: '{{ .vars.wt }}'
-      task: '{{ .params.prompt }}'
-      hint: 'a simplification of the changes of this branch that keeps the behaviour'
-
-  - id: test_loop   # tests run after the review fixes, so they cover the final code; the agent fixes failures, at most 3 rounds
-    allow_failure: true   # a still failing suite is reported by final_test with a hint
-    loop:
-      max: 3
-      until: '{{ eq .steps.test.status "success" }}'
-      steps:
-        - id: test
-          dir: '{{ .vars.wt }}'
-          allow_failure: true
-          run: "{{ .params.test_cmd }} 2>&1"
-        - id: fix_tests
-          when: '{{ eq .steps.test.status "failed" }}'
-          dir: '{{ .vars.wt }}'
-          prompt: |
-            /dev-flow-implement `{{ .params.test_cmd }}` fails in the current directory. Fix the code (or the tests, if they are wrong)
-            so that it passes. Do not commit and do not push.
-            Task: {{ .params.prompt }}
-            Output of {{ .params.test_cmd }} (tail):
-            {{ .steps.test.output | trunc -6000 }}
-        - id: commit_fix   # Conventional Commits message from the diff, see commit.yaml
-          when: '{{ eq .steps.test.status "failed" }}'
-          call: commit
-          with:
-            dir: '{{ .vars.wt }}'
-            task: '{{ .params.prompt }}'
-            hint: 'a fix for failing tests'
-
-  - id: test_hint   # tests still fail after the automatic rounds: ask for a hint, empty = give up
-    when: '{{ ne .steps.test.status "success" }}'
-    input: |
-      Tests still fail after {{ .steps.test_loop.iterations }} fix rounds. Last output:
-      {{ .steps.test.output | trunc -3000 }}
-
-      Give the agent a hint for one more try (empty = give up and keep the worktree):
-
-  - id: fix_hint
-    when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
-    dir: '{{ .vars.wt }}'
-    prompt: |
-      /dev-flow-implement `{{ .params.test_cmd }}` still fails in the current directory. A human gave this hint:
-      {{ .steps.test_hint.output }}
-      Task: {{ .params.prompt }}
-      Output of {{ .params.test_cmd }} (tail):
-      {{ .steps.test.output | trunc -6000 }}
-      Fix the code (or the tests, if they are wrong) so that `{{ .params.test_cmd }}` passes.
-      Do not commit and do not push.
-
-  - id: commit_hint   # Conventional Commits message from the diff, see commit.yaml
-    when: '{{ and (ne .steps.test.status "success") (ne (.steps.test_hint.output | trim) "") }}'
-    call: commit
-    with:
-      dir: '{{ .vars.wt }}'
-      task: '{{ .params.prompt }}'
-      hint: 'a fix for failing tests, made after a human hint'
-
-  - id: final_test   # hard gate: nothing is pushed unless the tests pass (after a hint, this is the retry)
+  - id: check_changes   # an agent that changed nothing must not end in an empty PR
     dir: '{{ .vars.wt }}'
     run: |
-      {{ .params.test_cmd }} 2>&1 || { echo; echo "Tests fail. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
+      [ -z "$(git status --porcelain)" ] || { echo "uncommitted changes after the commit:"; git status --short; exit 1; }
+      n=$(git rev-list --count 'origin/{{ .params.base }}..HEAD')
+      [ "$n" -gt 0 ] || { echo "the implementation made no commit against origin/{{ .params.base }}. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
+      echo "$n commit(s) ahead of origin/{{ .params.base }}"
 
-  - id: publish   # pushing and writing the PR text do not depend on each other
-    parallel:
-      steps:
-        - id: push
-          dir: '{{ .vars.wt }}'
-          run: |
-            git push -u origin '{{ .vars.branch }}' 2>&1 || { echo; echo "Push failed. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
-        - id: pr_body
-          agent: *ro
-          dir: '{{ .vars.wt }}'
-          prompt: |
-            /dev-flow-pr-body Write a pull request description in Markdown with the sections Summary, Changes, Testing and
-            Review. Task: {{ .params.prompt }}
-            Plan:
-            {{ .steps.plan.output }}
-            Final review (mention it in the Review section, also if changes were still requested):
-            {{- if eq .steps.summary.status "success" }}
-            Code review: {{ .steps.summary.json.code.verdict }}, issues: {{ .steps.summary.json.code.issues | toJson }}
-            Test review: {{ .steps.summary.json.tests.verdict }}, issues: {{ .steps.summary.json.tests.issues | toJson }}
-            Architecture review: {{ .steps.summary.json.arch.verdict }}, issues: {{ .steps.summary.json.arch.issues | toJson }}
-            {{- else }}
-            no review result
-            {{- end }}
-            Diff against {{ .params.base }}:
-            {{ .steps.diff.output | trunc 40000 }}
-
-  - id: pr
-    dir: '{{ .vars.wt }}'
-    run: |
-      # the PR text is agent output and may quote the task (issue text): single-quoted strings, never a heredoc whose end marker it could contain
-      printf '%s\n' '{{ replace "'" `'\''` (.steps.pr_body.output | trim) }}' > "$DEV_FLOW_RUN_DIR/pr-body.md"
-      {{- if .params.issue }}
-      printf '\nCloses #%s\n' '{{ regexReplaceAll "[^0-9]+" (toString .params.issue) "" }}' >> "$DEV_FLOW_RUN_DIR/pr-body.md"
-      {{- end }}
-      TITLE='{{ replace "'" `'\''` .vars.title }}'
-      gh pr create --base '{{ .params.base }}' --head '{{ .vars.branch }}' --title "$TITLE" --body-file "$DEV_FLOW_RUN_DIR/pr-body.md" 2>&1 || { echo; echo "gh failed. The worktree is kept: git worktree remove --force '{{ .vars.wt }}'"; exit 1; }
-
-  - id: ci_loop   # wait for the GitHub Actions checks, let the agent fix failures, at most 3 rounds
-    allow_failure: true   # still red after the rounds: ci_recheck decides
-    loop:
-      max: 3
-      until: '{{ eq .steps.ci_check.status "success" }}'
-      steps:
-        - id: ci_check
-          description: 'CI round {{ .loop.index }}/{{ .loop.max }}'
-          dir: '{{ .vars.wt }}'
-          allow_failure: true
-          run: *ci_check
-        - id: ci_logs
-          when: '{{ ne .steps.ci_check.status "success" }}'
-          dir: '{{ .vars.wt }}'
-          allow_failure: true
-          run: *ci_logs
-        - id: fix_ci
-          when: '{{ ne .steps.ci_check.status "success" }}'
-          dir: '{{ .vars.wt }}'
-          prompt: |
-            /dev-flow-implement The GitHub Actions checks of the pull request fail. Fix the code so they pass, then run
-            `{{ .params.test_cmd }}` (and `make lint` if the Makefile has that target). Do not commit and do not push.
-            Task: {{ .params.prompt }}
-            Checks:
-            {{ .steps.ci_check.output | trunc -3000 }}
-            Logs of the failed jobs:
-            {{ .steps.ci_logs.output | trunc -8000 }}
-        - id: commit_ci   # Conventional Commits message from the diff, see commit.yaml
-          when: '{{ ne .steps.ci_check.status "success" }}'
-          call: commit
-          with:
-            dir: '{{ .vars.wt }}'
-            task: '{{ .params.prompt }}'
-            hint: 'a fix for failing CI checks'
-        - id: push_ci
-          when: '{{ ne .steps.ci_check.status "success" }}'
-          dir: '{{ .vars.wt }}'
-          run: git push 2>&1
-
-  - id: ci_recheck   # the last round pushed a fix: look at its result too
-    when: '{{ ne .steps.ci_check.status "success" }}'
-    dir: '{{ .vars.wt }}'
-    allow_failure: true
-    run: *ci_check
-
-  - id: ci_logs_hint
-    when: '{{ eq .steps.ci_recheck.status "failed" }}'
-    dir: '{{ .vars.wt }}'
-    allow_failure: true
-    run: *ci_logs
-
-  - id: ci_hint   # CI is still red after the automatic rounds: ask for a hint, empty = give up
-    when: '{{ eq .steps.ci_recheck.status "failed" }}'
-    input: |
-      The GitHub Actions checks still fail after {{ .steps.ci_loop.iterations }} fix rounds:
-      {{ .steps.ci_recheck.output | trunc -2000 }}
-      {{ .steps.ci_logs_hint.output | trunc -3000 }}
-
-      Give the agent a hint for one more try (empty = give up and keep the worktree):
-
-  - id: fix_ci_hint
-    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
-    dir: '{{ .vars.wt }}'
-    prompt: |
-      /dev-flow-implement The GitHub Actions checks of the pull request still fail. A human gave this hint:
-      {{ .steps.ci_hint.output }}
-      Task: {{ .params.prompt }}
-      Checks:
-      {{ .steps.ci_recheck.output | trunc -3000 }}
-      Logs of the failed jobs:
-      {{ .steps.ci_logs_hint.output | trunc -8000 }}
-      Fix the code so they pass, then run `{{ .params.test_cmd }}`. Do not commit and do not push.
-
-  - id: commit_ci_hint   # Conventional Commits message from the diff, see commit.yaml
-    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
-    call: commit
+  - id: review   # reviewers, fixes and /simplify; output is the summary JSON (an unapproved result does not block the PR)
+    call: develop-review
+    timeout: 3h
     with:
       dir: '{{ .vars.wt }}'
-      task: '{{ .params.prompt }}'
-      hint: 'a fix for failing CI checks, made after a human hint'
+      base: '{{ .params.base }}'
+      prompt: '{{ .params.prompt }}'
+      test_cmd: '{{ .params.test_cmd }}'
 
-  - id: push_ci_hint
-    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
-    dir: '{{ .vars.wt }}'
-    run: git push 2>&1
+  - id: test   # tests run after the review fixes, so they cover the final code; fails when they still fail
+    call: develop-test
+    with:
+      dir: '{{ .vars.wt }}'
+      prompt: '{{ .params.prompt }}'
+      test_cmd: '{{ .params.test_cmd }}'
 
-  - id: ci_final   # hard gate after a hint
-    when: '{{ and (eq .steps.ci_recheck.status "failed") (ne (.steps.ci_hint.output | trim) "") }}'
-    dir: '{{ .vars.wt }}'
-    run: *ci_check
+  - id: publish   # push, PR text, PR; retried once as a whole (every step in it can run again)
+    call: develop-publish
+    timeout: 1h
+    retry: {max: 1, delay: 10s}
+    with:
+      dir: '{{ .vars.wt }}'
+      branch: '{{ .vars.branch }}'
+      base: '{{ .params.base }}'
+      title: '{{ .vars.title }}'
+      prompt: '{{ .params.prompt }}'
+      plan: '{{ .steps.plan.output }}'
+      review: '{{ .steps.review.output }}'
+      issue: '{{ .params.issue }}'
 
-  - id: ci_give_up   # no hint: the run fails, the worktree is kept by the cleanup defer
-    when: '{{ and (eq .steps.ci_recheck.status "failed") (eq (.steps.ci_hint.output | trim) "") }}'
-    run: echo "CI is red and no hint was given."; exit 1
+  - id: ci   # GitHub Actions checks of the PR; fails when they stay red without a hint
+    call: develop-ci
+    with:
+      dir: '{{ .vars.wt }}'
+      branch: '{{ .vars.branch }}'
+      prompt: '{{ .params.prompt }}'
+      test_cmd: '{{ .params.test_cmd }}'
 
   - id: result   # `dev-flow result <run-id>` prints the PR URL
     run: |
       cat <<'DEVFLOW_EOF'
-      {{ .steps.pr.output | trim | splitList "\n" | last }}
+      {{ .steps.publish.output | trim | splitList "\n" | last }}
       DEVFLOW_EOF

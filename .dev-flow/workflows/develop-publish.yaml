@@ -1,0 +1,80 @@
+name: develop-publish
+description: Push a branch, write the PR text and open the pull request; each step checks its result. Output is the PR URL. Part of `develop`.
+# Called by `develop`. Needs git and gh (logged in). Every step is safe to run again: a retry never opens a second PR.
+params:
+  dir: {required: true}      # git worktree (trusted: it is inserted into shell commands)
+  branch: {required: true}   # sanitised by `develop`, it is inserted into shell commands
+  base: {default: main}
+  title: {required: true}    # Conventional Commits title of the PR
+  prompt: {required: true}   # the task, as context for the agent
+  plan: {default: ""}        # the approved plan (agent prompt only)
+  review: {default: ""}      # review summary JSON of develop-review (agent prompt only)
+  issue: {default: ""}       # GitHub issue number: adds "Closes #N"
+
+x-read-only-agent: &ro 'claude -p --no-session-persistence --permission-mode plan --allowedTools "Skill"'
+
+steps:
+  - id: tree_clean   # an uncommitted change would silently be left out of the PR
+    dir: '{{ .params.dir }}'
+    run: |
+      if [ -n "$(git status --porcelain)" ]; then
+        echo "uncommitted changes in {{ .params.dir }}; they would not be part of the PR:"; git status --short; exit 1
+      fi
+      echo "worktree is clean"
+
+  - id: diff
+    dir: '{{ .params.dir }}'
+    run: git diff origin/{{ .params.base }}...HEAD
+
+  - id: publish   # pushing and writing the PR text do not depend on each other
+    parallel:
+      steps:
+        - id: push
+          dir: '{{ .params.dir }}'
+          timeout: 5m
+          retry: {max: 3, delay: 2s, backoff: exponential, max_delay: 30s}
+          run: |
+            git push -u origin '{{ .params.branch }}' 2>&1 || { echo; echo "Push failed. The worktree is kept: git worktree remove --force '{{ .params.dir }}'"; exit 1; }
+        - id: pr_body
+          agent: *ro
+          dir: '{{ .params.dir }}'
+          timeout: 15m
+          retry: {max: 2, delay: 5s}
+          prompt: |
+            /dev-flow-pr-body Write a pull request description in Markdown with the sections Summary, Changes, Testing and
+            Review. Task: {{ .params.prompt }}
+            Plan:
+            {{ .params.plan }}
+            Final review as JSON (mention it in the Review section, also if changes were still requested; verdict "none" = no review result):
+            {{ .params.review }}
+            Diff against {{ .params.base }}:
+            {{ .steps.diff.output | trunc 40000 }}
+
+  - id: verify_push   # the PR can only point at a branch that is on origin, and at the commit we have
+    dir: '{{ .params.dir }}'
+    retry: {max: 2, delay: 2s, backoff: exponential}
+    run: |
+      remote=$(git ls-remote --exit-code --heads origin '{{ .params.branch }}' | cut -f1) || { echo "branch {{ .params.branch }} is not on origin"; exit 1; }
+      [ "$remote" = "$(git rev-parse HEAD)" ] || { echo "origin has $remote, local HEAD is $(git rev-parse HEAD)"; exit 1; }
+      echo "origin/{{ .params.branch }} is at $(git rev-parse --short HEAD)"
+
+  - id: pr   # idempotent: a retry (or a rerun) finds the PR it opened before
+    dir: '{{ .params.dir }}'
+    timeout: 5m
+    retry: {max: 3, delay: 2s, backoff: exponential, max_delay: 30s}
+    run: |
+      if url=$(gh pr view '{{ .params.branch }}' --json url --jq .url 2>/dev/null) && [ -n "$url" ]; then
+        echo "pull request already exists"; echo "$url"; exit 0
+      fi
+      # the PR text is agent output and may quote the task (issue text): single-quoted strings, never a heredoc whose end marker it could contain
+      printf '%s\n' '{{ replace "'" `'\''` (.steps.pr_body.output | trim) }}' > "$DEV_FLOW_RUN_DIR/pr-body.md"
+      {{- if .params.issue }}
+      printf '\nCloses #%s\n' '{{ regexReplaceAll "[^0-9]+" (toString .params.issue) "" }}' >> "$DEV_FLOW_RUN_DIR/pr-body.md"
+      {{- end }}
+      TITLE='{{ replace "'" `'\''` .params.title }}'
+      gh pr create --base '{{ .params.base }}' --head '{{ .params.branch }}' --title "$TITLE" --body-file "$DEV_FLOW_RUN_DIR/pr-body.md" 2>&1 || { echo; echo "gh failed. The worktree is kept: git worktree remove --force '{{ .params.dir }}'"; exit 1; }
+
+  - id: verify_pr   # the output of this workflow: the URL of the PR, read back from GitHub
+    dir: '{{ .params.dir }}'
+    retry: {max: 2, delay: 2s, backoff: exponential}
+    run: gh pr view '{{ .params.branch }}' --json url --jq .url
