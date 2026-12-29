@@ -83,16 +83,43 @@ are not.
   It claims the run with `Store.Lock`, re-reads it under the claim and saves it as `running`, then
   releases the claim: the claim is a short critical section (a lock file, taken over by renaming
   it away once it is 30s old), and the `running` state keeps a second resume out for the rest of
-  the run. It refuses a run that is not resumable (finished, or alive elsewhere), a
-  `failed` run whose defers already ran (they undid what the finished steps made) and a workflow
-  that changed since the run started (`Run.Def` is a hash of the steps, nested ones included, and
-  of the params, vars, `run_name` and agent).
+  the run. A resume is refused, and changes nothing, for:
+  - a run that is finished or alive elsewhere (not resumable);
+  - a run whose defers already ran (a `defer` step that failed on its own has unwound the run and
+    undone what the finished steps made; only a `stopped` run keeps its defers pending);
+  - a workflow that changed since the run started (`Run.Def` is a hash of the steps, nested ones
+    included, and of the params, vars, `run_name` and agent);
+  - a run without `Def`, stored by an older version: it cannot be checked against the workflow, so
+    the message says to start a new run (there is no migration and no force flag; mention it in the
+    release notes);
+  - a child run (`Run.Parent`): resume its parent, which runs the call step again.
+
+  A resume stores a new `Run.Owner`; `runner.save` compares it with the stored one, so an engine that
+  was only paused (stale means no heartbeat for 60s, not dead) stops instead of overwriting the
+  resumed run. Every run gets an owner when it starts. The save takes the same lock file as the claim
+  and compares the owner under it, so a save lands either before the claim or sees the new owner; it
+  costs a lock file and a read of run.json per save, the price of a guard that cannot be overtaken. The
+  saves of one run are serialized in the engine, so the lock is only contended by a claim; a save that
+  finds it taken waits (through the `Sleep` hook, backing off, for longer than the 30s a claim left by a
+  crashed process lives, and not once the run is stopped). A first save has no run directory to claim
+  and is written without it; `Lock` creates nothing and refuses an id that is not a plain name. A
+  `run.json` that cannot be parsed fails the save: its owner is unknown and the file is replaced
+  atomically (temp file and rename), so it is not overwritten.
+
+  The taken-over engine stops: the heartbeat (`Store.Beat`, which fails with `store.ErrTakenOver` for a
+  run it does not own) cancels the running step as soon as it notices, within one heartbeat, and a save
+  that is refused does the same. No defers run (they would tear down what the resumed run uses), no
+  status write, no `OnUpdate`. This holds when the takeover is found in a step, while the defers
+  unwind or in the final save. `Run` and `Resume` return the stored run of the resume (not their stale
+  copy) and an error that wraps `store.ErrTakenOver` and names the run; callers show it like any run
+  error. Until the heartbeat or a save notices, a paused engine that woke up keeps its step running and
+  its beat refreshes nothing of the resumed run (`Beat` touches only for the owner).
   Nothing cleans up a stopped run that is never resumed: its resources stay until removed by
   hand. Granularity is
   the top-level step: steps that are `success` or `skipped` (or failed with `allow_failure`) are
   kept; the first unfinished step and everything after it run again from their start, including a
   cut-off `loop`, `parallel` or `call` step (the call starts a new child run; the old, stopped
-  child stays in the store as an orphan, still listed as resumable, and is not cleaned up). Defer steps are registered again, so the cleanup still runs at the end. A
+  child stays in the store as an orphan: it cannot be resumed on its own, and it is not cleaned up). Defer steps are registered again, so the cleanup still runs at the end. A
   `waiting` gate asks its question again; an old answer is cleared.
 - Re-run steps run twice, so they should be idempotent (see `docs/TEMPLATES.md`).
 

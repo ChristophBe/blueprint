@@ -14,7 +14,7 @@ func TestHeartbeatReportsAFailureStreakOnce(t *testing.T) {
 	shortBeat(t)
 	f := &toucherFake{err: errors.New("read-only disk")}
 	var reported atomic.Int64
-	stop := heartbeat(f, "r", func(error) { reported.Add(1) })
+	stop := heartbeat(f.beat, func(error) { reported.Add(1) }, func() {})
 	for f.n.Load() < 5 {
 		time.Sleep(time.Millisecond)
 	}
@@ -30,7 +30,7 @@ func TestHeartbeatWarningsDoNotRace(t *testing.T) {
 	shortBeat(t)
 	f := &toucherFake{err: errors.New("boom")}
 	r := &runner{run: &store.Run{}}
-	stop := heartbeat(f, "r", func(err error) { r.warn(err.Error()) })
+	stop := heartbeat(f.beat, func(err error) { r.warn(err.Error()) }, func() {})
 	for i := 0; i < 200; i++ {
 		r.mutate(func() { r.run.Status = store.Running })
 		time.Sleep(10 * time.Microsecond)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,25 +37,82 @@ func (f *fakeExec) Exec(_ context.Context, command, stdin string, _ []string) (s
 	return "", nil
 }
 
+// memStore is a goroutine-safe in-memory Saver. Read saves directly only once
+// the run is over; while it runs use last, saveCount and takeOver.
 type memStore struct {
+	mu     sync.Mutex
 	saves  []store.Run
 	failOn int // fail the Nth save (1-based), 0 = never
 	locked map[string]bool
+	// lockFails makes the next Lock calls fail, as if a resume held the claim.
+	lockFails int
 }
 
-func (m *memStore) Save(r store.Run) error {
+// SaveOwned refuses a run when the latest saved one has another Owner than owner.
+func (m *memStore) SaveOwned(r store.Run, owner string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.saves) - 1; i >= 0; i-- {
+		if m.saves[i].ID == r.ID {
+			if m.saves[i].Owner != owner {
+				return fmt.Errorf("run %s: %w", r.ID, store.ErrTakenOver)
+			}
+			break
+		}
+	}
 	m.saves = append(m.saves, r)
 	if m.failOn == len(m.saves) {
 		return errors.New("disk full")
 	}
 	return nil
 }
+
+// last returns the latest saved state.
+func (m *memStore) last() store.Run {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.saves[len(m.saves)-1].Clone()
+}
+
+// saveCount returns how many saves were made.
+func (m *memStore) saveCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.saves)
+}
+
+// takeOver simulates another process resuming the stored run: it saves the
+// latest state under a new owner and returns the number of saves then.
+func (m *memStore) takeOver(owner string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	taken := m.saves[len(m.saves)-1].Clone()
+	taken.Owner = owner
+	m.saves = append(m.saves, taken)
+	return len(m.saves)
+}
+
 func (m *memStore) Dir(id string) string { return "/runs/" + id }
 
-func (m *memStore) Touch(string) error { return nil }
+// Beat fails when the latest saved state of the run has another owner.
+func (m *memStore) Beat(id, owner string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := len(m.saves) - 1; i >= 0; i-- {
+		if m.saves[i].ID == id {
+			if m.saves[i].Owner != owner {
+				return fmt.Errorf("run %s: %w", id, store.ErrTakenOver)
+			}
+			break
+		}
+	}
+	return nil
+}
 
 // Get returns the latest saved snapshot of the run.
 func (m *memStore) Get(id string) (store.Run, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for i := len(m.saves) - 1; i >= 0; i-- {
 		if m.saves[i].ID == id {
 			return m.saves[i].Clone(), nil
@@ -65,6 +123,12 @@ func (m *memStore) Get(id string) (store.Run, error) {
 
 // Lock fails while another claim on the run is held.
 func (m *memStore) Lock(id string) (func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lockFails > 0 {
+		m.lockFails--
+		return nil, errors.New("being resumed")
+	}
 	if m.locked[id] {
 		return nil, errors.New("being resumed")
 	}
@@ -72,7 +136,11 @@ func (m *memStore) Lock(id string) (func(), error) {
 		m.locked = map[string]bool{}
 	}
 	m.locked[id] = true
-	return func() { delete(m.locked, id) }, nil
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(m.locked, id)
+	}, nil
 }
 
 // noResume gives fakes that never resume the Get and Lock a Saver needs.
@@ -200,6 +268,7 @@ steps:
 // envs) and decides the result with fn(call, 1-based call number), or with
 // ctxFn when the test needs the context (deadlines, cancellation).
 type scriptExec struct {
+	mu    sync.Mutex // parallel branches call Exec at the same time
 	calls []call
 	envs  [][]string
 	fn    func(c call, n int) (string, error)
@@ -208,15 +277,30 @@ type scriptExec struct {
 
 func (s *scriptExec) Exec(ctx context.Context, command, stdin string, env []string) (string, error) {
 	c := call{command, stdin}
+	s.mu.Lock()
 	s.calls = append(s.calls, c)
 	s.envs = append(s.envs, env)
+	n := len(s.calls)
+	s.mu.Unlock()
 	if s.ctxFn != nil {
 		return s.ctxFn(ctx, c)
 	}
 	if s.fn == nil {
 		return "", nil
 	}
-	return s.fn(c, len(s.calls))
+	return s.fn(c, n)
+}
+
+// snapshot returns copies of the calls and envs so far; use it instead of
+// reading the fields while parallel branches may still be calling Exec.
+func (s *scriptExec) snapshot() ([]call, [][]string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	envs := make([][]string, len(s.envs))
+	for i, e := range s.envs {
+		envs[i] = slices.Clone(e)
+	}
+	return slices.Clone(s.calls), envs
 }
 
 func runWith(t *testing.T, ex Executor, yaml string, params map[string]string) (store.Run, error) {

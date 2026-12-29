@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"text/template"
 	"time"
@@ -44,17 +45,20 @@ var streamInterval = 100 * time.Millisecond
 // are what Resume needs to re-read a run under a claim (store.Store implements
 // them all).
 type Saver interface {
-	Save(store.Run) error
+	// SaveOwned writes the run unless the stored run has an Owner other than
+	// owner; it then fails with store.ErrTakenOver. The caller holds Lock.
+	SaveOwned(r store.Run, owner string) error
 	Dir(id string) string
 	// Get returns the stored run.
 	Get(id string) (store.Run, error)
 	// Lock claims the run for a short critical section; the returned func
 	// releases the claim. It fails while another claim is held.
 	Lock(id string) (unlock func(), err error)
-	// Touch records that the engine of the run is alive. A run that waits at a
+	// Beat records that the engine of the run is alive. A run that waits at a
 	// gate or in a long step writes no state, so without the heartbeat other
-	// processes would take it for dead (stale).
-	Touch(id string) error
+	// processes would take it for dead (stale). It fails with
+	// store.ErrTakenOver once the stored run has another owner.
+	Beat(id, owner string) error
 }
 
 // HeartbeatEvery is how often a running engine touches its run; tests shorten it.
@@ -144,6 +148,14 @@ type runner struct {
 	mu  sync.Mutex
 	run *store.Run
 	env []string
+	// ctx is the context of the run: it is cancelled with store.ErrTakenOver as
+	// its cause when another process takes the run over. Nil in tests that
+	// build a runner by hand.
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	// taken is set once the run is known to be taken over: nothing is written
+	// and no defer runs from then on.
+	taken atomic.Bool
 	// notify serializes snapshot delivery. It is taken before mu, and a
 	// snapshot is taken and delivered while holding it, so OnUpdate sees
 	// snapshots in order and never concurrently.
@@ -226,6 +238,7 @@ func (e Engine) Run(ctx context.Context, wf workflow.Workflow, params map[string
 		return run, err
 	}
 	run.Def = def
+	run.Owner = store.NewID() // see save
 	return e.start(ctx, wf, run, false)
 }
 
@@ -267,9 +280,10 @@ func (e Engine) claim(wf workflow.Workflow, prev store.Run) (store.Run, error) {
 	}
 	run := prev.Clone()
 	run.Status, run.Error, run.Stale = store.Running, "", false
+	run.Owner = store.NewID() // an engine that was paused, not dead, loses the run (see save)
 	restart(wf.Steps, run.Steps)
 	// The run now shows as alive, so a second resume is refused.
-	if err := e.Store.Save(run); err != nil {
+	if err := e.Store.SaveOwned(run, prev.Owner); err != nil {
 		return store.Run{}, fmt.Errorf("resume run %s: %w", id, err)
 	}
 	return run, nil
@@ -292,14 +306,15 @@ func checkResumable(wf workflow.Workflow, prev store.Run) error {
 			return fmt.Errorf("run %s cannot be resumed: its defer %q already ran", prev.ID, s.ID)
 		}
 	}
-	if prev.Def != "" {
-		def, err := definition(wf)
-		if err != nil {
-			return fmt.Errorf("resume run %s: %w", prev.ID, err)
-		}
-		if prev.Def != def {
-			return fmt.Errorf("workflow %q changed since run %s", wf.Name, prev.ID)
-		}
+	if prev.Def == "" {
+		return fmt.Errorf("run %s cannot be resumed: it has no workflow fingerprint (stored by an older version); start a new run", prev.ID)
+	}
+	def, err := definition(wf)
+	if err != nil {
+		return fmt.Errorf("resume run %s: %w", prev.ID, err)
+	}
+	if prev.Def != def {
+		return fmt.Errorf("workflow %q changed since run %s", wf.Name, prev.ID)
 	}
 	return nil
 }
@@ -358,7 +373,9 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 	if e.budget == nil {
 		e.budget = &callBudget{limit: cmp.Or(e.CallLimit, MaxCallsPerTree)}
 	}
-	r := &runner{Engine: e, run: &run, env: []string{
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	r := &runner{Engine: e, run: &run, ctx: ctx, cancel: cancel, env: []string{
 		"BLUEPRINT_RUN_ID=" + run.ID, "BLUEPRINT_RUN_DIR=" + e.Store.Dir(run.ID),
 	}}
 	if e.parent != "" {
@@ -391,11 +408,17 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 	// The heartbeat is stopped before the terminal save: Save removes the alive
 	// file of a finished run, and a later beat would bring it back.
 	var stopOnce sync.Once
-	stopBeat := heartbeat(e.Store, run.ID, func(err error) { r.warn(fmt.Sprintf("heartbeat: %v", err)) })
+	stopBeat := heartbeat(func() error { return e.Store.Beat(run.ID, run.Owner) },
+		func(err error) { r.warn(fmt.Sprintf("heartbeat: %v", err)) }, r.markTaken)
 	stop := func() { stopOnce.Do(stopBeat) }
 	defer stop()
 	sc := &scope{}
 	err := r.steps(ctx, wf, wf.Steps, run.Steps, sc, resumed)
+	if r.lost(err) {
+		// Another process resumed the run and owns it now: no defers (they would
+		// tear down what it uses) and no status write (it would overwrite it).
+		return r.takenOver(err)
+	}
 	// A stopped run keeps its defers pending: they would remove what a resume needs.
 	stopped := err != nil && ctx.Err() != nil && isKill(err)
 	if stopped {
@@ -405,6 +428,9 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 		}
 	} else {
 		err = r.unwind(ctx, wf, sc, wf.Steps, run.Steps, err)
+		if r.lost(err) { // taken over while the defers ran
+			return r.takenOver(err)
+		}
 	}
 	stop()
 	if err != nil {
@@ -420,12 +446,49 @@ func (e Engine) start(ctx context.Context, wf workflow.Workflow, run store.Run, 
 		}
 		r.mutate(func() { run.Status, run.Error = status, err.Error() })
 		if serr := r.save(); serr != nil {
+			if r.lost(serr) {
+				return r.takenOver(serr)
+			}
 			return run, serr
 		}
 		return run, err
 	}
 	r.mutate(func() { run.Status = store.Success })
-	return run, r.save()
+	serr := r.save()
+	if r.lost(serr) {
+		return r.takenOver(serr)
+	}
+	return run, serr
+}
+
+// lost reports whether another process took the run over: err says so, or the
+// heartbeat or an earlier save found out.
+func (r *runner) lost(err error) bool {
+	return r.taken.Load() || errors.Is(err, store.ErrTakenOver)
+}
+
+// markTaken records the takeover and cancels the run's context, so the step
+// that is running stops now instead of at its next save.
+func (r *runner) markTaken() {
+	r.taken.Store(true)
+	if r.cancel != nil {
+		r.cancel(store.ErrTakenOver)
+	}
+}
+
+// takenOver is what start returns for a lost run: the stored run, which the
+// resume owns (the local copy would still say running), and an error that wraps
+// store.ErrTakenOver. The run is empty if the stored one cannot be read.
+func (r *runner) takenOver(err error) (store.Run, error) {
+	id := r.run.ID
+	if !errors.Is(err, store.ErrTakenOver) {
+		err = fmt.Errorf("run %s: %w", id, store.ErrTakenOver)
+	}
+	run, gerr := r.Store.Get(id)
+	if gerr != nil {
+		run = store.Run{}
+	}
+	return run, err
 }
 
 // reopenCut makes the top-level step id, which the cancellation cut off,
@@ -451,20 +514,61 @@ func pending(steps []workflow.Step) []store.StepResult {
 	return out
 }
 
-// save stores a snapshot of the run and notifies OnUpdate.
+// save stores a snapshot of the run and notifies OnUpdate. It refuses to write
+// once the stored run has another Owner: a resume took the run over while this
+// engine was paused (laptop sleep, SIGSTOP), so it must not overwrite it. The
+// error then wraps store.ErrTakenOver and names the run.
 func (r *runner) save() error {
 	r.notify.Lock()
 	defer r.notify.Unlock()
 	r.mu.Lock()
 	snap := r.run.Clone()
 	r.mu.Unlock()
-	if err := r.Store.Save(snap); err != nil {
+	if err := r.saveOwned(snap); err != nil {
+		if errors.Is(err, store.ErrTakenOver) {
+			r.markTaken() // stop the running step and the other branches now
+		}
 		return err
 	}
 	if r.OnUpdate != nil {
 		r.OnUpdate(snap)
 	}
 	return nil
+}
+
+// ownerWait bounds how long a save waits for a claim. It outlasts
+// store.LockExpiry, so that a claim left behind by a crashed process is taken
+// over by Lock instead of failing the save. A variable so tests can shorten it.
+var ownerWait = store.LockExpiry + 5*time.Second
+
+// saveOwned writes snap under the run's claim, so that it cannot interleave with
+// a resume taking the run over (see store.Store.SaveOwned). A claim is held for
+// a moment only; a save that finds it taken waits, with a growing delay, through
+// the Sleep hook. The saves of one run are already serialized by r.notify, so
+// the claim is only ever contended by a resume. A run that is not stored yet
+// (its first save) has nothing to claim and is written without it. Once ctx is
+// done the wait is over: a stopped run does not block on a claim.
+func (r *runner) saveOwned(snap store.Run) error {
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	delay, waited := 5*time.Millisecond, time.Duration(0)
+	for {
+		unlock, err := r.Store.Lock(snap.ID)
+		if errors.Is(err, store.ErrNotFound) {
+			return r.Store.SaveOwned(snap, snap.Owner)
+		}
+		if err == nil {
+			defer unlock()
+			return r.Store.SaveOwned(snap, snap.Owner)
+		}
+		if waited >= ownerWait || r.sleeper()(ctx, delay) != nil {
+			return fmt.Errorf("save run %s: %w", snap.ID, err)
+		}
+		waited += delay
+		delay = min(2*delay, 250*time.Millisecond)
+	}
 }
 
 // update is save for use inside steps: a store failure aborts the whole run.
@@ -1055,14 +1159,22 @@ func (r *runner) gate(ctx context.Context, s workflow.Step, res *store.StepResul
 // processes can tell a running run from one whose process died. A failing
 // Touch is reported through onErr: the run would otherwise silently turn stale
 // for everyone else.
-func heartbeat(t interface{ Touch(id string) error }, id string, onErr func(error)) (stop func()) {
+//
+// beat fails with store.ErrTakenOver when another process took the run over;
+// onTaken is then called instead of onErr, and the beats go on harmlessly until
+// stop (Beat touches nothing for a run that is not ours).
+func heartbeat(beat func() error, onErr func(error), onTaken func()) (stop func()) {
 	// Only the first failure of a streak is reported; a success re-arms it.
 	// touch runs first on the caller's goroutine, then only on the ticker's.
 	failing := false
 	touch := func() {
-		err := t.Touch(id)
+		err := beat()
 		if err == nil {
 			failing = false
+			return
+		}
+		if errors.Is(err, store.ErrTakenOver) {
+			onTaken()
 			return
 		}
 		if !failing {
@@ -1372,6 +1484,9 @@ func (r *runner) runDefers(ctx context.Context, wf workflow.Workflow, sc *scope,
 	}
 	err := runErr
 	for i := len(sc.defers) - 1; i >= 0; i-- {
+		if r.taken.Load() { // a resume owns the run: its cleanup is not ours to run
+			return errors.Join(err, store.ErrTakenOver)
+		}
 		d := sc.defers[i]
 		r.mutate(func() { d.res.Status, d.res.Started, d.res.Ended = store.Running, time.Now().UTC(), time.Time{} })
 		if uerr := r.update(); uerr != nil {

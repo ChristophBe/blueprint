@@ -17,7 +17,8 @@ import (
 // cmds lists the executed commands in order.
 func cmds(ex *scriptExec) []string {
 	var out []string
-	for _, c := range ex.calls {
+	calls, _ := ex.snapshot()
+	for _, c := range calls {
 		out = append(out, c.command)
 	}
 	return out
@@ -48,8 +49,8 @@ type predStore struct {
 	fail func(store.Run) bool
 }
 
-func (p *predStore) Save(r store.Run) error {
-	p.saves = append(p.saves, r)
+func (p *predStore) SaveOwned(r store.Run, owner string) error {
+	_ = p.memStore.SaveOwned(r, owner)
 	if p.fail(r) {
 		return errors.New("disk full")
 	}

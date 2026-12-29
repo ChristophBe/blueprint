@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,6 +221,8 @@ func TestResumeRefusals(t *testing.T) {
 		{ID: "more", Workflow: "demo", Status: store.Failed, Steps: steps("one", "two", "three")},
 		{ID: "renamed", Workflow: "demo", Status: store.Stopped, Steps: steps("one", "zwei")},
 		{ID: "child", Workflow: "demo", Status: store.Stopped, Parent: "mother", Steps: steps("one", "two")},
+		// stored by an older version: it has no workflow fingerprint (Def)
+		{ID: "legacy", Workflow: "demo", Status: store.Stopped, Steps: steps("one", "two")},
 	}
 	for _, r := range runs {
 		must(t, st.Save(r))
@@ -232,6 +235,7 @@ func TestResumeRefusals(t *testing.T) {
 		{"more", "changed"},
 		{"renamed", "changed"},
 		{"child", "called by run mother"},
+		{"legacy", "start a new run"},
 		{"missing", "not found"},
 	}
 	for _, tt := range tests {
@@ -240,6 +244,16 @@ func TestResumeRefusals(t *testing.T) {
 			t.Errorf("%s: run = %+v err = %v, want %q", tt.id, r, err, tt.want)
 		}
 	}
+	// a refused resume leaves the stored run as it was
+	for _, want := range runs {
+		got, err := st.Get(want.ID)
+		if err != nil || got.Status != want.Status || got.Owner != "" || got.Error != "" {
+			t.Errorf("%s: stored = %+v err = %v, want it unchanged (%s)", want.ID, got, err, want.Status)
+		}
+	}
+	if _, err := os.Stat(st.Dir("missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a resume of an unknown run left a directory behind: %v", err)
+	}
 }
 
 // A run whose process died (stale) is resumed by exactly one of two concurrent
@@ -247,9 +261,11 @@ func TestResumeRefusals(t *testing.T) {
 func TestConcurrentResumesOfAStaleRun(t *testing.T) {
 	a := project(t)
 	st := a.store()
-	dead := store.Run{ID: "dead", Workflow: "demo", Params: map[string]string{"who": "Ada"}, Status: store.Running, Steps: []store.StepResult{
-		{ID: "one", Status: store.Success, Output: "hello Ada"}, {ID: "two", Status: store.Pending},
-	}}
+	// a real run carries the workflow fingerprint a resume needs; then it "dies"
+	dead, err := a.Run(context.Background(), "demo", map[string]string{"who": "Ada"}, nil)
+	must(t, err)
+	dead.ID, dead.Status = "dead", store.Running
+	dead.Steps[1] = store.StepResult{ID: "two", Status: store.Pending}
 	must(t, st.Save(dead))
 	old := time.Now().Add(-time.Hour)
 	must(t, os.Chtimes(filepath.Join(st.Dir("dead"), "run.json"), old, old))
@@ -266,6 +282,9 @@ func TestConcurrentResumesOfAStaleRun(t *testing.T) {
 	for range n {
 		if r := <-results; r.ID != "" {
 			started++
+			if r.Owner == "" || r.Owner == dead.Owner {
+				t.Errorf("owner = %q (was %q), want a new one", r.Owner, dead.Owner)
+			}
 			if r.Status != store.Success || r.Stale {
 				t.Errorf("resumed = %+v", r)
 			}
