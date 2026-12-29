@@ -19,7 +19,7 @@ result so later steps, the user and AI tools can use it. Three front ends share 
 | `cmd/blueprint` | Subcommand dispatch and exit codes (0 ok, 1 failure, 2 usage). No logic. |
 | `internal/app` | Wires the pieces for one project dir; the only thing front ends call. |
 | `internal/workflow` | Template types, YAML loading, validation, template functions. |
-| `internal/engine` | Runs steps sequentially, renders templates, saves after every change, stops at the first failure. |
+| `internal/engine` | Runs steps sequentially, renders templates, saves after every change, stops at the first failure. `engine.go` runs the steps; `resume.go` holds the resume checks (`checkResumable`, `checkFixable`, `fixRun`) and the `definition`, `stepDefs` and `setup` fingerprints. |
 | `internal/executor` | Runs one command with `sh -c` (stdin, extra env, cancellation). |
 | `internal/store` | Reads/writes runs as JSON. |
 | `internal/mcp` | Exposes `list_workflows`, `run_workflow` (returns at the end or the first wait), `resume_run` (same return behaviour), `get_run`, `list_runs`, `get_result`, `list_pending`, `answer_step`. |
@@ -101,7 +101,7 @@ are not.
   refuses an edit to the params, vars, `run_name` or agent (`Run.Setup` hashes them) instead of
   continuing with stale values. A step counts as finished only when it is unchanged, so adding
   `allow_failure` to the failed step does not keep the failure. The TUI resume key `R` never
-  fixes: it passes `fix=false`, and a refused resume (also a changed workflow) is shown in the
+  fixes: it calls `app.Resume` (`ResumeFix` is not on `ui.Backend`), and a refused resume (also a changed workflow) is shown in the
   notice line; fixing a run is done with `blueprint resume --fix` or `resume_run` with `fix`.
   Nothing cleans up a stopped run that is never resumed: its resources stay until removed by
   hand. Granularity is
