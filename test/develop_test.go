@@ -13,6 +13,10 @@ import (
 	"github.com/ChristophBe/dev-flow/internal/store"
 )
 
+// The fake tools are steered by env vars (see withCI): REVIEW_BREAKS, FIX_TESTS,
+// FAIL_ISSUE=<n> (with FIX_TESTS=1: the develop run of issue #n cannot fix its
+// tests; matches the prompt text "issue #<n>:", never when unset) and
+// ISSUES=<n> (how many issues the fake `gh issue list` returns, default 2).
 const fakeClaude = `#!/bin/sh
 prompt=$(cat)
 echo "$*" >> "$FAKE_DIR/claude-args.log"
@@ -36,14 +40,12 @@ case "$prompt" in
         *"Feedback to address"*) echo "1. create greet.txt (draft $np, revised: $(echo "$prompt" | sed -n '/Feedback to address/{n;p;}'))" ;;
         *) echo "1. create greet.txt (draft $np)" ;;
       esac ;;
-  *"short kebab-case"*)
-      issue=$(echo "$prompt" | sed -n 's/.*issue #\([0-9]*\):.*/\1/p' | head -1) # develop-issues: one branch per issue
-      printf 'Sure, here it is: {"branch": "Add Greeting%s!!", "type": "feat", "scope": "greeting", "subject": "add greeting feature.", "summary": "Greeting feature"}\n' "${issue:+ $issue}" ;;
+  *"short kebab-case"*) printf 'Sure, here it is: {"branch": "Add Greeting!!", "type": "feat", "scope": "greeting", "subject": "add greeting feature.", "summary": "Greeting feature"}\n' ;;
   *"Implement this task"*) echo hello > greet.txt; [ "$REVIEW_BREAKS" = 1 ] && touch ok.txt; echo implemented ;;
   *"checks of the pull request"*) echo "ci fix" >> greet.txt; echo "fixed ci" ;;
   *"A human gave this hint"*) touch ok.txt; echo "applied the hint" ;;
   *"fails in the current directory"*)
-      if [ "$FIX_TESTS" = "1" ] && ! echo "$prompt" | grep -q "issue #$FAIL_ISSUE:"; then touch ok.txt; echo "fixed the tests"; else echo "could not fix"; fi ;;
+      if [ "$FIX_TESTS" = "1" ] && ! { [ -n "$FAIL_ISSUE" ] && echo "$prompt" | grep -q "issue #$FAIL_ISSUE:"; }; then touch ok.txt; echo "fixed the tests"; else echo "could not fix"; fi ;;
   *"A code review found issues"*) echo "reviewed" >> greet.txt; [ "$REVIEW_BREAKS" = 1 ] && rm -f ok.txt; echo addressed ;;
   *"Review this change"*)
       n=$(cat "$FAKE_DIR/reviews" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$FAKE_DIR/reviews"
@@ -69,8 +71,9 @@ case "$1 $2" in
     esac
     echo "checks registered"; exit 0 ;;
   "issue list")
-    if [ "$NO_ISSUES" = 1 ]; then echo '[]'; else echo '[{"number": 1, "title": "Add greeting", "body": "Say hello"}, {"number": 2, "title": "Add farewell", "body": "Say bye"}]'; fi
-    exit 0 ;;
+    n=${ISSUES:-2}; i=1; sep=""; printf '['
+    while [ "$i" -le "$n" ]; do printf '%s{"number": %d, "title": "Title %d", "body": "Body %d"}' "$sep" "$i" "$i" "$i"; sep=","; i=$((i+1)); done
+    echo ']'; exit 0 ;;
   "run list") echo 4242; exit 0 ;;
   "run view") echo "lint: errcheck: unchecked error in x.go"; exit 0 ;;
 esac

@@ -234,15 +234,21 @@ An orchestrator is a workflow that loops over work items and `call`s another wor
 
 - Neither a step nor a run has a timeout; a run may take hours. Only `wait` and `defer` have their
   own time limits.
-- While the process runs, it sends a heartbeat every 5 seconds, so a quiet run (a long agent step,
-  a gate nobody answered yet) is not reported as stale. A run whose heartbeat stopped for 60 seconds
-  is shown as stale.
+- While the process runs, it sends a heartbeat (`store.HeartbeatEvery`), so a quiet run (a long
+  agent step, a gate nobody answered yet) is not reported as stale. A run with no sign of life for
+  `store.StaleAfter` is shown as stale (tested in `internal/store/stale_test.go`).
 - A run whose process died cannot be resumed: start it again. Its children stay as stored (see
   [Calling workflows](#calling-workflows-call)).
-- A run and everything it calls may execute 1000 calls together. One `develop` run costs about
-  10 (itself plus its `commit` calls), so one orchestrator run handles around 100 `develop` runs.
+- A run and everything it calls may execute `maxCallsPerTree` (1000) calls together. A `develop`
+  run is one call plus the `commit` calls it makes, so the 50 issues of `develop-issues` fit easily.
+- Every call writes a run directory under `.dev-flow/runs/` (worktrees included) and nothing
+  deletes them, so a big batch grows the disk use. Clean up old runs yourself.
 - A `loop` needs a literal `max` (no template), so the batch size of an orchestrator is capped by it
-  (`develop-issues`: 50 issues; run it again for the rest).
+  (`develop-issues`: 50 issues). `develop-issues` skips issues that already have a linked PR, so
+  running it again continues with the rest; it warns when the list hit the limit.
+- Issue text is untrusted input to an agent that can run commands: run `develop-issues` only
+  where everyone who can file an issue is trusted. Params are shell-quoted in the workflow
+  (`replace "'" "'\\''"`), since values are not escaped by the engine.
 - Finish a loop over a list cleanly with `until: '{{ ge .loop.index (len .steps.list.json) }}'`.
   With `until` set, a loop that reaches `max` fails; this way it ends after the last item instead.
   Guard the body with `when: '{{ gt (len .steps.list.json) 0 }}'` so an empty list does nothing.
