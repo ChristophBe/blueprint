@@ -708,14 +708,10 @@ func (r *runner) attempts(ctx context.Context, wf workflow.Workflow, s workflow.
 	if s.Retry != nil {
 		total += s.Retry.Max
 	}
-	sleep := r.Sleep
-	if sleep == nil {
-		sleep = defaultSleep
-	}
 	var err error
 	for n := 1; n <= total; n++ {
 		if n > 1 {
-			if err := sleep(ctx, s.Retry.DelayFor(n-1)); err != nil {
+			if err := r.sleeper()(ctx, s.Retry.DelayFor(n-1)); err != nil {
 				return err
 			}
 		}
@@ -822,16 +818,20 @@ func (r *runner) wait(ctx context.Context, s workflow.Step, res *store.StepResul
 	if err := r.update(); err != nil {
 		return err
 	}
-	sleep := r.Sleep
-	if sleep == nil {
-		sleep = defaultSleep
-	}
-	if err := sleep(ctx, d); err != nil {
+	if err := r.sleeper()(ctx, d); err != nil {
 		r.mutate(func() { res.Output = "interrupted" })
 		return err
 	}
 	r.mutate(func() { res.Output = "waited " + d.String() })
 	return nil
+}
+
+// sleeper returns the configured Sleep, or defaultSleep.
+func (r *runner) sleeper() func(context.Context, time.Duration) error {
+	if r.Sleep == nil {
+		return defaultSleep
+	}
+	return r.Sleep
 }
 
 // defaultSleep waits for d or until ctx is cancelled (then it returns ctx.Err()).
