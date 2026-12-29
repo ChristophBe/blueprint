@@ -1,0 +1,3 @@
+{{- $k := "" -}}
+{{- with .File }}{{ $k = lower .ContentBaseName }}{{ end -}}
+{{- return (index site.Params.docs.titles $k | default .Title) -}}

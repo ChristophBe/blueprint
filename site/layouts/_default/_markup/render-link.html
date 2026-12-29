@@ -1,0 +1,7 @@
+{{- $dest := .Destination -}}
+{{- if and (not (hasPrefix $dest "http")) (not (hasPrefix $dest "#")) (findRE `\.md(#.*)?$` $dest) -}}
+  {{- $name := index (findRE `[A-Za-z_]+\.md` $dest) 0 | strings.TrimSuffix ".md" | lower -}}
+  {{- $frag := index (findRE `#.*$` $dest) 0 | default "" -}}
+  {{- $dest = printf "%s%s" (relURL (printf "docs/%s/" $name)) $frag -}}
+{{- end -}}
+<a href="{{ $dest | safeURL }}"{{ with .Title }} title="{{ . }}"{{ end }}>{{ .Text | safeHTML }}</a>{{- "" -}}

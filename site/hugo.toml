@@ -1,0 +1,59 @@
+baseURL = "https://christophbe.github.io/blueprint/"
+locale = "en"
+title = "Blueprint"
+disableKinds = ["taxonomy", "term", "RSS"]
+enableRobotsTXT = true
+
+[params]
+  description = "Fixed workflows for AI CLIs and shell commands, driven from a TUI, the CLI or over MCP."
+  repo = "https://github.com/ChristophBe/blueprint"
+
+[markup.highlight]
+  noClasses = false
+  lineNos = false
+[markup.goldmark.renderer]
+  unsafe = true
+[markup.tableOfContents]
+  startLevel = 2
+  endLevel = 3
+
+[menus]
+  [[menus.main]]
+    name = "Docs"
+    pageRef = "/docs"
+    weight = 10
+  [[menus.main]]
+    name = "GitHub"
+    url = "https://github.com/ChristophBe/blueprint"
+    weight = 20
+
+# The repo's docs/ folder is the single source for the documentation pages.
+[module]
+  [[module.mounts]]
+    source = "content"
+    target = "content"
+  [[module.mounts]]
+    source = "../docs"
+    target = "content/docs"
+  [[module.mounts]]
+    source = "layouts"
+    target = "layouts"
+  [[module.mounts]]
+    source = "assets"
+    target = "assets"
+  [[module.mounts]]
+    source = "static"
+    target = "static"
+  [[module.mounts]]
+    source = "../branding"
+    target = "static/brand"
+    files = ["**.svg", "**.png"]
+
+# Titles and order of the pages mounted from docs/ (they carry no front matter).
+[params.docs]
+  order = ["templates", "tui", "architecture", "coding_guide"]
+  [params.docs.titles]
+    templates = "Workflow templates"
+    tui = "The TUI"
+    architecture = "Architecture"
+    coding_guide = "Coding guide"
