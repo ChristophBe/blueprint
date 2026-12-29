@@ -1,6 +1,8 @@
-.PHONY: build test vet lint site site-serve
+.PHONY: build install test vet lint site site-serve
 build:
 	go build -o bin/blueprint ./cmd/blueprint
+install:
+	go install ./cmd/blueprint
 vet:
 	test -z "$$(gofmt -l cmd internal test)" && go vet ./...
 lint:
