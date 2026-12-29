@@ -1,10 +1,9 @@
 # The TUI
 
-Keyboard-first, built with Bubble Tea and `bubbles` (viewport, textarea, textinput, help/key).
-Only the mouse wheel is used (to scroll). Bubble Tea has no wheel-only mouse mode, so the program
-captures the mouse: to select and copy text, hold `shift` (`option` in some macOS terminals) while
-dragging. Set `BLUEPRINT_NO_MOUSE=1` (`0`/`false` count as unset) to not capture the mouse at all (no wheel scrolling, native
-selection). Code: `internal/ui`.
+Keyboard-first: everything is done with keys, and the mouse wheel scrolls. The TUI captures the mouse
+for that, so to select and copy text hold `shift` (`option` in some macOS terminals) while dragging.
+Set `BLUEPRINT_NO_MOUSE=1` (`0`/`false` count as unset) to not capture the mouse at all (no wheel
+scrolling, native selection).
 
 ## Layout
 
@@ -85,4 +84,4 @@ focused pane, or of the open overlay. Overlays are modal and get all keys; `esc`
 | `a`, `r` | approve gate | approve / reject with feedback |
 | `esc` | overlays, full screen | close / back |
 
-The bindings live in `internal/ui/keys.go`; the handlers, the help bar and `?` read the same set.
+Press `?` in the TUI for the keys that apply where you are.

@@ -81,3 +81,5 @@ html{scroll-behavior:smooth}
   .hero{padding:48px 0 24px}.block{padding-top:48px}
   .docs{grid-template-columns:minmax(0,1fr);gap:16px}.side nav{position:static;flex-direction:row;flex-wrap:wrap;gap:16px}
 }
+pre.mermaid{background:none!important;padding:8px 0;text-align:center;overflow:auto;color:var(--fg)}
+pre.mermaid svg{max-height:520px;width:auto;max-width:100%}

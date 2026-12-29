@@ -74,6 +74,24 @@ steps:                        # required, run in order
   Pending steps have no description until they start.
 
 ## Conditions and failures
+
+How one step is handled:
+
+```mermaid
+flowchart TD
+  A[Step reached] --> B{when?}
+  B -- false --> S[skipped]
+  B -- true, or no when --> C[Run the step]
+  C --> D{Succeeded?}
+  D -- yes --> E[Store the output, apply set and set_json]
+  D -- no --> F{allow_failure?}
+  F -- yes --> G[Record failed and go on]
+  F -- no --> H[The run stops as failed]
+  E --> N[Next step]
+  G --> N
+  S --> N
+```
+
 - `when: '{{ eq .steps.reproduce.status "failed" }}'` – rendered, must give `true` or `false`.
   `false` marks the step `skipped` (not an error); any other text fails the step.
 - By default a failing step stops the run. With `allow_failure: true` the failure is recorded
@@ -89,7 +107,29 @@ steps:                        # required, run in order
   **Write steps so that running them twice is safe (idempotent):** a step that was interrupted
   may have done part of its work, e.g. use `git worktree add` only if the directory is missing.
 
+The states of a run:
+
+```mermaid
+stateDiagram-v2
+  [*] --> running
+  running --> success
+  running --> failed: a step fails
+  running --> stopped: ctrl+c or cancel
+  stopped --> running: resume
+  failed --> running: resume (defers have not run)
+```
+
 ## Retry and timeout
+
+```mermaid
+flowchart TD
+  A[Attempt n] --> B{Succeeded within the timeout?}
+  B -- yes --> Z[Step succeeded]
+  B -- no --> C{Retries left?}
+  C -- yes --> D[Wait the delay, with backoff]
+  D --> A
+  C -- no --> E[Step failed, allow_failure applies]
+```
 ```yaml
 - id: deploy
   run: ./deploy.sh
@@ -109,7 +149,7 @@ steps:                        # required, run in order
 - A timeout limits one attempt. When it fires the attempt is cancelled and fails with
   `timeout after <duration>`; that failure is retried like any other.
 - Cancelling the run (ctrl+c) is never retried, and neither is a failed `output_format` parse.
-- `StepResult.attempt` in `run.json` holds the attempt number (shown as `attempt N` in the TUI).
+- The attempt number is stored in `run.json` and shown as `attempt N` in the TUI.
 - A retried `call` step starts a fresh child run per attempt; earlier children stay as stored
   runs, and the step points to the latest. Every attempt counts against the call budget. A timeout
   cancels the running child.
@@ -221,6 +261,14 @@ out of `max` fails right away instead of sleeping one more time first.
   The comment is the output: feedback on rejection, empty/optional comment on approval. With
   `allow_failure` plus a loop `until: '{{ eq .steps.approve_plan.status "success" }}'` this gives
   "replan until approved" and the feedback is `{{.steps.approve_plan.output}}` in the next pass.
+
+```mermaid
+flowchart TD
+  P[plan step] --> Q{approve step}
+  Q -- approved --> N[Continue]
+  Q -- rejected with feedback --> R[Replan using the feedback]
+  R --> Q
+```
 - While waiting the step has status `waiting` (the run stays `running`) and `run.json` holds its
   `kind` (`input`/`approve`), `question` and `default`.
 - Answer in the TUI, with `blueprint answer <run> <step> [text] [--reject]` (list with `blueprint pending`)
@@ -271,15 +319,13 @@ An orchestrator is a workflow that loops over work items and `call`s another wor
 
 "Long-running" here means a process that stays alive for hours. It does not mean surviving a crash:
 
-- Neither a step nor a run has a timeout (`TestStepsAndCalledRunsHaveNoTimeout`); a run may take
+- Neither a step nor a run has a timeout of its own; a run may take
   hours. Only `wait` and `defer` have their own time limits.
-- While the process runs, it sends a heartbeat (`engine.HeartbeatEvery`, default
-  `store.HeartbeatEvery`), so a quiet run (a long agent step, a gate nobody answered yet) is not
-  reported as stale. A run with no sign of life for `store.StaleAfter` is shown as stale (tested in
-  `internal/store/stale_test.go` and `internal/engine/heartbeat_test.go`).
+- While the process runs, it keeps signalling that it is alive, so a quiet run (a long agent step, a gate
+  nobody answered yet) is not reported as stale. A run with no sign of life for a while is shown as stale.
 - A run whose process died cannot be resumed and nothing continues an orchestrator after a crash:
   start it again. Its children stay as stored (see [Calling workflows](#calling-workflows-call)).
-- A run and everything it calls may execute `MaxCallsPerTree` (2500) calls together. This is the
+- A run and everything it calls may execute 2500 calls together. This is the
   one place with the worked example: one `develop` run is at most about 25 calls (itself, its 5
   `develop-*` child calls, a retry of `develop-publish` and 13 `commit` calls, with every loop at
   its max), so the 50 issues of `develop-issues` need at most about 1300. Retries count too. The
